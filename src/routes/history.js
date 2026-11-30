@@ -166,8 +166,13 @@ function ensureRealPortfolioHistory(portfolioId, days = 1825) {
   const histCount = db.prepare('SELECT COUNT(*) as c FROM portfolio_history WHERE portfolioId = ? AND totalValue > 0').get(portfolioId).c;
   const latestTx = db.prepare('SELECT MAX(date) as maxD FROM transactions WHERE portfolioId = ?').get(portfolioId).maxD;
   const latestHist = db.prepare('SELECT MAX(date) as maxD FROM portfolio_history WHERE portfolioId = ?').get(portfolioId).maxD;
+  const latestQuote = db.prepare(`
+    SELECT MAX(aq.date) as maxD
+    FROM asset_quotes aq
+    WHERE aq.ticker IN (SELECT DISTINCT UPPER(TRIM(assetTicker)) FROM transactions WHERE portfolioId = ? AND assetTicker IS NOT NULL)
+  `).get(portfolioId)?.maxD;
 
-  if (histCount < 2 || !latestHist || (latestTx && latestTx > latestHist)) {
+  if (histCount < 2 || !latestHist || (latestTx && latestTx > latestHist) || (latestQuote && latestQuote > latestHist)) {
     reconstructPortfolioHistoryFromQuotes(portfolioId, days);
   }
 }
@@ -223,9 +228,10 @@ router.get('/performance', async (req, res) => {
       }
     }
 
-    // If equity_only is requested and equityValue hasn't been populated yet, trigger one-time reconstruction
+    // If equity_only is requested and historical equityValue (prior to today) hasn't been populated yet, trigger one-time reconstruction
     if (isEquityOnly) {
-      const checkMaxEq = db.prepare('SELECT MAX(equityValue) as maxEq FROM portfolio_history').get();
+      const todayRome = getTradingDateStr();
+      const checkMaxEq = db.prepare('SELECT MAX(equityValue) as maxEq FROM portfolio_history WHERE date < ?').get(todayRome);
       if (!checkMaxEq || !checkMaxEq.maxEq || checkMaxEq.maxEq <= 0) {
         reconstructPortfolioHistoryFromQuotes(pId, 1825);
       }
