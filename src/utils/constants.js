@@ -209,6 +209,60 @@ const REGIONS = [
   'Global'
 ];
 
+/**
+ * Returns the trading date string (YYYY-MM-DD) in Europe/Rome timezone.
+ *
+ * @param {Date} [date=new Date()]
+ * @returns {string}
+ */
+function getTradingDateStr(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Europe/Rome',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  } catch {
+    return date.toISOString().split('T')[0];
+  }
+}
+
+/**
+ * Computes the start date string (YYYY-MM-DD in Europe/Rome) for a given period label.
+ *
+ * @param {string} [period='1M']
+ * @param {Date} [refDate=new Date()]
+ * @returns {string}
+ */
+function getPeriodStartDateStr(period = '1M', refDate = new Date()) {
+  const p = String(period || '1M').toUpperCase().trim();
+  const d = new Date(refDate.getTime());
+  if (p === '1W' || p === '5D') {
+    d.setDate(d.getDate() - 7);
+  } else if (p === '1M') {
+    d.setMonth(d.getMonth() - 1);
+  } else if (p === '3M') {
+    d.setMonth(d.getMonth() - 3);
+  } else if (p === '6M') {
+    d.setMonth(d.getMonth() - 6);
+  } else if (p === '1Y') {
+    d.setFullYear(d.getFullYear() - 1);
+  } else if (p === '3Y') {
+    d.setFullYear(d.getFullYear() - 3);
+  } else if (p === '5Y') {
+    d.setFullYear(d.getFullYear() - 5);
+  } else if (p === 'YTD') {
+    const romeToday = getTradingDateStr(refDate);
+    return `${romeToday.slice(0, 4)}-01-01`;
+  } else if (p === 'MAX' || p === 'ALL') {
+    return '1970-01-01';
+  } else {
+    d.setMonth(d.getMonth() - 1);
+  }
+  return getTradingDateStr(d);
+}
+
 module.exports = {
   GICS_SECTORS,
   ASSET_TYPES,
@@ -218,6 +272,8 @@ module.exports = {
   isLiquidityAssetType,
   getMacroAssetClass,
   getAssetTypeLabel,
+  getTradingDateStr,
+  getPeriodStartDateStr,
   PORTFOLIO_TYPES,
   TRANSACTION_TYPES,
   RISK_CATEGORIES,

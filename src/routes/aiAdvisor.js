@@ -5,7 +5,8 @@
 const express = require('express');
 const { db, getSetting } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
-const { recalculatePortfolio, checkPortfolioAccess, getAssetsMap } = require('./portfolios');
+const { recalculatePortfolio, checkPortfolioAccess } = require('./portfolios');
+const { getAggregatedPortfolioData } = require('../services/portfolioAggregationService');
 const {
   generatePortfolioAiAssessment,
   chatWithPortfolioAi,
@@ -53,142 +54,7 @@ function resolveApiKey(provider, userKey, userId) {
  */
 function getPortfolioOrAggregated(portfolioId, userId, userRole) {
   if (portfolioId === 'all' || portfolioId === null || portfolioId === undefined || portfolioId === '') {
-    let portfolios = [];
-    if (userRole === 'admin') {
-      portfolios = db.prepare('SELECT * FROM portfolios ORDER BY id ASC').all();
-    } else {
-      portfolios = db.prepare(`
-        SELECT p.*
-        FROM portfolios p
-        INNER JOIN portfolio_users pu ON pu.portfolio_id = p.id
-        WHERE pu.user_id = ?
-        ORDER BY p.id ASC
-      `).all(userId);
-    }
-
-    const assetsMap = getAssetsMap();
-    let grandTotalValue = 0.0;
-    let grandTotalCash = 0.0;
-    let grandTotalDeposits = 0.0;
-    let grandInvestedCapital = 0.0;
-    let grandRealizedPnl = 0.0;
-    let grandUnrealizedPnl = 0.0;
-    let grandTotalDividends = 0.0;
-    const allHoldingsMap = new Map();
-    const aggregatedAssetClass = {};
-    const aggregatedSector = {};
-    const aggregatedRegion = {};
-
-    for (const p of portfolios) {
-      const full = recalculatePortfolio(p.id, assetsMap);
-      if (!full) continue;
-      if (full.include_in_totals) {
-        grandTotalValue += (full.metrics.totalValue || 0);
-        grandTotalCash += (full.metrics.currentCash || 0);
-        grandInvestedCapital += (full.metrics.investedCapital || 0);
-        grandRealizedPnl += (full.metrics.realizedPnl || 0);
-        grandUnrealizedPnl += (full.metrics.unrealizedPnl || 0);
-        grandTotalDividends += (full.metrics.totalDividends || 0);
-
-        for (const h of (full.metrics.holdings || [])) {
-          const normType = String(h.type || '').toUpperCase();
-          const isDeposit = normType === 'DEPOSITO_VINCOLATO' || (h.ticker || '').toUpperCase().startsWith('CD_') || (h.ticker || '').toUpperCase().startsWith('CD-') || (h.ticker || '').toUpperCase().includes('IFIS') || (h.ticker || '').toUpperCase().includes('RENDIMAX');
-          const assetClass = isDeposit ? 'LIQUIDITA' : (h.type || 'Altro');
-
-          if (!allHoldingsMap.has(h.ticker)) {
-            allHoldingsMap.set(h.ticker, {
-              ticker: h.ticker,
-              name: h.name || h.ticker,
-              type: assetClass,
-              macroCategory: isDeposit ? 'Liquidità' : (h.macroCategory || 'Altro'),
-              isLiquidity: isDeposit || h.type === 'CASH' || h.type === 'LIQUIDITA',
-              sector: isDeposit ? 'Liquidità' : h.sector,
-              region: isDeposit ? 'Italia / Eurozona' : h.region,
-              quantity: 0,
-              currentPrice: h.currentPrice,
-              currentValue: 0,
-              investedValue: 0,
-              unrealizedPnL: 0
-            });
-          }
-          const item = allHoldingsMap.get(h.ticker);
-          item.quantity += (h.quantity || 0);
-          item.currentValue += (h.currentValue || 0);
-          item.investedValue += ((h.averagePrice || 0) * (h.quantity || 0));
-          item.unrealizedPnL += (h.unrealizedPnL || 0);
-          if (isDeposit) {
-            grandTotalDeposits += (h.currentValue || 0);
-          }
-        }
-
-        if (full.metrics.allocations) {
-          const rawClass = full.metrics.allocations.byAssetClass || full.metrics.allocations.byClass || {};
-          for (const [cls, data] of Object.entries(rawClass)) {
-            const mappedCls = (cls === 'DEPOSITO_VINCOLATO' || cls === 'CONTO_DEPOSITO' || cls === 'LIQUIDITA') ? 'CASH' : cls;
-            if (!aggregatedAssetClass[mappedCls]) aggregatedAssetClass[mappedCls] = { value: 0.0, percentage: 0.0 };
-            aggregatedAssetClass[mappedCls].value += (data.value || 0);
-          }
-          if (full.metrics.allocations.bySector) {
-            for (const [sec, data] of Object.entries(full.metrics.allocations.bySector)) {
-              if (!aggregatedSector[sec]) aggregatedSector[sec] = { value: 0.0, percentage: 0.0 };
-              aggregatedSector[sec].value += (data.value || 0);
-            }
-          }
-          if (full.metrics.allocations.byRegion) {
-            for (const [reg, data] of Object.entries(full.metrics.allocations.byRegion)) {
-              if (!aggregatedRegion[reg]) aggregatedRegion[reg] = { value: 0.0, percentage: 0.0 };
-              aggregatedRegion[reg].value += (data.value || 0);
-            }
-          }
-        }
-      }
-    }
-
-    const holdings = Array.from(allHoldingsMap.values()).map(h => {
-      const weight = grandTotalValue > 0 ? (h.currentValue / grandTotalValue) * 100 : 0;
-      const averagePrice = h.quantity > 0 ? h.investedValue / h.quantity : 0;
-      const unrealizedPnLPercent = h.investedValue > 0 ? (h.unrealizedPnL / h.investedValue) * 100 : 0;
-      return {
-        ...h,
-        averagePrice,
-        weight,
-        unrealizedPnLPercent
-      };
-    }).sort((a, b) => b.currentValue - a.currentValue);
-
-    for (const allocMap of [aggregatedAssetClass, aggregatedSector, aggregatedRegion]) {
-      for (const key of Object.keys(allocMap)) {
-        allocMap[key].percentage = grandTotalValue > 0 ? (allocMap[key].value / grandTotalValue) * 100 : 0;
-      }
-    }
-
-    return {
-      id: 'all',
-      name: 'Tutti i Portafogli (Globale Aggregato)',
-      currency: 'EUR',
-      isAggregated: true,
-      totalValue: grandTotalValue,
-      currentCash: grandTotalCash,
-      totalDeposits: grandTotalDeposits,
-      totalLiquidity: grandTotalCash + grandTotalDeposits,
-      metrics: {
-        totalValue: grandTotalValue,
-        currentCash: grandTotalCash,
-        totalDeposits: grandTotalDeposits,
-        totalLiquidity: grandTotalCash + grandTotalDeposits,
-        investedCapital: grandInvestedCapital,
-        realizedPnl: grandRealizedPnl,
-        unrealizedPnl: grandUnrealizedPnl,
-        totalDividends: grandTotalDividends,
-        holdings,
-        allocations: {
-          byAssetClass: aggregatedAssetClass,
-          byClass: aggregatedAssetClass,
-          bySector: aggregatedSector,
-          byRegion: aggregatedRegion
-        }
-      }
-    };
+    return getAggregatedPortfolioData(userId, userRole, { includeExcluded: false, baseCurrency: 'EUR' });
   }
 
   // Specific portfolio ID

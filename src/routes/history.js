@@ -60,16 +60,17 @@ function recordDailySnapshot(portfolioId = null, snapshotDate = null) {
 
       let eqVal = 0.0;
       let eqDeps = 0.0;
-      if (recalculated.holdings && Array.isArray(recalculated.holdings)) {
-        for (const h of recalculated.holdings) {
-          try {
-            const tax = resolveAssetTaxInfo(h);
-            if (tax.taxCategory === 'EQUITY') {
-              eqVal += Number(h.totalValue) || 0.0;
-              eqDeps += Number(h.totalCost) || 0.0;
-            }
-          } catch {}
-        }
+      const holdingsList = (recalculated.metrics && Array.isArray(recalculated.metrics.holdings))
+        ? recalculated.metrics.holdings
+        : (Array.isArray(recalculated.holdings) ? recalculated.holdings : []);
+      for (const h of holdingsList) {
+        try {
+          const tax = resolveAssetTaxInfo(h);
+          if (tax.taxCategory === 'EQUITY') {
+            eqVal += Number(h.marketValue ?? h.totalValue ?? 0) || 0.0;
+            eqDeps += Number(h.bookValue ?? h.totalCost ?? 0) || 0.0;
+          }
+        } catch {}
       }
 
       // Find owner user_id
@@ -606,7 +607,37 @@ router.post('/snapshot', (req, res) => {
   const date = req.body.date || null;
 
   try {
-    const snapshots = recordDailySnapshot(pId, date);
+    if (pId) {
+      const access = checkPortfolioAccess(pId, req.user.id, req.user.role);
+      if (!access.hasAccess) {
+        return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio.' });
+      }
+      const snapshots = recordDailySnapshot(pId, date);
+      return res.status(201).json({
+        success: true,
+        message: `Registrati con successo ${snapshots.length} snapshot.`,
+        snapshots
+      });
+    }
+
+    if (req.user.role === 'admin') {
+      const snapshots = recordDailySnapshot(null, date);
+      return res.status(201).json({
+        success: true,
+        message: `Registrati con successo ${snapshots.length} snapshot.`,
+        snapshots
+      });
+    }
+
+    const userPortfolios = db.prepare(`
+      SELECT p.id FROM portfolios p
+      JOIN portfolio_users pu ON p.id = pu.portfolio_id
+      WHERE pu.user_id = ?
+    `).all(req.user.id);
+    const snapshots = [];
+    for (const row of userPortfolios) {
+      snapshots.push(...recordDailySnapshot(row.id, date));
+    }
     return res.status(201).json({
       success: true,
       message: `Registrati con successo ${snapshots.length} snapshot.`,
@@ -980,11 +1011,42 @@ router.post('/reconstruct', (req, res) => {
   const days = req.body.daysBack ? parseInt(req.body.daysBack, 10) : 1825;
 
   try {
-    const result = reconstructPortfolioHistoryFromQuotes(pId, days);
+    if (pId) {
+      const access = checkPortfolioAccess(pId, req.user.id, req.user.role);
+      if (!access.hasAccess) {
+        return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio.' });
+      }
+      const result = reconstructPortfolioHistoryFromQuotes(pId, days);
+      return res.json({
+        success: true,
+        message: `Ricostruzione completata con successo (${result.pointsReconstructed} punti generati).`,
+        result
+      });
+    }
+
+    if (req.user.role === 'admin') {
+      const result = reconstructPortfolioHistoryFromQuotes(null, days);
+      return res.json({
+        success: true,
+        message: `Ricostruzione completata con successo (${result.pointsReconstructed} punti generati).`,
+        result
+      });
+    }
+
+    const userPortfolios = db.prepare(`
+      SELECT p.id FROM portfolios p
+      JOIN portfolio_users pu ON p.id = pu.portfolio_id
+      WHERE pu.user_id = ?
+    `).all(req.user.id);
+    let pointsReconstructed = 0;
+    for (const row of userPortfolios) {
+      const r = reconstructPortfolioHistoryFromQuotes(row.id, days);
+      pointsReconstructed += (r.pointsReconstructed || 0);
+    }
     return res.json({
       success: true,
-      message: `Ricostruzione completata con successo (${result.pointsReconstructed} punti generati).`,
-      result
+      message: `Ricostruzione completata con successo (${pointsReconstructed} punti generati).`,
+      result: { pointsReconstructed }
     });
   } catch (err) {
     return res.status(500).json({

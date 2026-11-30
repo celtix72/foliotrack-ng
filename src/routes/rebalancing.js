@@ -8,6 +8,7 @@ const express = require('express');
 const { db } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { recalculatePortfolio, checkPortfolioAccess } = require('./portfolios');
+const { getAggregatedPortfolioData } = require('../services/portfolioAggregationService');
 const { recalculateDividendProjections } = require('./dividends');
 const { enrichEquityClassification } = require('../services/yahooFinance');
 const {
@@ -247,39 +248,9 @@ function getPortfolioHoldingsAndCash(portfolioId, userId, userRole) {
     currentCash = Number(p.currentCash) || 0.0;
     holdings = p.metrics?.holdings || [];
   } else {
-    // All user portfolios aggregated
-    let portfolios = [];
-    if (userRole === 'admin') {
-      portfolios = db.prepare('SELECT * FROM portfolios').all();
-    } else {
-      portfolios = db.prepare(`
-        SELECT p.* FROM portfolios p
-        INNER JOIN portfolio_users pu ON pu.portfolio_id = p.id
-        WHERE pu.user_id = ?
-      `).all(userId);
-    }
-
-    const map = new Map();
-    for (const p of portfolios) {
-      if (!p.include_in_totals) continue;
-      const full = recalculatePortfolio(p.id);
-      if (!full) continue;
-      currentCash += (Number(full.currentCash) || 0.0);
-
-      const pHoldings = full.metrics?.holdings || [];
-      for (const h of pHoldings) {
-        const key = h.ticker.toUpperCase();
-        if (!map.has(key)) {
-          map.set(key, { ...h });
-        } else {
-          const item = map.get(key);
-          item.quantity += (Number(h.quantity) || 0.0);
-          item.marketValue += (Number(h.marketValue) || 0.0);
-          item.bookValue += (Number(h.bookValue) || 0.0);
-        }
-      }
-    }
-    holdings = Array.from(map.values());
+    const agg = getAggregatedPortfolioData(userId, userRole, { includeExcluded: false, baseCurrency: 'EUR' });
+    holdings = agg.metrics.holdings || [];
+    currentCash = Number(agg.currentCash) || 0.0;
   }
 
   return { holdings, currentCash, portfolioName, currency };
@@ -378,20 +349,22 @@ router.post('/calculate', (req, res) => {
     } else if (presetId) {
       const allPresets = [...PRESET_TARGET_MODELS, ...DYNAMIC_PRESET_MODELS];
       const preset = allPresets.find((p) => p.id === presetId);
-      if (preset) {
-        resolvedAllocations = preset.allocations;
-        effectiveTargetType = preset.type;
-        targetName = preset.name;
+      if (!preset) {
+        return res.status(404).json({ success: false, error: `Preset '${presetId}' non trovato.` });
       }
+      resolvedAllocations = preset.allocations;
+      effectiveTargetType = preset.type;
+      targetName = preset.name;
     } else if (targetId) {
-      const tRow = db.prepare('SELECT * FROM rebalance_targets WHERE id = ?').get(parseInt(targetId, 10));
-      if (tRow) {
-        try {
-          resolvedAllocations = JSON.parse(tRow.allocations || '[]');
-          effectiveTargetType = tRow.type;
-          targetName = tRow.name;
-        } catch {}
+      const tRow = db.prepare('SELECT * FROM rebalance_targets WHERE id = ? AND user_id = ?').get(parseInt(targetId, 10), req.user.id);
+      if (!tRow) {
+        return res.status(404).json({ success: false, error: 'Modello target non trovato o accesso negato.' });
       }
+      try {
+        resolvedAllocations = JSON.parse(tRow.allocations || '[]');
+        effectiveTargetType = tRow.type;
+        targetName = tRow.name;
+      } catch {}
     }
 
     // Fallback to Classic 60/40 if no target specified

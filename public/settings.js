@@ -20,17 +20,9 @@ document.addEventListener('DOMContentLoaded', () => {
   initTabs();
   initEventListeners();
 
-  // Load all initial data
-  loadCurrencies();
-  loadAssets();
-  loadSyncSchedule();
-  loadClassifications();
-  loadMarketStatus();
-  loadTickerBannerConfig();
+  // Load shared/core settings once; tab-specific loaders run lazily in switchTab()
   loadSettings();
   initPushControls();
-  loadBackups();
-  loadSecurityDiagnostics();
   initSecurityModule();
 });
 
@@ -77,7 +69,7 @@ function initTabs() {
   const hashTab = (window.location.hash || '').replace('#', '').trim();
   const urlParams = new URLSearchParams(window.location.search);
   const paramTab = urlParams.get('tab');
-  const validTabs = ['fx', 'assets', 'api', 'db', 'notifications', 'backups', 'ai', 'theme', 'user'];
+  const validTabs = ['fx', 'assets', 'classifications', 'market', 'api', 'db', 'notifications', 'backups', 'ai', 'theme', 'user', 'security'];
   const initialTab = (paramTab && validTabs.includes(paramTab)) ? paramTab : ((hashTab && validTabs.includes(hashTab)) ? hashTab : savedTab);
   switchTab(initialTab);
 }
@@ -120,7 +112,7 @@ function switchTab(tabId) {
 
   localStorage.setItem('foliotrack_settings_tab', tabId);
 
-  // Lazy refresh if tab switched
+  // Lazy refresh when tab is activated
   if (tabId === 'fx') loadCurrencies();
   if (tabId === 'assets') {
     loadAssets();
@@ -128,6 +120,7 @@ function switchTab(tabId) {
   }
   if (tabId === 'classifications') loadClassifications();
   if (tabId === 'market') loadMarketStatus();
+  if (tabId === 'backups') loadBackups();
   if (tabId === 'security') loadSecurityDiagnostics();
 }
 
@@ -717,7 +710,7 @@ async function loadAssets() {
             ${a.currency || 'EUR'} ${a.exchange ? '• ' + a.exchange : ''}
           </td>
           <td class="px-3 py-2.5">
-            <select data-action="change-source" data-ticker="${a.ticker}" onchange="handleAssetSourceChange('${a.ticker}', this.value)" 
+            <select data-action="change-source" data-ticker="${a.ticker}"
               class="px-2 py-1 rounded-lg text-xs font-mono font-semibold border ${
                 sourceVal === 'YAHOO' ? 'border-blue-500/30 text-blue-600 bg-blue-500/5 dark:text-blue-400' :
                 sourceVal === 'BORSA_ITALIANA' ? 'border-emerald-500/30 text-emerald-600 bg-emerald-500/5 dark:text-emerald-400' :
@@ -1430,17 +1423,17 @@ async function loadClassifications() {
             <div class="text-[11px] text-gray-400 truncate max-w-[160px]">${a.name}</div>
           </td>
           <td class="px-4 py-3">
-            <select id="tax-type-${a.ticker}" data-tax-ticker="${a.ticker}" onchange="saveTaxonomy('${a.ticker}')" class="px-2 py-1 rounded-lg text-xs font-mono bg-gray-50 dark:bg-black/20 border border-gray-300 dark:border-white/10">
+            <select id="tax-type-${a.ticker}" data-tax-ticker="${a.ticker}" class="px-2 py-1 rounded-lg text-xs font-mono bg-gray-50 dark:bg-black/20 border border-gray-300 dark:border-white/10">
               ${typeList.map(t => `<option value="${t}" ${a.type === t ? 'selected' : ''}>${t}</option>`).join('')}
             </select>
           </td>
           <td class="px-4 py-3">
-            <select id="tax-sector-${a.ticker}" data-tax-ticker="${a.ticker}" onchange="saveTaxonomy('${a.ticker}')" class="px-2 py-1 rounded-lg text-xs font-mono bg-gray-50 dark:bg-black/20 border border-gray-300 dark:border-white/10 max-w-[180px]">
+            <select id="tax-sector-${a.ticker}" data-tax-ticker="${a.ticker}" class="px-2 py-1 rounded-lg text-xs font-mono bg-gray-50 dark:bg-black/20 border border-gray-300 dark:border-white/10 max-w-[180px]">
               ${gicsList.map(s => `<option value="${s}" ${a.sector === s ? 'selected' : ''}>${s}</option>`).join('')}
             </select>
           </td>
           <td class="px-4 py-3">
-            <select id="tax-region-${a.ticker}" data-tax-ticker="${a.ticker}" onchange="saveTaxonomy('${a.ticker}')" class="px-2 py-1 rounded-lg text-xs font-mono bg-gray-50 dark:bg-black/20 border border-gray-300 dark:border-white/10">
+            <select id="tax-region-${a.ticker}" data-tax-ticker="${a.ticker}" class="px-2 py-1 rounded-lg text-xs font-mono bg-gray-50 dark:bg-black/20 border border-gray-300 dark:border-white/10">
               ${regList.map(r => `<option value="${r}" ${a.region === r ? 'selected' : ''}>${r}</option>`).join('')}
             </select>
           </td>
@@ -2283,8 +2276,32 @@ async function handleCheckAlerts() {
   }
 }
 
-async function initPushControls() {
+async function refreshPushControlsStatus() {
   const statusEl = document.getElementById('push-status-text');
+  const btnToggle = document.getElementById('btn-toggle-push');
+  const btnTest = document.getElementById('btn-test-push');
+  if (!window.FolioTrackPush) return false;
+
+  const status = await window.FolioTrackPush.checkPushSubscriptionStatus();
+  if (!status.supported) {
+    if (statusEl) statusEl.textContent = 'Non supportato in questo browser';
+    if (btnToggle) btnToggle.disabled = true;
+    return false;
+  }
+
+  if (status.subscribed) {
+    if (statusEl) statusEl.innerHTML = '<span class="text-emerald-500 font-bold">Attivo e Sottoscritto</span>';
+    if (btnToggle) btnToggle.textContent = 'Disattiva Notifiche Push';
+    if (btnTest) btnTest.classList.remove('hidden');
+  } else {
+    if (statusEl) statusEl.innerHTML = '<span class="text-gray-400 font-bold">Non attivo</span>';
+    if (btnToggle) btnToggle.textContent = 'Attiva Notifiche su questo Smartphone';
+    if (btnTest) btnTest.classList.add('hidden');
+  }
+  return true;
+}
+
+async function initPushControls() {
   const btnToggle = document.getElementById('btn-toggle-push');
   const btnTest = document.getElementById('btn-test-push');
 
@@ -2313,24 +2330,8 @@ async function initPushControls() {
     handleSendTestNotification('portfolio_change', this);
   });
 
-  if (!window.FolioTrackPush) return;
-
-  const status = await window.FolioTrackPush.checkPushSubscriptionStatus();
-  if (!status.supported) {
-    if (statusEl) statusEl.textContent = 'Non supportato in questo browser';
-    if (btnToggle) btnToggle.disabled = true;
-    return;
-  }
-
-  if (status.subscribed) {
-    if (statusEl) statusEl.innerHTML = '<span class="text-emerald-500 font-bold">Attivo e Sottoscritto</span>';
-    if (btnToggle) btnToggle.textContent = 'Disattiva Notifiche Push';
-    if (btnTest) btnTest.classList.remove('hidden');
-  } else {
-    if (statusEl) statusEl.innerHTML = '<span class="text-gray-400 font-bold">Non attivo</span>';
-    if (btnToggle) btnToggle.textContent = 'Attiva Notifiche su questo Smartphone';
-    if (btnTest) btnTest.classList.add('hidden');
-  }
+  const supported = await refreshPushControlsStatus();
+  if (!supported) return;
 
   btnToggle?.addEventListener('click', async () => {
     btnToggle.disabled = true;
@@ -2343,7 +2344,7 @@ async function initPushControls() {
         await window.FolioTrackPush.subscribeUserToPush();
         showToast('✓ Notifiche Push attivate con successo!');
       }
-      initPushControls();
+      await refreshPushControlsStatus();
     } catch (err) {
       showToast(err.message, true);
     } finally {

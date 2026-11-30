@@ -374,12 +374,9 @@ function createSchema(database) {
     CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_user_ack ON dashboard_alerts(user_id, is_acknowledged, event_date);
     CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_ticker ON dashboard_alerts(ticker);
 
-    CREATE INDEX IF NOT EXISTS idx_analysis_watchlist_ticker ON analysis_watchlist(ticker);
     CREATE INDEX IF NOT EXISTS idx_portfolio_news_ticker ON portfolio_news(ticker);
     CREATE INDEX IF NOT EXISTS idx_portfolio_news_pubDate ON portfolio_news(pubDate DESC);
 
-    CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
-    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
     CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id ON audit_logs(user_id);
@@ -388,17 +385,13 @@ function createSchema(database) {
     CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id);
     CREATE INDEX IF NOT EXISTS idx_portfolios_name ON portfolios(name);
     CREATE INDEX IF NOT EXISTS idx_portfolio_users_user ON portfolio_users(user_id);
-    CREATE INDEX IF NOT EXISTS idx_portfolio_users_portfolio ON portfolio_users(portfolio_id);
-    CREATE INDEX IF NOT EXISTS idx_assets_ticker ON assets(ticker);
-    CREATE INDEX IF NOT EXISTS idx_currency_rates_pair ON currency_rates(pair);
     CREATE INDEX IF NOT EXISTS idx_transactions_portfolio ON transactions(portfolioId);
+    CREATE INDEX IF NOT EXISTS idx_transactions_portfolio_date_id ON transactions(portfolioId, date, id);
+    CREATE INDEX IF NOT EXISTS idx_transactions_portfolio_ticker ON transactions(portfolioId, assetTicker);
     CREATE INDEX IF NOT EXISTS idx_transactions_ticker ON transactions(assetTicker);
     CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date);
-    CREATE INDEX IF NOT EXISTS idx_asset_quotes_ticker ON asset_quotes(ticker);
     CREATE INDEX IF NOT EXISTS idx_asset_quotes_date ON asset_quotes(date);
     CREATE INDEX IF NOT EXISTS idx_dividend_projections_port ON dividend_projections(portfolioId);
-    CREATE INDEX IF NOT EXISTS idx_portfolio_history_port_date ON portfolio_history(portfolioId, date);
-    CREATE INDEX IF NOT EXISTS idx_portfolio_losses_port_exp ON portfolio_losses(portfolioId, expiryDate);
     CREATE INDEX IF NOT EXISTS idx_rebalance_targets_user ON rebalance_targets(user_id);
     CREATE INDEX IF NOT EXISTS idx_rebalance_targets_port ON rebalance_targets(portfolio_id);
   `);

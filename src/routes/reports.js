@@ -5,7 +5,8 @@ const { recalculatePortfolio, getAssetsMap, checkPortfolioAccess } = require('./
 const {
   isManualAssetType,
   getAssetTypeLabel,
-  normalizeAssetType
+  normalizeAssetType,
+  getTradingDateStr
 } = require('../utils/constants');
 const {
   resolveAssetTaxInfo,
@@ -760,12 +761,14 @@ router.get('/closed-positions', (req, res) => {
     const full = recalculatePortfolio(p.id, assetsMap);
     if (!full || !full.metrics || !Array.isArray(full.metrics.closedPositions)) continue;
 
-    // Fetch active losses for this portfolio to allow category-based compensation
+    // Fetch active unexpired losses for this portfolio to allow category-based compensation
+    const todayStr = getTradingDateStr();
     const pLosses = db.prepare(`
       SELECT * FROM portfolio_losses
       WHERE portfolioId = ?
+        AND (expiryDate IS NULL OR expiryDate >= ?)
       ORDER BY expiryDate ASC, year ASC
-    `).all(p.id);
+    `).all(p.id, todayStr);
 
     const portfolioOps = [];
     for (const cp of full.metrics.closedPositions) {

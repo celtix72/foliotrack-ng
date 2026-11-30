@@ -34,16 +34,6 @@ function compensateTaxGain(portfolioId, capitalGain, assetType = 'EQUITY') {
 
   const todayStr = new Date().toISOString().split('T')[0];
 
-  // Fetch active unexpired losses for the SAME portfolio AND SAME asset category, ordered by earliest expiry (FIFO)
-  const activeLosses = db.prepare(`
-    SELECT * FROM portfolio_losses
-    WHERE portfolioId = ?
-      AND (assetType = ? OR (assetType IS NULL AND ? = 'EQUITY'))
-      AND residualAmount > 0.001
-      AND expiryDate >= ?
-    ORDER BY expiryDate ASC, id ASC
-  `).all(portfolioId, cleanCat, cleanCat, todayStr);
-
   let gainRemaining = gain;
   let totalCompensated = 0.0;
 
@@ -55,6 +45,16 @@ function compensateTaxGain(portfolioId, capitalGain, assetType = 'EQUITY') {
   `);
 
   const runAtomic = db.transaction(() => {
+    // Fetch active unexpired losses for the SAME portfolio AND SAME asset category, ordered by earliest expiry (FIFO)
+    const activeLosses = db.prepare(`
+      SELECT * FROM portfolio_losses
+      WHERE portfolioId = ?
+        AND (assetType = ? OR (assetType IS NULL AND ? = 'EQUITY'))
+        AND residualAmount > 0.001
+        AND expiryDate >= ?
+      ORDER BY expiryDate ASC, id ASC
+    `).all(portfolioId, cleanCat, cleanCat, todayStr);
+
     for (const loss of activeLosses) {
       if (gainRemaining <= 0.001) break;
 

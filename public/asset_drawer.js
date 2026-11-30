@@ -10,6 +10,8 @@
   let chartInstance = null;
   let currentAssetData = null;
   let currentPortfolioId = null;
+  let drawerAbortController = null;
+  let currentAssetTxPromise = null;
 
   function escapeHtml(str) {
     if (!str) return '';
@@ -433,8 +435,9 @@
     if (loadingEl) loadingEl.classList.remove('hidden');
 
     try {
+      const signal = drawerAbortController ? drawerAbortController.signal : undefined;
       // 1. Fetch historical quotes
-      const chartRes = await fetch(`/api/market/chart/${encodeURIComponent(ticker)}?range=${encodeURIComponent(range)}`);
+      const chartRes = await fetch(`/api/market/chart/${encodeURIComponent(ticker)}?range=${encodeURIComponent(range)}`, { signal });
       const chartData = await chartRes.json();
       const points = (chartData && (chartData.points || chartData.data)) || [];
 
@@ -443,19 +446,24 @@
         return;
       }
 
-      // 2. Fetch all transactions for this asset
-      let txUrl = `/api/transactions?assetTicker=${encodeURIComponent(ticker)}&limit=500`;
-      if (portfolioId && portfolioId !== 'all') {
-        txUrl += `&portfolioId=${encodeURIComponent(portfolioId)}`;
-      }
+      // 2. Reuse single shared transactions fetch for this asset
       let allTxs = [];
       try {
-        const txRes = await fetch(txUrl);
-        const txData = await txRes.json();
-        if (txData.success && Array.isArray(txData.transactions)) {
-          allTxs = txData.transactions;
+        if (currentAssetTxPromise) {
+          allTxs = await currentAssetTxPromise;
+        } else {
+          let txUrl = `/api/transactions?assetTicker=${encodeURIComponent(ticker)}&limit=500`;
+          if (portfolioId && portfolioId !== 'all') {
+            txUrl += `&portfolioId=${encodeURIComponent(portfolioId)}`;
+          }
+          const txRes = await fetch(txUrl, { signal });
+          const txData = await txRes.json();
+          if (txData.success && Array.isArray(txData.transactions)) {
+            allTxs = txData.transactions;
+          }
         }
       } catch (e) {
+        if (e?.name === 'AbortError') return;
         console.warn('Failed to fetch transactions for asset chart:', e);
       }
 
@@ -924,19 +932,25 @@
     if (!tbody) return;
 
     try {
-      let url = `/api/transactions?assetTicker=${encodeURIComponent(ticker)}&limit=200`;
-      if (portfolioId && portfolioId !== 'all') url += `&portfolioId=${portfolioId}`;
-
-      const res = await fetch(url);
-      const data = await res.json();
-
-      if (data.success && Array.isArray(data.transactions)) {
-        currentAssetMovements = data.transactions;
+      if (currentAssetTxPromise) {
+        currentAssetMovements = await currentAssetTxPromise;
       } else {
-        currentAssetMovements = [];
+        const signal = drawerAbortController ? drawerAbortController.signal : undefined;
+        let url = `/api/transactions?assetTicker=${encodeURIComponent(ticker)}&limit=500`;
+        if (portfolioId && portfolioId !== 'all') url += `&portfolioId=${portfolioId}`;
+
+        const res = await fetch(url, { signal });
+        const data = await res.json();
+
+        if (data.success && Array.isArray(data.transactions)) {
+          currentAssetMovements = data.transactions;
+        } else {
+          currentAssetMovements = [];
+        }
       }
       filterAndRenderMovements();
     } catch (err) {
+      if (err?.name === 'AbortError') return;
       console.warn('Error loading asset movements:', err);
       if (tbody) {
         tbody.innerHTML = '<tr><td colspan="5" class="px-3 py-3 text-center text-rose-500 font-mono text-xs">Errore nel caricamento dei movimenti</td></tr>';
@@ -1187,7 +1201,8 @@
     document.getElementById('drawerPerfIncome').textContent = fmtCurrency(incomeNative, curr);
 
     // Effetto cambio (sempre in EUR)
-    const fxImpact = holding.fxImpact !== undefined ? holding.fxImpact : (isNonEur ? ((holding.unrealizedPnl || 0) - (unrealizedPnlNative * 0.9216)) : 0);
+    const impliedFx = (holding.currentPriceNative && holding.currentPrice) ? (holding.currentPrice / holding.currentPriceNative) : 1.0;
+    const fxImpact = holding.fxImpact !== undefined ? holding.fxImpact : (isNonEur ? ((holding.unrealizedPnl || 0) - (unrealizedPnlNative * impliedFx)) : 0);
     const fxEl = document.getElementById('drawerPerfFxImpact');
     fxEl.textContent = isNonEur ? fmtCurrencySigned(fxImpact, 'EUR') : '0,00 € (N/A)';
     fxEl.className = `text-xs sm:text-sm font-bold block mt-0.5 ${fxImpact >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`;
@@ -1236,7 +1251,26 @@
     document.getElementById('drawerPE').textContent = holding.pe ? Number(holding.pe).toFixed(1) : 'N/D';
     document.getElementById('drawerDivYield').textContent = holding.dividendYield ? fmtPercent(holding.dividendYield) : '0,0%';
 
-    // Load interactive chart and asset movements
+    // Cancel any in-flight fetches from a previously opened asset
+    if (drawerAbortController) {
+      try { drawerAbortController.abort(); } catch {}
+    }
+    drawerAbortController = new AbortController();
+    const openSignal = drawerAbortController.signal;
+
+    let txUrl = `/api/transactions?assetTicker=${encodeURIComponent(holding.ticker)}&limit=500`;
+    if (portfolioId && portfolioId !== 'all') {
+      txUrl += `&portfolioId=${encodeURIComponent(portfolioId)}`;
+    }
+    currentAssetTxPromise = fetch(txUrl, { signal: openSignal })
+      .then(r => r.json())
+      .then(d => (d && d.success && Array.isArray(d.transactions)) ? d.transactions : [])
+      .catch(err => {
+        if (err?.name === 'AbortError') throw err;
+        return [];
+      });
+
+    // Load interactive chart and asset movements (sharing single transaction fetch)
     loadHistoricalChart(holding.ticker, '1Y', curr, portfolioId);
     activeMovementsFilter = 'ALL';
     const filterContainer = document.getElementById('drawerMovementsFilterBtns');
@@ -1252,7 +1286,7 @@
     loadAssetMovements(holding.ticker, portfolioId, curr);
 
     // Asynchronously fetch extra asset data from API if any daily values were fallback
-    fetch(`/api/assets/${encodeURIComponent(holding.ticker)}`)
+    fetch(`/api/assets/${encodeURIComponent(holding.ticker)}`, { signal: openSignal })
       .then(res => res.json())
       .then(assetRes => {
         if (assetRes.success && assetRes.asset) {

@@ -238,18 +238,18 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
   // Negative = cash invested into portfolio; Positive = withdrawals out
   const xirrCashFlows = [];
 
-  if (initialCash > 0) {
-    // Starting cash acts as initial deposit at earliest date or now
-    const earliestDate = transactions.length > 0 && transactions[0].date ? transactions[0].date : new Date().toISOString().split('T')[0];
-    xirrCashFlows.push({ date: earliestDate, amount: -initialCash });
-  }
-
   // Sort transactions chronologically
   const sortedTx = [...transactions].sort((a, b) => {
     const dDiff = new Date(a.date).getTime() - new Date(b.date).getTime();
     if (dDiff !== 0) return dDiff;
     return (a.id || 0) - (b.id || 0);
   });
+
+  if (initialCash > 0) {
+    // Starting cash acts as initial deposit at earliest sorted transaction date or now
+    const earliestDate = sortedTx.length > 0 && sortedTx[0].date ? sortedTx[0].date : new Date().toISOString().split('T')[0];
+    xirrCashFlows.push({ date: earliestDate, amount: -initialCash });
+  }
 
   for (const tx of sortedTx) {
     const type = (tx.type || '').toUpperCase();
@@ -386,8 +386,19 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
           }
 
           pos.quantity = Math.max(0.0, pos.quantity - qty);
-          pos.totalCost = pos.lots.reduce((acc, l) => acc + (l.quantity * l.costPerUnit), 0.0);
-          pos.pmc = pos.quantity > 1e-9 ? pos.totalCost / pos.quantity : 0.0;
+          if (pos.quantity <= 1e-9) {
+            pos.quantity = 0.0;
+            pos.totalCost = 0.0;
+            pos.pmc = 0.0;
+            pos.totalCostNative = 0.0;
+            pos.pmcNative = 0.0;
+            pos.lots = [];
+          } else {
+            pos.totalCost = pos.lots.reduce((acc, l) => acc + (l.quantity * l.costPerUnit), 0.0);
+            pos.pmc = pos.totalCost / pos.quantity;
+            pos.totalCostNative = pos.lots.reduce((acc, l) => acc + (l.quantity * (l.costPerUnitNative !== undefined ? l.costPerUnitNative : l.priceNative || 0)), 0.0);
+            pos.pmcNative = pos.totalCostNative / pos.quantity;
+          }
         } else {
           // Standard WAC
           costBasisOfSold = qty * pos.pmc;

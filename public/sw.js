@@ -5,10 +5,8 @@
 
 const CACHE_NAME = 'foliotrack-pwa-v2';
 
-// Core static assets to pre-cache on install
+// Core static assets to pre-cache on install (exclude authenticated HTML views)
 const PRECACHE_ASSETS = [
-  '/',
-  '/?source=pwa',
   '/login.html',
   '/manifest.webmanifest',
   '/manifest.json',
@@ -74,32 +72,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 1. Navigation requests (HTML pages): Network-first with cache fallback
+  // 1. Navigation requests (HTML pages): Network-first without caching authenticated HTML
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
-        .then((networkRes) => {
-          if (networkRes && networkRes.status === 200) {
-            const resClone = networkRes.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, resClone));
-          }
-          return networkRes;
-        })
-        .catch(async () => {
-          const cached = await caches.match(req);
-          if (cached) return cached;
-          const pwaCached = await caches.match('/?source=pwa');
-          if (pwaCached) return pwaCached;
-          const rootCached = await caches.match('/');
-          if (rootCached) return rootCached;
-          const loginCached = await caches.match('/login.html');
-          if (loginCached) return loginCached;
-          return new Response('Offline - FolioTrack non raggiungibile al momento.', {
-            status: 503,
-            statusText: 'Service Unavailable',
-            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
-          });
-        })
+      fetch(req).catch(async () => {
+        const loginCached = await caches.match('/login.html');
+        if (loginCached) return loginCached;
+        return new Response('Offline - FolioTrack non raggiungibile al momento.', {
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+      })
     );
     return;
   }

@@ -294,7 +294,7 @@ function getUserTopAndBottomMovers(userId, isTest = false) {
           holdingsByTicker.set(cleanTicker, existing);
         }
       }
-    } catch {}
+    } catch { }
   }
 
   // Exclude unmonitored assets (isMonitored = 0)
@@ -302,26 +302,29 @@ function getUserTopAndBottomMovers(userId, isTest = false) {
   try {
     const unmonitoredRows = db.prepare('SELECT ticker FROM analysis_watchlist WHERE isMonitored = 0').all();
     unmonitoredSet = new Set(unmonitoredRows.map(r => r.ticker.toUpperCase().trim()));
-  } catch {}
+  } catch { }
 
   const holdingsList = Array.from(holdingsByTicker.values()).filter(h => !unmonitoredSet.has(h.ticker));
   const activeMovers = holdingsList.filter(h => h.changePercent !== 0 || h.valueCreatedEur !== 0);
 
-  if (activeMovers.length >= 2 && !isTest) {
+  if (!isTest) {
+    if (activeMovers.length === 0) {
+      return { top3: [], flop3: [] };
+    }
     const sortedDesc = [...activeMovers].sort((a, b) => b.changePercent - a.changePercent);
     const sortedAsc = [...activeMovers].sort((a, b) => a.changePercent - b.changePercent);
 
     const top3 = sortedDesc.slice(0, 3);
     const topTickers = new Set(top3.map(t => t.ticker));
     let flop3 = sortedAsc.filter(t => !topTickers.has(t.ticker)).slice(0, 3);
-    if (flop3.length === 0) {
+    if (flop3.length === 0 && activeMovers.length > 1) {
       flop3 = sortedAsc.slice(0, Math.min(3, activeMovers.length));
     }
 
     return { top3, flop3 };
   }
 
-  if (holdingsList.length >= 2 && !isTest) {
+  if (holdingsList.length >= 2) {
     const sorted = [...holdingsList].sort((a, b) => (b.marketValue || 0) - (a.marketValue || 0));
     const top3 = sorted.slice(0, 3).map((h, i) => ({
       ticker: h.ticker,
@@ -384,7 +387,10 @@ function buildMoversTableText(userId, isTest = false, fontStyleOverride = null) 
   const { top3, flop3 } = getUserTopAndBottomMovers(userId, isTest);
   const topLines = top3.map(item => formatMoverRow(item, fontStyle));
   const flopLines = flop3.map(item => formatMoverRow(item, fontStyle));
-  return [...topLines, ...flopLines].join('\n');
+  const emptyRow = applyNotificationFont('⚪ ➖ — 0,00% (€0)', fontStyle);
+  while (topLines.length < 3) topLines.push(emptyRow);
+  while (flopLines.length < 3) flopLines.push(emptyRow);
+  return [...topLines.slice(0, 3), ...flopLines.slice(0, 3)].join('\n');
 }
 
 /**
@@ -507,6 +513,14 @@ async function checkAssetChangeNotifications(userId, now = new Date()) {
         AND (a.dataSource IS NULL OR a.dataSource != 'DELISTED')
         AND (w.isMonitored IS NULL OR w.isMonitored = 1)
     `).all(userId, threshold);
+  }
+
+  // Prune stale cache keys from previous days
+  const todayPrefix = `${todayStr}_`;
+  for (const k of notifiedAssetsCache.keys()) {
+    if (!k.startsWith(todayPrefix)) {
+      notifiedAssetsCache.delete(k);
+    }
   }
 
   const triggered = [];

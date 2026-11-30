@@ -228,7 +228,7 @@ router.post('/indices-config/reset', requireAuth, (req, res) => {
  * POST /api/market/indices/refresh
  * Forces immediate cache purge and refresh for live ticker banner.
  */
-router.post('/indices/refresh', async (req, res) => {
+router.post('/indices/refresh', requireAuth, async (req, res) => {
   try {
     marketService.invalidateIndicesCache();
     const config = marketService.getTickerConfig();
@@ -341,7 +341,7 @@ router.get('/stream', optionalAuth, (req, res) => {
   const onUpdate = (eventData) => {
     try {
       res.write(`data: ${JSON.stringify(eventData)}\n\n`);
-    } catch {}
+    } catch { }
   };
 
   marketEvents.on('market-updated', onUpdate);
@@ -350,7 +350,7 @@ router.get('/stream', optionalAuth, (req, res) => {
   const heartbeat = setInterval(() => {
     try {
       res.write(': ping\n\n');
-    } catch {}
+    } catch { }
   }, 20000);
 
   req.on('close', () => {
@@ -422,7 +422,7 @@ router.get('/search', optionalAuth, async (req, res) => {
           price: borsaQuote.currentPrice
         });
       }
-    } catch {}
+    } catch { }
   }
 
   // 2. Search local database assets table
@@ -547,7 +547,7 @@ router.get('/chart/:ticker', optionalAuth, async (req, res) => {
         const lastPt = points[points.length - 1];
         const todayStr = new Date().toISOString().split('T')[0];
         const quoteDate = asset.quoteDate ? String(asset.quoteDate).slice(0, 10) : todayStr;
-        
+
         if (lastPt.date < quoteDate) {
           points.push({
             date: quoteDate,
@@ -562,7 +562,7 @@ router.get('/chart/:ticker', optionalAuth, async (req, res) => {
           lastPt.close = asset.currentPrice;
         }
       }
-    } catch {}
+    } catch { }
 
     return res.json({
       success: true,

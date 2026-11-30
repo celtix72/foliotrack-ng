@@ -13,6 +13,7 @@ const {
 const { scrapePortfolioNews } = require('./newsService');
 
 let schedulerInterval = null;
+let isTickRunning = false;
 let lastResetDate = null;
 let lastSnapshotDate = null;
 let lastBackupDate = null;
@@ -108,6 +109,11 @@ function getQuotesSchedulerStatus() {
  * 4. Daily backup (nightly, e.g. at 02:00 or once daily).
  */
 async function runScheduledTick() {
+  if (isTickRunning) {
+    return;
+  }
+  isTickRunning = true;
+  try {
   const now = new Date();
   const currentDateStr = now.toISOString().split('T')[0];
   const currentHour = now.getHours();
@@ -139,22 +145,30 @@ async function runScheduledTick() {
       const db = getDb();
       const row = db.prepare('SELECT MAX(lastSyncAt) as latest FROM assets').get();
       if (row && row.latest) {
-        lastQuotesSyncTime = new Date(row.latest).getTime();
+        const rawLatest = String(row.latest).trim();
+        const isoLatest = rawLatest.includes('T')
+          ? (rawLatest.endsWith('Z') ? rawLatest : `${rawLatest}Z`)
+          : `${rawLatest.replace(' ', 'T')}Z`;
+        const parsedMs = new Date(isoLatest).getTime();
+        if (!isNaN(parsedMs)) {
+          lastQuotesSyncTime = parsedMs;
+        }
       }
     } catch {}
   }
 
   if (lastQuotesSyncTime === null || isNaN(lastQuotesSyncTime) || (nowMs - lastQuotesSyncTime) >= freqMs) {
-    lastQuotesSyncTime = nowMs;
     const marketStatus = isFinancialMarketOpen(now);
     const syncOnlyMarketHours = getSetting(1, 'sync_only_market_hours', false) !== 'false';
 
     if (syncOnlyMarketHours && !marketStatus.isOpen) {
+      lastQuotesSyncTime = nowMs;
       console.log(`[Scheduler] Mercati finanziari chiusi (${marketStatus.reason}). Aggiornamento periodico quotazioni sospeso.`);
     } else {
       try {
         console.log(`[Scheduler] Esecuzione aggiornamento periodico quotazioni realtime (frequenza: ${freqMinutes}m)...`);
         const res = await updateAllAssetPrices({ delayMs: 150 });
+        lastQuotesSyncTime = Date.now();
         console.log(`[Scheduler] Aggiornamento quotazioni completato: ${res.updated}/${res.total} (errori: ${res.failed})`);
 
         // Check asset percentage change and portfolio value change notifications
@@ -245,6 +259,9 @@ async function runScheduledTick() {
     } catch (err) {
       // Non-blocking
     }
+  }
+  } finally {
+    isTickRunning = false;
   }
 }
 

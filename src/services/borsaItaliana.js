@@ -42,6 +42,7 @@ async function fetchRealtimeQuote(isin) {
 
   try {
     const res = await fetch(url, {
+      signal: AbortSignal.timeout(8000),
       headers: {
         'User-Agent': DEFAULT_USER_AGENT,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -146,6 +147,7 @@ async function fetchHistorical(isin, period = '5Y') {
 
   try {
     const res = await fetch(url, {
+      signal: AbortSignal.timeout(10000),
       headers: {
         'Authorization': `Bearer ${BORSA_ITALIANA_BEARER}`,
         'User-Agent': DEFAULT_USER_AGENT,

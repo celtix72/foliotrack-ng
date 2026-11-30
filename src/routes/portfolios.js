@@ -193,28 +193,37 @@ function recalculatePortfolio(portfolioId, assetsMap = null) {
     portfolioId
   );
 
-  // Enrich holdings with sparkline history from asset_quotes
+  // Enrich holdings with sparkline history from asset_quotes (single batched query)
   if (Array.isArray(metrics.holdings) && metrics.holdings.length > 0) {
-    const quotesStmt = db.prepare(`
-      SELECT date, close FROM asset_quotes
-      WHERE ticker = ? AND date >= date('now', '-5 years')
-      ORDER BY date ASC
-    `);
+    const tickers = Array.from(new Set(metrics.holdings.map(h => h.ticker).filter(Boolean)));
+    const sparklineMap = new Map();
+    if (tickers.length > 0) {
+      try {
+        const placeholders = tickers.map(() => '?').join(',');
+        const qRows = db.prepare(`
+          SELECT ticker, date, close FROM asset_quotes
+          WHERE ticker IN (${placeholders}) AND date >= date('now', '-5 years')
+          ORDER BY ticker ASC, date ASC
+        `).all(...tickers);
+        for (const r of qRows) {
+          const tKey = String(r.ticker || '').toUpperCase().trim();
+          if (!sparklineMap.has(tKey)) sparklineMap.set(tKey, []);
+          sparklineMap.get(tKey).push({ date: r.date, close: r.close });
+        }
+      } catch {}
+    }
 
     for (const h of metrics.holdings) {
-      try {
-        const qRows = quotesStmt.all(h.ticker);
-        if (qRows && qRows.length > 0) {
-          h.sparkline = qRows;
-        } else if (h.pmc && h.currentPrice) {
-          h.sparkline = [
-            { date: 'Carico', close: h.pmc },
-            { date: 'Attuale', close: h.currentPrice }
-          ];
-        } else {
-          h.sparkline = [];
-        }
-      } catch {
+      const tKey = String(h.ticker || '').toUpperCase().trim();
+      const qRows = sparklineMap.get(tKey);
+      if (qRows && qRows.length > 0) {
+        h.sparkline = qRows;
+      } else if (h.pmc && h.currentPrice) {
+        h.sparkline = [
+          { date: 'Carico', close: h.pmc },
+          { date: 'Attuale', close: h.currentPrice }
+        ];
+      } else {
         h.sparkline = [];
       }
     }

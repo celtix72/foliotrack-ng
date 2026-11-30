@@ -168,8 +168,12 @@ describe('Market Indices Scrolling Ticker Banner & Settings Configuration', () =
   });
 
   test('POST /api/market/indices/refresh triggers cache purge and returns fresh quotes', async () => {
+    const unauthRes = await fetch(`${baseUrl}/api/market/indices/refresh`, { method: 'POST' });
+    assert.equal(unauthRes.status, 401);
+
     const refRes = await fetch(`${baseUrl}/api/market/indices/refresh`, {
-      method: 'POST'
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` }
     });
 
     assert.equal(refRes.status, 200);

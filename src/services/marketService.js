@@ -507,11 +507,16 @@ async function updateAllAssetPrices(options = {}) {
     }
   }
 
-  // Recalculate all portfolios after market update
+  // Recalculate all portfolios after market update (sharing a single assetsMap load)
   try {
+    const allAssets = db.prepare('SELECT * FROM assets').all();
+    const sharedAssetsMap = {};
+    for (const a of allAssets) {
+      sharedAssetsMap[String(a.ticker || '').toUpperCase().trim()] = a;
+    }
     const portfolios = db.prepare('SELECT id FROM portfolios').all();
     for (const p of portfolios) {
-      recalculatePortfolio(p.id);
+      recalculatePortfolio(p.id, sharedAssetsMap);
     }
   } catch (err) {
     console.warn('[Market Batch Update] Error recalculating portfolios:', err.message);
@@ -641,6 +646,30 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
   const todayStr = new Date().toISOString().split('T')[0];
   const startDateStr = addDaysToDateStr(todayStr, -daysBack);
 
+  // Pre-load asset metadata and currency rates once for all portfolios
+  const assetRows = db.prepare('SELECT ticker, name, type, sector, currency, currentPrice FROM assets').all();
+  const assetMeta = {};
+  for (const a of assetRows) {
+    let isEq = false;
+    try {
+      const tax = resolveAssetTaxInfo(a);
+      isEq = tax.taxCategory === 'EQUITY';
+    } catch {
+      isEq = (a.type || '').toUpperCase() === 'EQUITY';
+    }
+    assetMeta[String(a.ticker || '').toUpperCase().trim()] = {
+      currency: (a.currency || 'EUR').toUpperCase(),
+      currentPrice: Number(a.currentPrice) || 0,
+      isEquity: isEq
+    };
+  }
+
+  const currRows = db.prepare('SELECT pair, rate FROM currency_rates').all();
+  const currsMap = {};
+  for (const c of currRows) {
+    currsMap[c.pair] = Number(c.rate);
+  }
+
   for (const p of portfolios) {
     const txs = db.prepare(`
       SELECT * FROM transactions
@@ -677,31 +706,6 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
 
     const earliestTxDateStr = txs[0].date ? txs[0].date.split('T')[0] : startDateStr;
     const effectiveStartStr = earliestTxDateStr > startDateStr ? earliestTxDateStr : startDateStr;
-
-    // Pre-load asset metadata (currency, current price, and isEquity flag)
-    const assetRows = db.prepare('SELECT ticker, name, type, sector, currency, currentPrice FROM assets').all();
-    const assetMeta = {};
-    for (const a of assetRows) {
-      let isEq = false;
-      try {
-        const tax = resolveAssetTaxInfo(a);
-        isEq = tax.taxCategory === 'EQUITY';
-      } catch {
-        isEq = (a.type || '').toUpperCase() === 'EQUITY';
-      }
-      assetMeta[a.ticker] = {
-        currency: (a.currency || 'EUR').toUpperCase(),
-        currentPrice: Number(a.currentPrice) || 0,
-        isEquity: isEq
-      };
-    }
-
-    // Pre-load currency exchange rates map
-    const currRows = db.prepare('SELECT pair, rate FROM currency_rates').all();
-    const currsMap = {};
-    for (const c of currRows) {
-      currsMap[c.pair] = Number(c.rate);
-    }
 
     const hasInitialDeposit = txs.some(t => t.type === 'DEPOSIT' && t.notes === 'Deposito iniziale');
     let currentCash = hasInitialDeposit ? 0.0 : (Number(p.initialCash) || 0.0);

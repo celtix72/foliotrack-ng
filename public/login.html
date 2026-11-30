@@ -180,7 +180,8 @@
           }
 
           const urlParams = new URLSearchParams(window.location.search);
-          const redirectTarget = urlParams.get('redirect') || '/';
+          const rawRedirect = urlParams.get('redirect') || '/';
+          const redirectTarget = (rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')) ? rawRedirect : '/';
 
           setTimeout(() => {
             window.location.href = redirectTarget;

@@ -1,8 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const { getDb } = require('../db');
+const { requireAuth } = require('../middlewares/authMiddleware');
 const yahooFinance = require('../services/yahooFinance');
 const marketService = require('../services/marketService');
+
+router.use(requireAuth);
 
 /**
  * Computes historical percentage changes for 1W, 1M, 3M, 1Y, 3Y.
@@ -63,9 +66,15 @@ router.get('/', async (req, res) => {
   try {
     const db = getDb();
 
-    // 1. Portfolio Equities (from actual transactions in any portfolio)
+    // 1. Portfolio Equities (from actual transactions in accessible portfolios)
     // Uses TRIM and UPPER so casing or trailing spaces never cause a mismatch.
     // LEFT JOIN assets ensuring assets are included even if missing from assets catalog or type is unclassified.
+    const isAdmin = req.user && req.user.role === 'admin';
+    const userScopeSql = isAdmin
+      ? ''
+      : 'AND t.portfolioId IN (SELECT portfolio_id FROM portfolio_users WHERE user_id = ?)';
+    const equityParams = isAdmin ? [] : [req.user.id];
+
     const portfolioEquities = db.prepare(`
       SELECT
         TRIM(UPPER(t.assetTicker)) as ticker,
@@ -96,10 +105,11 @@ router.get('/', async (req, res) => {
           UPPER(TRIM(COALESCE(a.name, ''))) LIKE '%CONTO DEPOSITO%' OR
           UPPER(TRIM(COALESCE(a.name, ''))) LIKE '%DEPOSITO VINCOLATO%'
         )
+        ${userScopeSql}
       GROUP BY TRIM(UPPER(t.assetTicker))
       HAVING SUM(CASE WHEN t.type = 'BUY' THEN t.quantity WHEN t.type = 'SELL' THEN -t.quantity ELSE 0 END) > 1e-6
          OR COUNT(CASE WHEN t.type IN ('BUY', 'SELL') THEN 1 END) > 0
-    `).all();
+    `).all(...equityParams);
 
     // 2. Watchlist / Monitored Items
     let watchlistRows = [];
@@ -142,9 +152,9 @@ router.get('/', async (req, res) => {
         try {
           const parsed = JSON.parse(row.data);
           fundamentalsCacheMap.set(row.ticker.toUpperCase(), parsed);
-        } catch {}
+        } catch { }
       }
-    } catch {}
+    } catch { }
 
     const itemsMap = new Map();
 
@@ -300,7 +310,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
         FROM analysis_fundamentals_cache
         WHERE ticker = ?
       `).get(ticker);
-    } catch {}
+    } catch { }
 
     if (cached && cached.data && cached.ageHours < 4) {
       try {
@@ -312,7 +322,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
           cachedAt: cached.updatedAt,
           source: 'CACHE'
         });
-      } catch {}
+      } catch { }
     }
 
     // Fetch live from Yahoo Finance
@@ -352,7 +362,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
           cachedAt: cached.updatedAt,
           source: 'STALE_CACHE'
         });
-      } catch {}
+      } catch { }
     }
 
     return res.status(404).json({
@@ -575,6 +585,12 @@ router.delete('/watchlist/:ticker', async (req, res) => {
 
   try {
     const db = getDb();
+    const isAdmin = req.user && req.user.role === 'admin';
+    const userScopeSql = isAdmin
+      ? ''
+      : 'AND t.portfolioId IN (SELECT portfolio_id FROM portfolio_users WHERE user_id = ?)';
+    const checkParams = isAdmin ? [ticker] : [ticker, req.user.id];
+
     const isInPortfolio = db.prepare(`
       SELECT COUNT(*) as c
       FROM transactions t
@@ -586,7 +602,8 @@ router.delete('/watchlist/:ticker', async (req, res) => {
         AND t.assetTicker NOT LIKE 'CD-%'
         AND t.assetTicker NOT LIKE '%IFIS%'
         AND t.assetTicker NOT LIKE '%RENDIMAX%'
-    `).get(ticker).c > 0;
+        ${userScopeSql}
+    `).get(...checkParams).c > 0;
 
     if (isInPortfolio) {
       // If it is in portfolio, do not delete from the view, simply clear SL/TP and monitored flag

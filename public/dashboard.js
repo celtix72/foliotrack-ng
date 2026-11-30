@@ -300,8 +300,10 @@
     const num = Number(val) || 0;
     const kVal = formatKValue(num, true);
     if (kVal !== null) return kVal;
+    const d = Math.max(0, Number(decimals) || 0);
     const sign = num > 0 ? '+' : (num < 0 ? '-' : '');
-    return `${sign}€ ${Math.abs(Math.round(num)).toLocaleString('it-IT')}`;
+    const absVal = d === 0 ? Math.abs(Math.round(num)) : Math.abs(num);
+    return `${sign}€ ${absVal.toLocaleString('it-IT', { minimumFractionDigits: d, maximumFractionDigits: d })}`;
   }
 
   function formatKValue(num, withSign = false) {
@@ -1173,6 +1175,9 @@
       let totCostBasis = 0;
       let totUnrealizedPnl = 0;
       let totDayPnl = 0;
+      let totCostBasisEur = 0;
+      let totUnrealizedPnlEur = 0;
+      let totDayPnlEur = 0;
 
       for (const h of cat.holdings) {
         const isToday = isHoldingQuotedToday(h);
@@ -1184,6 +1189,7 @@
         const pnl = Number(isNonEur && h.unrealizedPnlNative !== undefined ? h.unrealizedPnlNative : h.unrealizedPnl) || 0;
 
         let dayVal = 0;
+        let dayValEur = 0;
         if (isToday && !isClosed) {
           const rawDay = isNonEur && h.dayPnlNative !== undefined ? h.dayPnlNative : h.dayPnlEur;
           if (rawDay !== undefined && rawDay !== null && !isNaN(rawDay)) {
@@ -1191,14 +1197,23 @@
           } else if (h.changeValue && h.quantity) {
             dayVal = Number(h.changeValue) * Number(h.quantity);
           }
+          if (h.dayPnlEur !== undefined && h.dayPnlEur !== null && !isNaN(h.dayPnlEur)) {
+            dayValEur = Number(h.dayPnlEur);
+          } else if (!isNonEur) {
+            dayValEur = dayVal;
+          }
         } else if (isClosed && preInfo.hasPreMarket) {
           dayVal = isNonEur ? preInfo.pnlNative : preInfo.pnlEur;
+          dayValEur = Number(preInfo.pnlEur) || 0;
         }
 
         totMarketVal += mv;
         totCostBasis += cost;
         totUnrealizedPnl += pnl;
         totDayPnl += dayVal;
+        totCostBasisEur += Number(h.bookValue ?? ((h.pmc || h.costBasis || 0) * (h.quantity || 0))) || 0;
+        totUnrealizedPnlEur += Number(h.unrealizedPnl ?? h.unrealizedPnL ?? 0) || 0;
+        totDayPnlEur += dayValEur;
         h._computedDayVal = Number(dayVal) || 0;
       }
 
@@ -1209,6 +1224,9 @@
       cat.totUnrealizedPnl = totUnrealizedPnl;
       cat.totUnrealizedPnlPct = totUnrealizedPnlPct;
       cat.totDayPnl = totDayPnl;
+      cat.totCostBasisEur = totCostBasisEur;
+      cat.totUnrealizedPnlEur = totUnrealizedPnlEur;
+      cat.totDayPnlEur = totDayPnlEur;
       cat.currSym = currSym;
 
       // Sort holdings inside each category section by "VAL GIORNO" descending (dal maggiore GAIN al minore GAIN)
@@ -2100,13 +2118,6 @@
                         ${isNonEur ? fmtNativeSigned(dayNative) : formatEurSigned(dayEur)}
                       </div>
                     </div>
-                      <div class="text-[11px] leading-tight mt-0.5 ${dayStyle.valCls}">
-                        ${formatPct(dayPct)}
-                      </div>
-                      <div class="text-[10px] ${dayStyle.subCls}">
-                        ${isNonEur ? fmtNativeSigned(dayNative) : formatEurSigned(dayEur)}
-                      </div>
-                    </div>
 
                     <div class="p-2 sm:p-2.5 rounded-xl bg-gray-50 dark:bg-white/[0.03] border border-gray-100 dark:border-white/5">
                       <div class="text-[9px] font-bold uppercase text-gray-400 tracking-wider">Totale</div>
@@ -2459,9 +2470,9 @@
 
       for (const cat of activeCategories) {
         scopeHoldingsCount += cat.holdings.length;
-        scopeDayPnl += cat.totDayPnl;
-        scopeCostBasis += cat.totCostBasis;
-        scopeUnrealizedPnl += cat.totUnrealizedPnl;
+        scopeDayPnl += (cat.totDayPnlEur ?? cat.totDayPnl);
+        scopeCostBasis += (cat.totCostBasisEur ?? cat.totCostBasis);
+        scopeUnrealizedPnl += (cat.totUnrealizedPnlEur ?? cat.totUnrealizedPnl);
       }
       const scopePnlPct = scopeCostBasis > 0 ? (scopeUnrealizedPnl / scopeCostBasis) * 100 : 0;
 
@@ -4939,6 +4950,10 @@
     }
 
     if (grid) {
+      for (const chartId of Object.keys(activeCharts)) {
+        try { activeCharts[chartId]?.destroy(); } catch {}
+        delete activeCharts[chartId];
+      }
       grid.destroy(false);
       gridContainer.innerHTML = '';
     }
@@ -5414,10 +5429,13 @@
    * and cross-tab BroadcastChannel, immediately triggering widget refreshes.
    */
   function initMarketEventsListener() {
+    let es = null;
+    let bc = null;
+
     // 1. Server-Sent Events (SSE) stream
     if (typeof EventSource !== 'undefined') {
       try {
-        const es = new EventSource('/api/market/stream');
+        es = new EventSource('/api/market/stream');
         es.onmessage = (e) => {
           try {
             const data = JSON.parse(e.data);
@@ -5431,7 +5449,10 @@
           }
         };
         es.onerror = () => {
-          // EventSource handles reconnection automatically
+          // EventSource handles reconnection automatically; close if explicitly closed
+          if (es && es.readyState === EventSource.CLOSED) {
+            es = null;
+          }
         };
       } catch (err) {
         console.warn('[Dashboard SSE] Non disponibile:', err);
@@ -5441,7 +5462,7 @@
     // 2. Cross-tab BroadcastChannel
     if (typeof BroadcastChannel !== 'undefined') {
       try {
-        const bc = new BroadcastChannel('foliotrack_market');
+        bc = new BroadcastChannel('foliotrack_market');
         bc.onmessage = (msg) => {
           if (msg.data?.type === 'MARKET_UPDATED') {
             refreshDashboard(false);
@@ -5451,7 +5472,13 @@
       } catch {}
     }
 
-    // 3. Window DOM event for intra-page interactions (e.g. from transaction modal or settings)
+    // 3. Clean teardown on page unload/hide
+    window.addEventListener('pagehide', () => {
+      try { es?.close(); } catch {}
+      try { bc?.close(); } catch {}
+    }, { once: true });
+
+    // 4. Window DOM event for intra-page interactions (e.g. from transaction modal or settings)
     window.addEventListener('marketUpdated', (e) => {
       refreshDashboard(false);
       showMarketSyncToast(e.detail || {});

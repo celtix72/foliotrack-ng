@@ -5,6 +5,7 @@
  */
 
 const { db, getSetting } = require('../db');
+const { isLiquidityAssetType } = require('../utils/constants');
 
 function normalizeNvidiaModel(model) {
   if (!model || model === 'nvidia' || model === 'nvidia-ultramon' || model === 'ultramon' || model === 'nvidia/llama-3.1-nemotron-70b-instruct') {
@@ -22,13 +23,7 @@ function resolveMarketName(ticker = '', currency = 'EUR', exchange = '', type = 
   const normType = String(type || '').toUpperCase();
 
   if (
-    normType === 'DEPOSITO_VINCOLATO' ||
-    normType === 'CASH' ||
-    normType === 'LIQUIDITA' ||
-    t.startsWith('CD_') ||
-    t.startsWith('CD-') ||
-    t.includes('IFIS') ||
-    t.includes('RENDIMAX') ||
+    isLiquidityAssetType(normType, t) ||
     t.includes('DEPOSIT')
   ) {
     return 'Liquidità / Deposito Vincolato (Non quotato)';
@@ -45,10 +40,13 @@ function resolveMarketName(ticker = '', currency = 'EUR', exchange = '', type = 
   if (t.endsWith('.AS') || ex.includes('AMSTERDAM')) {
     return 'Euronext Amsterdam';
   }
+  if (t.endsWith('.L') || ex.includes('LSE') || ex.includes('LONDON')) {
+    return 'London Stock Exchange (UK)';
+  }
   if (ex.includes('NASDAQ') || ex.includes('NMS') || ex.includes('NGM') || ex.includes('NCM') || ex.includes('NYSE') || ex.includes('NYQ') || currency === 'USD' || ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'META', 'TSLA'].includes(t)) {
     return 'NYSE / NASDAQ (USA)';
   }
-  return currency === 'EUR' ? 'Borsa Italiana / Euronext Milan' : 'NYSE / NASDAQ (USA)';
+  return currency === 'EUR' ? 'Mercati Europei (EUR)' : 'Mercati Internazionali';
 }
 
 /**
@@ -190,6 +188,7 @@ async function fetchTavilyNews(tickers = [], apiKey = null) {
   try {
     const query = `Latest stock market financial news for ${tickers.slice(0, 5).join(', ')}`;
     const res = await fetch('https://api.tavily.com/search', {
+      signal: AbortSignal.timeout(10000),
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -361,9 +360,15 @@ function generateHeuristicAnalysis(p) {
   if (holdings.length <= 2) diversificationScore = Math.min(diversificationScore, 40);
 
   let riskScore = 50;
-  const equityWeight = (allocations.byClass && allocations.byClass['EQUITY']) ? allocations.byClass['EQUITY'].percentage : 0;
-  const cryptoWeight = (allocations.byClass && allocations.byClass['CRYPTO']) ? allocations.byClass['CRYPTO'].percentage : 0;
-  const bondWeight = (allocations.byClass && allocations.byClass['BOND']) ? allocations.byClass['BOND'].percentage : 0;
+  const classMap = allocations.byAssetClass || allocations.byClass || {};
+  const getClassPct = (key) => {
+    const entry = classMap[key];
+    if (!entry) return 0;
+    return Number(entry.weight !== undefined ? entry.weight : entry.percentage) || 0;
+  };
+  const equityWeight = getClassPct('EQUITY') + getClassPct('ETF');
+  const cryptoWeight = getClassPct('CRYPTO');
+  const bondWeight = getClassPct('BOND');
 
   riskScore = Math.round(20 + (equityWeight * 0.5) + (cryptoWeight * 0.9) - (bondWeight * 0.3) - (cashWeight * 0.2));
   riskScore = Math.min(95, Math.max(15, riskScore));
@@ -561,8 +566,7 @@ ${top3Summary || 'Nessun asset presente.'}
 *Le analisi fornite hanno scopo illustrativo ed educativo e non costituiscono consulenza finanziaria personalizzata.*`;
 }
 
-let cachedGeminiModels = null;
-let cachedGeminiTime = 0;
+const geminiModelsCache = new Map();
 
 /**
  * Discovers and caches available Gemini models supported for generateContent with the user's API key.
@@ -572,15 +576,18 @@ async function fetchGeminiSupportedModels(apiKey) {
   if (!cleanKey) return [];
 
   const now = Date.now();
-  if (cachedGeminiModels && (now - cachedGeminiTime < 10 * 60 * 1000)) {
-    return cachedGeminiModels;
+  const cached = geminiModelsCache.get(cleanKey);
+  if (cached && (now - cached.time < 10 * 60 * 1000)) {
+    return cached.models;
   }
 
   const found = [];
   // Probe v1beta then v1
   for (const ver of ['v1beta', 'v1']) {
     try {
-      const res = await fetch(`https://generativelanguage.googleapis.com/${ver}/models?key=${cleanKey}`);
+      const res = await fetch(`https://generativelanguage.googleapis.com/${ver}/models?key=${cleanKey}`, {
+        signal: AbortSignal.timeout(10000)
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.models)) {
@@ -597,8 +604,10 @@ async function fetchGeminiSupportedModels(apiKey) {
   }
 
   if (found.length > 0) {
-    cachedGeminiModels = found;
-    cachedGeminiTime = now;
+    if (geminiModelsCache.size >= 50) {
+      geminiModelsCache.clear();
+    }
+    geminiModelsCache.set(cleanKey, { models: found, time: now });
   }
   return found;
 }
@@ -678,6 +687,7 @@ async function callGeminiGenerate({ apiKey, model, systemText, contents, tempera
       const url = `https://generativelanguage.googleapis.com/${cand.version}/models/${cand.id}:generateContent?key=${cleanKey}`;
 
       const res = await fetch(url, {
+        signal: AbortSignal.timeout(45000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -844,6 +854,7 @@ Devi restituire ESCLUSIVAMENTE un oggetto JSON valido (senza blocchi di codice m
       const baseUrl = customBaseUrl || 'https://integrate.api.nvidia.com/v1';
 
       const res = await fetch(`${baseUrl}/chat/completions`, {
+        signal: AbortSignal.timeout(45000),
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -880,6 +891,7 @@ Devi restituire ESCLUSIVAMENTE un oggetto JSON valido (senza blocchi di codice m
       }
 
       let res = await fetch(`${baseUrl}/chat/completions`, {
+        signal: AbortSignal.timeout(45000),
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -896,6 +908,7 @@ Devi restituire ESCLUSIVAMENTE un oggetto JSON valido (senza blocchi di codice m
       // If provider rejects json_object format (HTTP 400), retry without response_format
       if (!res.ok && res.status === 400 && selectedProvider === 'openrouter') {
         res = await fetch(`${baseUrl}/chat/completions`, {
+          signal: AbortSignal.timeout(45000),
           method: 'POST',
           headers,
           body: JSON.stringify({
@@ -1117,6 +1130,7 @@ LINEE GUIDA PER LE RISPOSTE:
 
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
+      signal: AbortSignal.timeout(45000),
       method: 'POST',
       headers,
       body: JSON.stringify({

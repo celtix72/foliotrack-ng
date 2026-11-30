@@ -91,6 +91,7 @@ async function fetchQuote(ticker, exchange) {
 
   try {
     const res = await fetch(url, {
+      signal: AbortSignal.timeout(8000),
       headers: {
         'User-Agent': DEFAULT_USER_AGENT,
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',

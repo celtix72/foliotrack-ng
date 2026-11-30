@@ -112,6 +112,7 @@
 
   <!-- Mobile Switcher Tabs -->
   <div class="px-3 pt-2 no-print space-y-1.5">
+    <div class="grid grid-cols-2 gap-1.5 p-1 bg-gray-100 dark:bg-white/5 rounded-xl text-xs font-medium">
     <div class="grid grid-cols-3 gap-1.5 p-1 bg-gray-100 dark:bg-white/5 rounded-xl text-xs font-medium">
       <button id="mTabBtnPortfolios" type="button" class="py-1.5 rounded-lg text-center font-bold bg-white dark:bg-[#1f1f22] text-emerald-600 dark:text-emerald-400 shadow-sm transition">
         💼 Portafogli
@@ -840,6 +841,8 @@
         if (btnA) btnA.className = inactiveBtn;
 
         if (tab === 'portfolios') {
+          btnP.className = 'py-1.5 rounded-lg text-center font-bold bg-white dark:bg-[#1f1f22] text-emerald-600 dark:text-emerald-400 shadow-sm transition';
+          btnC.className = 'py-1.5 rounded-lg text-center text-gray-500 dark:text-gray-400 hover:text-gray-900 transition';
           if (btnP) btnP.className = activeBtn;
           secP.classList.remove('hidden');
           secC.classList.add('hidden');
@@ -847,6 +850,9 @@
           ySel.classList.add('hidden');
           title.textContent = 'Report PDF';
           loadMobileReport(pVal);
+        } else {
+          btnC.className = 'py-1.5 rounded-lg text-center font-bold bg-white dark:bg-[#1f1f22] text-emerald-600 dark:text-emerald-400 shadow-sm transition';
+          btnP.className = 'py-1.5 rounded-lg text-center text-gray-500 dark:text-gray-400 hover:text-gray-900 transition';
         } else if (tab === 'closed') {
           if (btnC) btnC.className = activeBtn;
           secP.classList.add('hidden');
@@ -889,6 +895,7 @@
         document.getElementById('mTabBtnClosed').addEventListener('click', () => switchMobileTab('closed'));
         document.getElementById('mTabBtnAiReports')?.addEventListener('click', () => switchMobileTab('aiReports'));
 
+        await loadMobileReport('all');
         // Check URL params for tab
         const urlParams = new URLSearchParams(window.location.search);
         const initialTab = urlParams.get('tab') || urlParams.get('report');
@@ -903,6 +910,7 @@
         document.getElementById('mobilePortfolioSelect').addEventListener('change', (e) => {
           if (mActiveTab === 'portfolios') {
             loadMobileReport(e.target.value);
+          } else {
           } else if (mActiveTab === 'closed') {
             const y = document.getElementById('mobileYearSelect').value;
             loadMobileClosedReport(e.target.value, y);

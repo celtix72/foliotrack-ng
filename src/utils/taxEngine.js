@@ -232,7 +232,7 @@ function calculatePortfolioUnrealizedTax(holdings = [], portfolioLosses = []) {
       const taxInfo = resolveAssetTaxInfo(h);
       if (taxInfo.taxCategory === 'BOND') {
         bondGrossGain += gain;
-      } else {
+      } else if (taxInfo.taxCategory === 'EQUITY') {
         equityGrossGain += gain;
       }
     }
