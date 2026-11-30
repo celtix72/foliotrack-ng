@@ -10,6 +10,7 @@ const { recalculatePortfolio, checkPortfolioAccess } = require('./portfolios');
 const { reconstructPortfolioHistoryFromQuotes, ensureHistoricalQuotesIfMissing, fetchUnifiedHistorical, PRESET_INDICES } = require('../services/marketService');
 const { calculateXIRR, calculateTWR } = require('../utils/finance');
 const { resolveAssetTaxInfo } = require('../utils/taxEngine');
+const { getTradingDateStr } = require('../utils/constants');
 
 const router = express.Router();
 
@@ -24,7 +25,7 @@ router.use(requireAuth);
  * @returns {object[]} Array of recorded snapshot rows
  */
 function recordDailySnapshot(portfolioId = null, snapshotDate = null) {
-  const dateStr = snapshotDate || new Date().toISOString().split('T')[0];
+  const dateStr = snapshotDate || getTradingDateStr();
 
   let portfoliosToProcess = [];
   if (portfolioId) {
@@ -51,6 +52,18 @@ function recordDailySnapshot(portfolioId = null, snapshotDate = null) {
   const results = [];
 
   const runAtomic = db.transaction(() => {
+    const allAssets = db.prepare('SELECT ticker, name, type, sector FROM assets').all();
+    const assetEquityMap = new Map();
+    for (const a of allAssets) {
+      let isEq = false;
+      try {
+        isEq = resolveAssetTaxInfo(a).taxCategory === 'EQUITY';
+      } catch {
+        isEq = (a.type || '').toUpperCase() === 'EQUITY';
+      }
+      assetEquityMap.set(String(a.ticker || '').toUpperCase().trim(), isEq);
+    }
+
     for (const p of portfoliosToProcess) {
       const recalculated = recalculatePortfolio(p.id) || p;
       const totalVal = Number(recalculated.totalValue) || 0.0;
@@ -59,7 +72,6 @@ function recordDailySnapshot(portfolioId = null, snapshotDate = null) {
       const netDeps = Number(recalculated.investedCapital) || 0.0;
 
       let eqVal = 0.0;
-      let eqDeps = 0.0;
       const holdingsList = (recalculated.metrics && Array.isArray(recalculated.metrics.holdings))
         ? recalculated.metrics.holdings
         : (Array.isArray(recalculated.holdings) ? recalculated.holdings : []);
@@ -68,9 +80,44 @@ function recordDailySnapshot(portfolioId = null, snapshotDate = null) {
           const tax = resolveAssetTaxInfo(h);
           if (tax.taxCategory === 'EQUITY') {
             eqVal += Number(h.marketValue ?? h.totalValue ?? 0) || 0.0;
-            eqDeps += Number(h.bookValue ?? h.totalCost ?? 0) || 0.0;
           }
         } catch {}
+      }
+
+      // Compute equityNetDeposits with the exact same cash-flow formula as reconstructPortfolioHistoryFromQuotes
+      let eqDeps = 0.0;
+      const pTxs = db.prepare(`
+        SELECT type, assetTicker, quantity, price, commission, tax, exchangeRate, amount
+        FROM transactions
+        WHERE portfolioId = ? AND date <= ?
+        ORDER BY date ASC, id ASC
+      `).all(p.id, `${dateStr}T23:59:59`);
+      for (const tx of pTxs) {
+        const ticker = tx.assetTicker ? String(tx.assetTicker).toUpperCase().trim() : null;
+        if (!ticker || !assetEquityMap.get(ticker)) continue;
+        const qty = Number(tx.quantity) || 0.0;
+        const price = Number(tx.price) || 0.0;
+        const commission = Number(tx.commission) || 0.0;
+        const tax = Number(tx.tax) || 0.0;
+        const fxRate = Number(tx.exchangeRate) || 1.0;
+        const specifiedAmount = Number(tx.amount) || 0.0;
+        const txType = String(tx.type || '').toUpperCase();
+        if (txType === 'BUY' && qty > 0) {
+          const cost = specifiedAmount > 0
+            ? specifiedAmount
+            : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price + commission) / fxRate + tax) : ((qty * price) + commission + tax));
+          eqDeps += cost;
+        } else if (txType === 'SELL' && qty > 0) {
+          const proceeds = specifiedAmount > 0
+            ? specifiedAmount
+            : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price - commission) / fxRate - tax) : ((qty * price) - commission - tax));
+          eqDeps -= proceeds;
+        } else if (txType === 'DIVIDEND' || txType === 'INTEREST') {
+          const netIncome = specifiedAmount > 0
+            ? specifiedAmount
+            : ((qty > 0 && price > 0 ? qty * price : 0.0) - tax);
+          eqDeps -= netIncome;
+        }
       }
 
       // Find owner user_id

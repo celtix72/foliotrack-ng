@@ -6,6 +6,7 @@ const { recalculatePortfolio } = require('../routes/portfolios');
 const { broadcastMarketUpdate } = require('./marketEvents');
 const { resolveAssetTaxInfo } = require('../utils/taxEngine');
 const { isManualAssetType } = require('../utils/constants');
+const { getCurrencyRate } = require('../utils/finance');
 
 /**
  * Normalizes ticker symbols.
@@ -643,7 +644,7 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
   `);
 
   let totalReconstructedPoints = 0;
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTradingDateStr();
   const startDateStr = addDaysToDateStr(todayStr, -daysBack);
 
   // Pre-load asset metadata and currency rates once for all portfolios
@@ -684,7 +685,7 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
     `).get(p.id);
     const userId = owner ? owner.user_id : null;
 
-    const tickers = [...new Set(txs.map(t => t.assetTicker).filter(Boolean))];
+    const tickers = [...new Set(txs.map(t => t.assetTicker ? t.assetTicker.toUpperCase().trim() : null).filter(Boolean))];
 
     // Load quotes map: quotesByTicker[ticker][date] = close
     const quotesByTicker = {};
@@ -749,14 +750,7 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
           const meta = assetMeta[ticker] || { currency: 'EUR', currentPrice: 0.0, isEquity: false };
           const rawPrice = lastKnownPrices[ticker] || meta.currentPrice || 0.0;
           const assetCurr = meta.currency;
-          let fxRate = 1.0;
-          if (assetCurr !== pCurr) {
-            if (currsMap[`${assetCurr}/${pCurr}`]) {
-              fxRate = currsMap[`${assetCurr}/${pCurr}`];
-            } else if (currsMap[`${pCurr}/${assetCurr}`]) {
-              fxRate = 1.0 / currsMap[`${pCurr}/${assetCurr}`];
-            }
-          }
+          const fxRate = getCurrencyRate(assetCurr, pCurr, currsMap);
           const itemVal = qty * rawPrice * fxRate;
           assetValue += itemVal;
           if (meta.isEquity) {
