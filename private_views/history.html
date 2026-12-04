@@ -471,6 +471,7 @@
 
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
+  <script src="/chart_cashflows.js"></script>
   <script src="/header_indices.js"></script>
 
   <script>
@@ -664,13 +665,13 @@
         if (!data.success || !data.series) return;
 
         document.getElementById('maxDdBadge').textContent = `-${(data.maxDrawdown || 0).toFixed(2)}%`;
-        renderPerformanceChart(data.series);
+        renderPerformanceChart(data.series, data.cashFlows || [], pId);
       } catch (err) {
         console.error(err);
       }
     }
 
-    function renderPerformanceChart(series) {
+    function renderPerformanceChart(series, cashFlows = [], selectedPId = 'all') {
       const canvas = document.getElementById('performanceChart');
       if (!canvas) return;
 
@@ -678,41 +679,83 @@
       const values = series.map(s => s.totalValue);
       const drawdowns = series.map(s => -s.drawdownPercent);
 
+      const flowOverlay = window.FolioTrackCashFlows
+        ? window.FolioTrackCashFlows.buildOverlay(series, cashFlows, { isMobile: false, yAxisID: 'y' })
+        : { hasMarkers: false, dataset: null, plugin: null, formatTooltipLines: () => null };
+
       if (perfChart) perfChart.destroy();
 
       const isDark = document.documentElement.classList.contains('dark');
+      const datasets = [
+        {
+          label: 'NAV Portafoglio (€)',
+          data: values,
+          borderColor: '#10b981',
+          borderWidth: 2,
+          pointRadius: 0,
+          pointHoverRadius: 4,
+          yAxisID: 'y',
+          order: 2
+        },
+        {
+          label: 'Drawdown (%)',
+          data: drawdowns,
+          borderColor: '#f43f5e',
+          borderWidth: 1.5,
+          backgroundColor: 'rgba(244, 63, 94, 0.1)',
+          fill: true,
+          pointRadius: 0,
+          yAxisID: 'y1',
+          order: 3
+        }
+      ];
+      if (flowOverlay.hasMarkers && flowOverlay.dataset) {
+        datasets.push(flowOverlay.dataset);
+      }
 
       perfChart = new Chart(canvas, {
         type: 'line',
+        plugins: flowOverlay.hasMarkers && flowOverlay.plugin ? [flowOverlay.plugin] : [],
         data: {
           labels,
-          datasets: [
-            {
-              label: 'NAV Portafoglio (€)',
-              data: values,
-              borderColor: '#10b981',
-              borderWidth: 2,
-              pointRadius: 0,
-              pointHoverRadius: 4,
-              yAxisID: 'y'
-            },
-            {
-              label: 'Drawdown (%)',
-              data: drawdowns,
-              borderColor: '#f43f5e',
-              borderWidth: 1.5,
-              backgroundColor: 'rgba(244, 63, 94, 0.1)',
-              fill: true,
-              pointRadius: 0,
-              yAxisID: 'y1'
-            }
-          ]
+          datasets
         },
         options: {
           responsive: true,
           maintainAspectRatio: false,
+          interaction: {
+            intersect: false,
+            mode: 'index'
+          },
           plugins: {
-            legend: { display: false }
+            legend: { display: false },
+            tooltip: {
+              filter: (item) => item.raw !== null && item.raw !== undefined,
+              backgroundColor: isDark ? 'rgba(20, 20, 22, 0.95)' : 'rgba(255, 255, 255, 0.95)',
+              titleColor: isDark ? '#ffffff' : '#111827',
+              bodyColor: isDark ? '#d1d5db' : '#374151',
+              borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)',
+              borderWidth: 1,
+              padding: 10,
+              boxPadding: 4,
+              usePointStyle: true,
+              callbacks: {
+                title: (items) => {
+                  const idx = items[0]?.dataIndex;
+                  return series[idx] ? `Data: ${series[idx].date}` : '';
+                },
+                label: (ctx) => {
+                  const idx = ctx.dataIndex;
+                  if (ctx.dataset._isCashFlowOverlay) {
+                    return flowOverlay.formatTooltipLines(idx, !selectedPId || selectedPId === 'all');
+                  }
+                  if (ctx.dataset.yAxisID === 'y1') {
+                    return ` Drawdown: ${Number(ctx.parsed.y || 0).toFixed(2)}%`;
+                  }
+                  return ` Valore NAV: ${fmtEur(ctx.parsed.y || 0)}`;
+                }
+              }
+            }
           },
           scales: {
             x: {

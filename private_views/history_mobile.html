@@ -214,6 +214,7 @@
 
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
+  <script src="/chart_cashflows.js"></script>
   <script src="/header_indices.js"></script>
 
   <script>
@@ -282,7 +283,7 @@
 
         if (perfRes.success && perfRes.series) {
           document.getElementById('mMaxDdBadge').textContent = `-${(perfRes.maxDrawdown || 0).toFixed(1)}%`;
-          renderMobilePerformanceChart(perfRes.series);
+          renderMobilePerformanceChart(perfRes.series, perfRes.cashFlows || [], pId);
         }
 
         if (taxRes.success && taxRes.summary) {
@@ -399,33 +400,75 @@
       });
     }
 
-    function renderMobilePerformanceChart(series) {
+    function renderMobilePerformanceChart(series, cashFlows = [], selectedPId = 'all') {
       const canvas = document.getElementById('mPerformanceChart');
       if (!canvas) return;
 
       const labels = series.map(s => s.date ? s.date.slice(5) : '');
       const values = series.map(s => s.totalValue);
 
+      const flowOverlay = window.FolioTrackCashFlows
+        ? window.FolioTrackCashFlows.buildOverlay(series, cashFlows, { isMobile: true, yAxisID: 'y' })
+        : { hasMarkers: false, dataset: null, plugin: null, formatTooltipLines: () => null };
+
       if (mPerfChart) mPerfChart.destroy();
       const isDark = document.documentElement.classList.contains('dark');
+      const datasets = [{
+        label: 'Valore NAV (€)',
+        data: values,
+        borderColor: '#10b981',
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        fill: true,
+        backgroundColor: 'rgba(16, 185, 129, 0.08)',
+        order: 2
+      }];
+      if (flowOverlay.hasMarkers && flowOverlay.dataset) {
+        datasets.push(flowOverlay.dataset);
+      }
 
       mPerfChart = new Chart(canvas, {
         type: 'line',
+        plugins: flowOverlay.hasMarkers && flowOverlay.plugin ? [flowOverlay.plugin] : [],
         data: {
           labels,
-          datasets: [{
-            data: values,
-            borderColor: '#10b981',
-            borderWidth: 2,
-            pointRadius: 0,
-            fill: true,
-            backgroundColor: 'rgba(16, 185, 129, 0.08)'
-          }]
+          datasets
         },
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          plugins: { legend: { display: false } },
+          interaction: {
+            intersect: false,
+            mode: 'index'
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              filter: (item) => item.raw !== null && item.raw !== undefined,
+              backgroundColor: isDark ? 'rgba(20, 20, 22, 0.95)' : 'rgba(255, 255, 255, 0.95)',
+              titleColor: isDark ? '#ffffff' : '#111827',
+              bodyColor: isDark ? '#d1d5db' : '#374151',
+              borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)',
+              borderWidth: 1,
+              padding: 8,
+              boxPadding: 3,
+              usePointStyle: true,
+              callbacks: {
+                title: (items) => {
+                  const idx = items[0]?.dataIndex;
+                  return series[idx] ? `Data: ${series[idx].date}` : '';
+                },
+                label: (ctx) => {
+                  const idx = ctx.dataIndex;
+                  if (ctx.dataset._isCashFlowOverlay) {
+                    return flowOverlay.formatTooltipLines(idx, !selectedPId || selectedPId === 'all');
+                  }
+                  return ` Valore: ${fmtEur(ctx.parsed.y || 0)}`;
+                }
+              }
+            }
+          },
           scales: {
             x: { grid: { display: false }, ticks: { maxTicksLimit: 5, font: { family: 'JetBrains Mono', size: 9 }, color: isDark ? '#9ca3af' : '#6b7280' } },
             y: { grid: { color: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }, ticks: { font: { family: 'JetBrains Mono', size: 9 }, color: isDark ? '#9ca3af' : '#6b7280' } }

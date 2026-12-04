@@ -8,7 +8,7 @@ const { db } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { recalculatePortfolio, checkPortfolioAccess } = require('./portfolios');
 const { reconstructPortfolioHistoryFromQuotes, ensureHistoricalQuotesIfMissing, fetchUnifiedHistorical, PRESET_INDICES } = require('../services/marketService');
-const { calculateXIRR, calculateTWR } = require('../utils/finance');
+const { calculateXIRR, calculateTWR, computeTransactionCashDelta } = require('../utils/finance');
 const { resolveAssetTaxInfo } = require('../utils/taxEngine');
 const { getTradingDateStr } = require('../utils/constants');
 
@@ -263,27 +263,31 @@ router.get('/performance', async (req, res) => {
     conditions.push('(totalValue > 0 OR netDeposits > 0 OR cashValue != 0 OR assetValue > 0)');
   }
 
+  let portfolioScopeSql = '';
+  const portfolioScopeParams = [];
   if (pId) {
     if (excludeLiquidity) {
-      conditions.push(`portfolioId IN (
+      portfolioScopeSql = `IN (
         SELECT id FROM portfolios WHERE id = ? AND type != 'Liquidità'
-      )`);
+      )`;
     } else {
-      conditions.push('portfolioId = ?');
+      portfolioScopeSql = '= ?';
     }
-    params.push(pId);
+    portfolioScopeParams.push(pId);
   } else if (userRole === 'admin') {
-    conditions.push(`portfolioId IN (
+    portfolioScopeSql = `IN (
       SELECT id FROM portfolios WHERE include_in_totals = 1 ${excludeLiquidity ? "AND type != 'Liquidità'" : ''}
-    )`);
+    )`;
   } else {
-    conditions.push(`portfolioId IN (
+    portfolioScopeSql = `IN (
       SELECT p.id FROM portfolios p
       JOIN portfolio_users pu ON p.id = pu.portfolio_id
       WHERE pu.user_id = ? AND p.include_in_totals = 1 ${excludeLiquidity ? "AND p.type != 'Liquidità'" : ''}
-    )`);
-    params.push(userId);
+    )`;
+    portfolioScopeParams.push(userId);
   }
+  conditions.push(`portfolioId ${portfolioScopeSql}`);
+  params.push(...portfolioScopeParams);
 
   const whereClause = `WHERE ${conditions.join(' AND ')}`;
 
@@ -551,6 +555,59 @@ router.get('/performance', async (req, res) => {
     }
   }
 
+  // Collect DEPOSIT, WITHDRAWAL, TRANSFER cash flow events within the series date window
+  const cashFlows = [];
+  if (series.length > 0 && !isEquityOnly) {
+    try {
+      const startSeriesDate = series[0].date;
+      const endSeriesDate = series[series.length - 1].date;
+      const flowRows = db.prepare(`
+        SELECT t.id, t.portfolioId, p.name as portfolioName, UPPER(t.type) as type,
+               substr(t.date, 1, 10) as txDate, t.amount, t.quantity, t.price, t.notes
+        FROM transactions t
+        JOIN portfolios p ON t.portfolioId = p.id
+        WHERE t.portfolioId ${portfolioScopeSql}
+          AND UPPER(t.type) IN ('DEPOSIT', 'WITHDRAWAL', 'TRANSFER')
+          AND substr(t.date, 1, 10) >= ?
+          AND substr(t.date, 1, 10) <= ?
+        ORDER BY substr(t.date, 1, 10) ASC, t.id ASC
+      `).all(...portfolioScopeParams, startSeriesDate, endSeriesDate);
+
+      const seriesIndexByDate = new Map();
+      series.forEach((s, idx) => seriesIndexByDate.set(s.date, idx));
+
+      for (const fr of flowRows) {
+        const signedAmount = computeTransactionCashDelta(fr);
+        if (!isFinite(signedAmount) || Math.abs(signedAmount) <= 1e-6) continue;
+        const cfItem = {
+          id: fr.id,
+          date: fr.txDate,
+          type: fr.type,
+          portfolioId: fr.portfolioId,
+          portfolioName: fr.portfolioName || '',
+          signedAmount: Number(signedAmount.toFixed(2)),
+          amount: Number(Math.abs(signedAmount).toFixed(2)),
+          notes: fr.notes || ''
+        };
+        cashFlows.push(cfItem);
+
+        let targetIdx = seriesIndexByDate.get(fr.txDate);
+        if (targetIdx === undefined) {
+          targetIdx = series.findIndex(s => s.date >= fr.txDate);
+          if (targetIdx < 0) targetIdx = series.length - 1;
+        }
+        if (targetIdx >= 0 && series[targetIdx]) {
+          if (!Array.isArray(series[targetIdx].cashFlows)) {
+            series[targetIdx].cashFlows = [];
+          }
+          series[targetIdx].cashFlows.push(cfItem);
+        }
+      }
+    } catch (err) {
+      console.warn('[History CashFlows Warning]', err.message);
+    }
+  }
+
   return res.json({
     success: true,
     range,
@@ -562,6 +619,7 @@ router.get('/performance', async (req, res) => {
     pointCount: series.length,
     portfolioVolatility,
     series,
+    cashFlows,
     benchmark: benchmarkData
   });
 });

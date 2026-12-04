@@ -238,7 +238,12 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     const depToday = db.prepare('SELECT * FROM portfolio_history WHERE portfolioId = ? AND date = ?').get(pDep, today);
     assert.equal(depToday.equityValue, 0, 'Conto Deposito must NEVER appear in equityValue');
 
-    // 3. HTTP /api/history/performance & /api/history/metrics congruency
+    // 3. HTTP /api/history/performance & /api/history/metrics congruency + cashFlows payload
+    await postTx({ portfolioId: pUsd, type: 'WITHDRAWAL', date: d5, amount: 500, notes: 'Prelievo test' });
+    await postTx({ portfolioId: pUsd, type: 'TRANSFER', date: d1, amount: 250, notes: 'Trasferimento test' });
+    reconstructPortfolioHistoryFromQuotes(pUsd, 30);
+    recordDailySnapshot(pUsd);
+
     const perfUsdRes = await fetch(`${baseUrl}/api/history/performance?portfolioId=${pUsd}&range=ALL`, {
       headers: { Authorization: `Bearer ${authToken}` }
     });
@@ -249,6 +254,17 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     const metrUsd = await metrUsdRes.json();
     assert.ok(Math.abs(perfUsd.periodGain - metrUsd.metrics.periodGain.ALL) < 0.02);
     assert.equal(perfUsd.periodReturnPercent, metrUsd.metrics.twr.ALL);
+
+    assert.ok(Array.isArray(perfUsd.cashFlows), 'Performance response must include cashFlows array');
+    const depFlow = perfUsd.cashFlows.find(cf => cf.type === 'DEPOSIT' && cf.date === d10);
+    const wdrFlow = perfUsd.cashFlows.find(cf => cf.type === 'WITHDRAWAL' && cf.date === d5);
+    const trfFlow = perfUsd.cashFlows.find(cf => cf.type === 'TRANSFER' && cf.date === d1);
+    assert.ok(depFlow && depFlow.signedAmount === 10000, 'Must expose DEPOSIT cash flow');
+    assert.ok(wdrFlow && wdrFlow.signedAmount === -500, 'Must expose WITHDRAWAL cash flow');
+    assert.ok(trfFlow && trfFlow.signedAmount === 250, 'Must expose TRANSFER cash flow');
+
+    const pointD5 = perfUsd.series.find(s => s.date === d5);
+    assert.ok(pointD5 && Array.isArray(pointD5.cashFlows) && pointD5.cashFlows.some(x => x.id === wdrFlow.id), 'Matching series point must attach cashFlows');
 
     // 4. Aggregated equity_only excludes CD_IFIS (50,000) AND preserves pClosed's realized +500 equity gain cleanly
     const perfAllEqRes = await fetch(`${baseUrl}/api/history/performance?portfolioId=all&scope=equity_only&range=ALL`, {
@@ -262,16 +278,40 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     assert.ok(Math.abs(perfAllEq.periodGain - 1055.56) < 0.5, `Expected combined equity gain ~1055.56, got ${perfAllEq.periodGain}`);
   });
 
-  test('Frontend cache-busting, Service Worker network-first scripts, and sequential chart guard', () => {
+  test('Frontend cache-busting, Service Worker network-first scripts, sequential guard, and NAV cash-flow tooltips', () => {
+    const vm = require('vm');
     const sw = fs.readFileSync(path.join(__dirname, '../public/sw.js'), 'utf8');
     const htmlDesktop = fs.readFileSync(path.join(__dirname, '../private_views/dashboard.html'), 'utf8');
     const htmlMobile = fs.readFileSync(path.join(__dirname, '../private_views/dashboard_mobile.html'), 'utf8');
     const dashJs = fs.readFileSync(path.join(__dirname, '../public/dashboard.js'), 'utf8');
+    const histHtml = fs.readFileSync(path.join(__dirname, '../private_views/history.html'), 'utf8');
+    const histMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/history_mobile.html'), 'utf8');
+    const cashFlowsJs = fs.readFileSync(path.join(__dirname, '../public/chart_cashflows.js'), 'utf8');
 
     assert.ok(sw.includes("const CACHE_NAME = 'foliotrack-pwa-v3'"), 'SW cache version must be bumped');
     assert.ok(sw.includes('isAppScriptOrStyle'), 'SW must serve app JS/CSS network-first');
-    assert.ok(htmlDesktop.includes('/dashboard.js?v=20261204_01'));
-    assert.ok(htmlMobile.includes('/dashboard.js?v=20261204_01'));
+    assert.ok(htmlDesktop.includes('/dashboard.js?v=20261204_02'));
+    assert.ok(htmlMobile.includes('/dashboard.js?v=20261204_02'));
     assert.ok(dashJs.includes('perfChartRequestSeq'), 'renderPerformanceChart must guard against out-of-order responses');
+    assert.ok(dashJs.includes('_isCashFlowOverlay') && dashJs.includes('perfCashFlowMarkers'), 'Dashboard NAV chart must render cash-flow overlay and markers');
+    assert.ok(histHtml.includes('/chart_cashflows.js') && histHtml.includes('FolioTrackCashFlows.buildOverlay'), 'History desktop NAV chart must include cash-flow overlay');
+    assert.ok(histMobHtml.includes('/chart_cashflows.js') && histMobHtml.includes('FolioTrackCashFlows.buildOverlay'), 'History mobile NAV chart must include cash-flow overlay');
+
+    const ctx = vm.createContext({ Intl });
+    vm.runInContext(cashFlowsJs, ctx);
+    const sampleSeries = [
+      { date: '2026-01-01', totalValue: 10000 },
+      { date: '2026-01-02', totalValue: 10100 },
+      { date: '2026-01-03', totalValue: 8100 }
+    ];
+    const sampleFlows = [
+      { date: '2026-01-01', type: 'DEPOSIT', amount: 10000, signedAmount: 10000, portfolioName: 'Directa', notes: 'Versamento' },
+      { date: '2026-01-03', type: 'WITHDRAWAL', amount: 2000, signedAmount: -2000, portfolioName: 'Directa', notes: 'Prelievo' }
+    ];
+    const overlay = ctx.FolioTrackCashFlows.buildOverlay(sampleSeries, sampleFlows);
+    assert.equal(overlay.hasMarkers, true);
+    assert.deepEqual(Array.from(overlay.dataset.data), [10000, null, 8100]);
+    const lines = overlay.formatTooltipLines(2, true);
+    assert.ok(Array.isArray(lines) && lines[0].includes('Prelievo') && lines[0].includes('Directa'));
   });
 });

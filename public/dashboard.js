@@ -4297,6 +4297,127 @@
         mainDatasetLabel = `Rendimento ${range} (%)`;
       }
 
+      // Build cash-flow markers (DEPOSIT, WITHDRAWAL, TRANSFER) along the line when displaying VALORE (NAV)
+      const flowsByIdx = {};
+      if (isMetricNav) {
+        const idxByDate = {};
+        series.forEach((s, i) => { idxByDate[s.date] = i; });
+        series.forEach((s, i) => {
+          if (Array.isArray(s.cashFlows) && s.cashFlows.length > 0) {
+            flowsByIdx[i] = s.cashFlows.slice();
+          }
+        });
+        if (Object.keys(flowsByIdx).length === 0 && Array.isArray(data.cashFlows)) {
+          data.cashFlows.forEach(cf => {
+            const idx = idxByDate[cf.date];
+            if (idx !== undefined) {
+              if (!flowsByIdx[idx]) flowsByIdx[idx] = [];
+              flowsByIdx[idx].push(cf);
+            }
+          });
+        }
+      }
+
+      const flowPointIndices = Object.keys(flowsByIdx).map(Number);
+      const hasFlowMarkers = isMetricNav && flowPointIndices.length > 0;
+      const flowDataPoints = [];
+      const flowPointColors = [];
+      const flowPointRadii = [];
+      if (hasFlowMarkers) {
+        const dotR = isMobileDashboard() ? 4.5 : 5.5;
+        for (let i = 0; i < series.length; i++) {
+          const list = flowsByIdx[i];
+          if (list && list.length > 0) {
+            flowDataPoints.push(series[i].totalValue);
+            flowPointRadii.push(dotR);
+            const hasTransfer = list.some(x => x.type === 'TRANSFER');
+            const hasDep = list.some(x => x.type === 'DEPOSIT');
+            const hasWdr = list.some(x => x.type === 'WITHDRAWAL');
+            if (hasTransfer || (hasDep && hasWdr)) {
+              flowPointColors.push('#8b5cf6'); // Violet: Transfer or mixed flows
+            } else if (hasDep) {
+              flowPointColors.push('#0ea5e9'); // Sky blue: Deposit
+            } else {
+              flowPointColors.push('#f97316'); // Orange: Withdrawal
+            }
+          } else {
+            flowDataPoints.push(null);
+            flowPointRadii.push(0);
+            flowPointColors.push('transparent');
+          }
+        }
+      }
+
+      const formatCompactFlowBadge = (list) => {
+        const net = list.reduce((sum, x) => sum + (Number(x.signedAmount) || 0), 0);
+        const abs = Math.abs(net);
+        const hasTransfer = list.some(x => x.type === 'TRANSFER');
+        const hasDep = list.some(x => x.type === 'DEPOSIT');
+        const hasWdr = list.some(x => x.type === 'WITHDRAWAL');
+        const valStr = abs >= 1000
+          ? `${(abs / 1000).toFixed(abs >= 10000 ? 0 : 1)}k`
+          : `${Math.round(abs)}`;
+        if (hasTransfer || (hasDep && hasWdr)) return `⇄ €${valStr}`;
+        return `${net >= 0 ? '+' : '-'}€${valStr}`;
+      };
+
+      const cashFlowMarkersPlugin = {
+        id: 'perfCashFlowMarkers',
+        afterDatasetsDraw(chart) {
+          if (!hasFlowMarkers) return;
+          const dsIndex = chart.data.datasets.findIndex(d => d._isCashFlowOverlay);
+          if (dsIndex < 0) return;
+          const meta = chart.getDatasetMeta(dsIndex);
+          if (!meta || !meta.data) return;
+
+          const ctxChart = chart.ctx;
+          const area = chart.chartArea;
+          const isMob = isMobileDashboard();
+          const minGap = isMob ? 56 : 50;
+          let lastDrawnX = -Infinity;
+
+          ctxChart.save();
+          ctxChart.font = `bold ${isMob ? 8 : 9}px "JetBrains Mono", monospace`;
+          ctxChart.textAlign = 'center';
+          ctxChart.textBaseline = 'middle';
+
+          meta.data.forEach((element, idx) => {
+            const list = flowsByIdx[idx];
+            if (!list || list.length === 0) return;
+            const pos = element.tooltipPosition ? element.tooltipPosition() : { x: element.x, y: element.y };
+            if (!pos || isNaN(pos.x) || isNaN(pos.y)) return;
+            if (Math.abs(pos.x - lastDrawnX) < minGap) return;
+
+            const badgeText = formatCompactFlowBadge(list);
+            const textW = ctxChart.measureText(badgeText).width;
+            const pillW = textW + 8;
+            const pillH = isMob ? 13 : 15;
+            const rawX = Math.max(area.left + pillW / 2 + 2, Math.min(area.right - pillW / 2 - 2, pos.x));
+            const placeBelow = (pos.y - area.top) < 24;
+            const pillY = placeBelow ? pos.y + 14 : pos.y - 14;
+            const pillX = rawX - pillW / 2;
+
+            ctxChart.fillStyle = flowPointColors[idx] || '#0ea5e9';
+            ctxChart.beginPath();
+            if (typeof ctxChart.roundRect === 'function') {
+              ctxChart.roundRect(pillX, pillY - pillH / 2, pillW, pillH, 4);
+            } else {
+              ctxChart.rect(pillX, pillY - pillH / 2, pillW, pillH);
+            }
+            ctxChart.fill();
+            ctxChart.strokeStyle = '#ffffff';
+            ctxChart.lineWidth = 1;
+            ctxChart.stroke();
+
+            ctxChart.fillStyle = '#ffffff';
+            ctxChart.fillText(badgeText, rawX, pillY);
+            lastDrawnX = rawX;
+          });
+
+          ctxChart.restore();
+        }
+      };
+
       const datasets = [{
         label: mainDatasetLabel,
         data: values,
@@ -4309,8 +4430,27 @@
         pointHoverRadius: 5,
         pointBackgroundColor: primaryColor,
         pointBorderColor: '#ffffff',
-        pointBorderWidth: 1.5
+        pointBorderWidth: 1.5,
+        order: 2
       }];
+
+      if (hasFlowMarkers) {
+        datasets.push({
+          _isCashFlowOverlay: true,
+          label: 'Depositi / Prelievi / Trasferimenti',
+          data: flowDataPoints,
+          borderColor: 'transparent',
+          borderWidth: 0,
+          showLine: false,
+          pointRadius: flowPointRadii,
+          pointHoverRadius: 8,
+          pointBackgroundColor: flowPointColors,
+          pointBorderColor: '#ffffff',
+          pointBorderWidth: 2,
+          pointStyle: 'circle',
+          order: 1
+        });
+      }
 
       let bValues = [];
       if (hasBenchmark && data.benchmark) {
@@ -4334,6 +4474,7 @@
 
       activeCharts['chart-performance'] = new Chart(canvas, {
         type: 'line',
+        plugins: hasFlowMarkers ? [cashFlowMarkersPlugin] : [],
         data: {
           labels,
           datasets
@@ -4358,6 +4499,7 @@
               }
             },
             tooltip: {
+              filter: (item) => item.raw !== null && item.raw !== undefined,
               backgroundColor: isDark ? 'rgba(20, 20, 22, 0.95)' : 'rgba(255, 255, 255, 0.95)',
               titleColor: isDark ? '#ffffff' : '#111827',
               bodyColor: isDark ? '#d1d5db' : '#374151',
@@ -4373,7 +4515,20 @@
                 },
                 label: (ctx) => {
                   const idx = ctx.dataIndex;
-                  if (ctx.datasetIndex === 1 && hasBenchmark && data.benchmark) {
+                  if (ctx.dataset._isCashFlowOverlay) {
+                    const list = flowsByIdx[idx];
+                    if (!list || list.length === 0) return null;
+                    const showPortName = !portfolioId || portfolioId === 'all';
+                    return list.map(cf => {
+                      const icon = cf.type === 'DEPOSIT' ? '📥' : (cf.type === 'WITHDRAWAL' ? '📤' : '🔄');
+                      const typeLbl = cf.type === 'DEPOSIT' ? 'Deposito' : (cf.type === 'WITHDRAWAL' ? 'Prelievo' : 'Trasferimento');
+                      const signStr = cf.signedAmount >= 0 ? `+${formatEur(cf.amount)}` : `-${formatEur(cf.amount)}`;
+                      const portTag = showPortName && cf.portfolioName ? ` [${cf.portfolioName}]` : '';
+                      const noteTag = cf.notes ? ` — ${String(cf.notes).slice(0, 32)}` : '';
+                      return ` ${icon} ${typeLbl}: ${signStr}${portTag}${noteTag}`;
+                    });
+                  }
+                  if (ctx.datasetIndex > 0 && hasBenchmark && data.benchmark) {
                     if (isMetricVol) {
                       const bVol = bValues[idx] !== undefined ? bValues[idx] : (data.benchmark.annualizedVolatility || 0);
                       return ` ${data.benchmark.name}: ${Number(bVol).toFixed(2)}% vol. rolling`;
@@ -4393,7 +4548,7 @@
                     : ` Portafoglio (${scopeTag}): ${formatPct(itemPeriodPct)}`;
                 },
                 afterLabel: (ctx) => {
-                  if (ctx.datasetIndex === 1) return [];
+                  if (ctx.dataset._isCashFlowOverlay || (ctx.datasetIndex > 0 && hasBenchmark)) return [];
                   const idx = ctx.dataIndex;
                   const item = series[idx];
                   if (!item) return [];
