@@ -4,7 +4,7 @@ const { db, getSetting } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { recalculatePortfolio, checkPortfolioAccess, getAssetsMap } = require('./portfolios');
 const { computeTransactionCashDelta } = require('../utils/finance');
-const { TRANSACTION_TYPES, normalizeAssetType, isManualAssetType } = require('../utils/constants');
+const { TRANSACTION_TYPES, normalizeAssetType, isManualAssetType, getDefaultRiskCategory, getAssetTypeLabel } = require('../utils/constants');
 const { parseBrokerCsv, detectBroker } = require('../utils/brokerParsers');
 const { exportWealthfolioCsv } = require('../utils/exportFormats');
 const { validateImportActivities } = require('../utils/importValidator');
@@ -37,36 +37,56 @@ router.use(requireAuth);
 function ensureAssetExists(ticker, currentPrice = 0.0, currency = 'EUR', assetType = null) {
   if (!ticker) return;
   const cleanTicker = ticker.toUpperCase().trim();
-  const existing = db.prepare('SELECT ticker, type FROM assets WHERE ticker = ?').get(cleanTicker);
+  const existing = db.prepare('SELECT ticker, type, riskCategory, sector, region, dataSource FROM assets WHERE ticker = ?').get(cleanTicker);
 
-  let targetType = 'EQUITY';
-  if (assetType) {
-    targetType = normalizeAssetType(assetType, cleanTicker);
-  } else if (cleanTicker.startsWith('CD_') || cleanTicker.startsWith('CD-') || cleanTicker.includes('IFIS') || cleanTicker.includes('DEPOSIT')) {
-    targetType = 'DEPOSITO_VINCOLATO';
-  } else if (cleanTicker.startsWith('BFP') || cleanTicker.includes('BUONO')) {
-    targetType = 'BUONO_POSTALE';
-  } else if (cleanTicker === 'TFR') {
-    targetType = 'TFR';
-  } else if (cleanTicker.includes('PENSIONE') || cleanTicker.includes('FONDO_PENS')) {
-    targetType = 'FONDO_PENSIONE';
-  }
-
+  const targetType = normalizeAssetType(assetType, cleanTicker);
   const isManual = isManualAssetType(targetType, cleanTicker);
+  const defaultRisk = getDefaultRiskCategory(targetType, cleanTicker);
+  const defaultSector = targetType === 'DEPOSITO_VINCOLATO'
+    ? 'Liquidità'
+    : (targetType === 'BUONO_POSTALE' ? 'Fixed Income' : 'Unclassified');
+  const defaultRegion = (targetType === 'DEPOSITO_VINCOLATO' || targetType === 'BUONO_POSTALE')
+    ? 'Europe'
+    : 'Global';
 
   if (!existing) {
     db.prepare(`
-      INSERT INTO assets (ticker, name, type, currency, currentPrice, sector, region, dataSource)
-      VALUES (?, ?, ?, ?, ?, 'Unclassified', 'Global', ?)
-    `).run(cleanTicker, cleanTicker, targetType, currency, Number(currentPrice) || 0.0, isManual ? 'MANUAL' : 'YAHOO');
-  } else if (!existing.type || existing.type === 'EQUITY' || (existing.type === 'CASH' && isManual)) {
-    if (assetType || targetType !== 'EQUITY') {
+      INSERT INTO assets (ticker, name, type, currency, currentPrice, sector, region, riskCategory, dataSource)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      cleanTicker,
+      cleanTicker,
+      targetType,
+      currency,
+      Number(currentPrice) || 0.0,
+      defaultSector,
+      defaultRegion,
+      defaultRisk,
+      isManual ? 'MANUAL' : 'YAHOO'
+    );
+  } else {
+    const existingType = String(existing.type || '').toUpperCase().trim();
+    const shouldReclassify = !existingType || existingType === 'EQUITY' || existingType === 'STOCK' || (existingType === 'CASH' && isManual) || (isManual && existingType !== targetType);
+    if (shouldReclassify && (assetType || targetType !== 'EQUITY')) {
+      const nextRisk = defaultRisk === 'LOW' && (!existing.riskCategory || existing.riskCategory === 'MEDIUM') ? 'LOW' : (existing.riskCategory || defaultRisk);
+      const nextSector = (!existing.sector || existing.sector === 'Unclassified') ? defaultSector : existing.sector;
+      const nextRegion = (!existing.region || existing.region === 'Global') ? defaultRegion : existing.region;
       db.prepare(`
         UPDATE assets
         SET type = ?,
+            riskCategory = ?,
+            sector = ?,
+            region = ?,
             dataSource = CASE WHEN ? THEN 'MANUAL' ELSE dataSource END
         WHERE ticker = ?
-      `).run(targetType, isManual ? 1 : 0, cleanTicker);
+      `).run(targetType, nextRisk, nextSector, nextRegion, isManual ? 1 : 0, cleanTicker);
+    } else if (defaultRisk === 'LOW' && (!existing.riskCategory || existing.riskCategory === 'MEDIUM') && isManual) {
+      db.prepare(`
+        UPDATE assets
+        SET riskCategory = 'LOW',
+            dataSource = 'MANUAL'
+        WHERE ticker = ?
+      `).run(cleanTicker);
     }
   }
 }
@@ -94,6 +114,19 @@ async function resolveAssetForTicker(ticker, price = 0.0, currency = 'EUR') {
       matched: true,
       ticker: cleanTicker,
       name: 'Liquidità / Cash'
+    };
+  }
+
+  // Strumenti manuali non quotati (CD_*, BP_*, BFP*, TFR, Fondi Pensione): evita query ai provider esterni
+  if (isManualAssetType(null, cleanTicker)) {
+    ensureAssetExists(cleanTicker, price, currency);
+    const createdManual = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(cleanTicker);
+    return {
+      asset: createdManual,
+      source: 'MANUAL',
+      matched: true,
+      ticker: cleanTicker,
+      name: createdManual?.name || cleanTicker
     };
   }
 
@@ -280,9 +313,9 @@ router.get('/', (req, res) => {
     const subConds = [];
     for (const at of types) {
       if (at === 'CASH' || at === 'LIQUIDITA') {
-        subConds.push("(t.assetTicker IS NULL OR UPPER(a.type) IN ('CASH', 'LIQUIDITA', 'DEPOSITO_VINCOLATO', 'DEPOSITO VINCOLATO') OR t.type IN ('DEPOSIT', 'WITHDRAWAL', 'TRANSFER') OR t.assetTicker LIKE 'CD_%' OR t.assetTicker LIKE 'CD-%' OR t.assetTicker LIKE '%IFIS%' OR t.assetTicker LIKE '%RENDIMAX%')");
+        subConds.push("(t.assetTicker IS NULL OR UPPER(a.type) IN ('CASH', 'LIQUIDITA', 'DEPOSITO_VINCOLATO', 'DEPOSITO VINCOLATO', 'CONTO_DEPOSITO', 'CONTO DEPOSITO') OR t.type IN ('DEPOSIT', 'WITHDRAWAL', 'TRANSFER') OR t.assetTicker LIKE 'CD_%' OR t.assetTicker LIKE 'CD-%' OR t.assetTicker LIKE '%IFIS%' OR t.assetTicker LIKE '%RENDIMAX%')");
       } else if (at === 'EQUITY' || at === 'STOCK') {
-        subConds.push("(UPPER(a.type) IN ('EQUITY', 'STOCK') AND UPPER(COALESCE(a.type, '')) != 'DEPOSITO_VINCOLATO' AND t.assetTicker NOT LIKE 'CD_%' AND t.assetTicker NOT LIKE 'CD-%' AND t.assetTicker NOT LIKE '%IFIS%' AND t.assetTicker NOT LIKE '%RENDIMAX%')");
+        subConds.push("(UPPER(a.type) IN ('EQUITY', 'STOCK') AND UPPER(COALESCE(a.type, '')) NOT IN ('DEPOSITO_VINCOLATO', 'BUONO_POSTALE', 'TFR', 'FONDO_PENSIONE') AND t.assetTicker NOT LIKE 'CD_%' AND t.assetTicker NOT LIKE 'CD-%' AND t.assetTicker NOT LIKE 'BP_%' AND t.assetTicker NOT LIKE 'BP-%' AND t.assetTicker NOT LIKE 'BFP%' AND t.assetTicker NOT LIKE '%IFIS%' AND t.assetTicker NOT LIKE '%RENDIMAX%')");
       } else if (at === 'BOND') {
         subConds.push("UPPER(a.type) IN ('BOND', 'OBBLIGAZIONE', 'OBBLIGAZIONI', 'FIXED_INCOME')");
       } else if (at === 'ETF') {
@@ -291,10 +324,10 @@ router.get('/', (req, res) => {
         subConds.push("UPPER(a.type) = 'CRYPTO'");
       } else if (at === 'COMMODITY') {
         subConds.push("UPPER(a.type) = 'COMMODITY'");
-      } else if (at === 'DEPOSITO_VINCOLATO' || at === 'DEPOSITO VINCOLATO') {
-        subConds.push("(UPPER(a.type) IN ('DEPOSITO_VINCOLATO', 'DEPOSITO VINCOLATO') OR t.assetTicker LIKE 'CD_%' OR t.assetTicker LIKE 'CD-%' OR t.assetTicker LIKE '%IFIS%' OR t.assetTicker LIKE '%RENDIMAX%')");
+      } else if (at === 'DEPOSITO_VINCOLATO' || at === 'DEPOSITO VINCOLATO' || at === 'CONTO_DEPOSITO' || at === 'CONTO DEPOSITO') {
+        subConds.push("(UPPER(a.type) IN ('DEPOSITO_VINCOLATO', 'DEPOSITO VINCOLATO', 'CONTO_DEPOSITO', 'CONTO DEPOSITO') OR t.assetTicker LIKE 'CD_%' OR t.assetTicker LIKE 'CD-%' OR t.assetTicker LIKE '%IFIS%' OR t.assetTicker LIKE '%RENDIMAX%')");
       } else if (at === 'BUONO_POSTALE' || at === 'BUONO POSTALE') {
-        subConds.push("UPPER(a.type) IN ('BUONO_POSTALE', 'BUONO POSTALE')");
+        subConds.push("(UPPER(a.type) IN ('BUONO_POSTALE', 'BUONO POSTALE') OR t.assetTicker LIKE 'BP_%' OR t.assetTicker LIKE 'BP-%' OR t.assetTicker LIKE 'BFP%')");
       } else if (at === 'TFR') {
         subConds.push("UPPER(a.type) = 'TFR'");
       } else if (at === 'FONDO_PENSIONE' || at === 'FONDO PENSIONE') {
@@ -413,6 +446,10 @@ router.get('/', (req, res) => {
   }
 
   for (const t of transactions) {
+    if (t.assetTicker) {
+      t.assetType = normalizeAssetType(t.assetType, t.assetTicker, t.assetName);
+      t.assetTypeLabel = getAssetTypeLabel(t.assetType);
+    }
     t.runningCash = runningCashMap[t.id] !== undefined ? Math.round(runningCashMap[t.id] * 100) / 100 : 0.0;
     t.globalRunningCash = globalCashMap[t.id] !== undefined ? Math.round(globalCashMap[t.id] * 100) / 100 : 0.0;
     t.cashDelta = cashDeltaMap[t.id] !== undefined ? Math.round(cashDeltaMap[t.id] * 100) / 100 : 0.0;

@@ -113,6 +113,8 @@
                   <span id="drawerAssetTypeBadge" class="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 uppercase">
                     EQUITY
                   </span>
+                  <span id="drawerRiskBadge" class="hidden px-1.5 py-0.5 rounded text-[10px] font-bold font-mono">
+                  </span>
                   <span id="drawerCurrencyBadge" class="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
                     USD
                   </span>
@@ -1064,7 +1066,36 @@
     // Header badges
     document.getElementById('drawerAssetTicker').textContent = holding.ticker;
     document.getElementById('drawerAssetName').textContent = holding.name || holding.ticker;
-    document.getElementById('drawerAssetTypeBadge').textContent = holding.type || 'EQUITY';
+    const tickUpper = String(holding.ticker || '').trim().toUpperCase();
+    const normType = String(holding.type || 'EQUITY').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    let typeBadgeText = holding.type || 'EQUITY';
+    if (normType === 'DEPOSITO_VINCOLATO' || normType === 'CONTO_DEPOSITO' || tickUpper.startsWith('CD_') || tickUpper.startsWith('CD-')) {
+      typeBadgeText = 'Conto Deposito';
+    } else if (normType === 'BUONO_POSTALE' || tickUpper.startsWith('BP_') || tickUpper.startsWith('BP-') || tickUpper.startsWith('BFP')) {
+      typeBadgeText = 'Buono Postale';
+    } else if (normType === 'TFR') {
+      typeBadgeText = 'TFR';
+    } else if (normType === 'FONDO_PENSIONE') {
+      typeBadgeText = 'Fondo Pensione';
+    }
+    document.getElementById('drawerAssetTypeBadge').textContent = typeBadgeText;
+
+    const riskBadge = document.getElementById('drawerRiskBadge');
+    if (riskBadge) {
+      const riskVal = String(holding.riskCategory || '').toUpperCase().trim();
+      if (riskVal === 'LOW') {
+        riskBadge.textContent = 'Rischio Basso';
+        riskBadge.className = 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20';
+      } else if (riskVal === 'HIGH') {
+        riskBadge.textContent = 'Rischio Alto';
+        riskBadge.className = 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20';
+      } else if (riskVal === 'MEDIUM') {
+        riskBadge.textContent = 'Rischio Medio';
+        riskBadge.className = 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20';
+      } else {
+        riskBadge.classList.add('hidden');
+      }
+    }
 
     const currBadge = document.getElementById('drawerCurrencyBadge');
     currBadge.textContent = curr;

@@ -613,6 +613,9 @@ describe('Wealthfolio-Compatible Target Allocation & Rebalancing Engine Tests', 
     assert.strictEqual(classifyMacroCategory({ ticker: 'IT0005594483', name: 'BTP Valore Mg30', type: 'BOND' }), 'OBBLIGAZIONARIO');
     assert.strictEqual(classifyMacroCategory({ ticker: 'X25E.MI', name: 'Xtrackers II Eurozone Govt 25+', type: 'ETF', sector: 'Government' }), 'OBBLIGAZIONARIO');
     assert.strictEqual(classifyMacroCategory({ ticker: 'BP_POSTE', name: 'Buono Postale Rinnova', type: 'BUONO_POSTALE' }), 'OBBLIGAZIONARIO');
+    assert.strictEqual(classifyMacroCategory({ ticker: 'BP_3X4', name: 'BP_3X4', type: 'EQUITY' }), 'OBBLIGAZIONARIO');
+    assert.strictEqual(normalizeAssetClass({ ticker: 'BP_3X4', name: 'BP_3X4', type: 'EQUITY' }), 'BOND');
+    assert.strictEqual(normalizeAssetClass({ ticker: 'CD_CAAB', name: 'CD_CAAB', type: 'EQUITY' }), 'CASH');
     assert.strictEqual(classifyMacroCategory({ ticker: 'TFR_AZIENDALE', name: 'Trattamento Fine Rapporto', type: 'TFR' }), 'OBBLIGAZIONARIO');
 
     // 3. Liquidità

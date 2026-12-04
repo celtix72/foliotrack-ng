@@ -5,7 +5,7 @@
  */
 
 const { db, getSetting } = require('../db');
-const { isLiquidityAssetType } = require('../utils/constants');
+const { isLiquidityAssetType, normalizeAssetType, isManualAssetType, isMonetaryEtf } = require('../utils/constants');
 
 function normalizeNvidiaModel(model) {
   if (!model || model === 'nvidia' || model === 'nvidia-ultramon' || model === 'ultramon' || model === 'nvidia/llama-3.1-nemotron-70b-instruct') {
@@ -27,6 +27,13 @@ function resolveMarketName(ticker = '', currency = 'EUR', exchange = '', type = 
     t.includes('DEPOSIT')
   ) {
     return 'Liquidità / Deposito Vincolato (Non quotato)';
+  }
+  const canonicalType = normalizeAssetType(normType, t);
+  if (canonicalType === 'BUONO_POSTALE') {
+    return 'Buono Postale / CDP (Non quotato)';
+  }
+  if (canonicalType === 'TFR' || canonicalType === 'FONDO_PENSIONE') {
+    return 'Previdenza / TFR (Non quotato)';
   }
   if (t.endsWith('.MI') || t.endsWith('.TI') || ex === 'BIT' || ex === 'MTA' || ex === 'MIL' || ex.includes('MILAN') || ex.includes('BORSA ITALIANA')) {
     return 'Borsa Italiana / Euronext Milan';
@@ -236,13 +243,19 @@ function buildPortfolioPromptContext(portfolio) {
   const holdingsList = holdings.map(h => {
     const t = String(h.ticker || '').toUpperCase();
     const type = String(h.type || '').toUpperCase();
-    const isDeposit = type === 'DEPOSITO_VINCOLATO' || t.startsWith('CD_') || t.startsWith('CD-') || t.includes('IFIS') || t.includes('RENDIMAX');
+    const canonicalType = normalizeAssetType(type, t, h.name);
+    const isDeposit = canonicalType === 'DEPOSITO_VINCOLATO' || t.startsWith('CD_') || t.startsWith('CD-') || t.includes('IFIS') || t.includes('RENDIMAX');
+    const isBuono = canonicalType === 'BUONO_POSTALE';
     const assetVal = Number(h.currentValue || h.marketValue || 0);
     if (isDeposit) {
       depositsVal += assetVal;
     }
-    const assetClass = isDeposit ? 'LIQUIDITA (Deposito Vincolato)' : (h.type || h.asset_type || 'Altro');
-    const macroCategory = isDeposit ? 'Liquidità' : (h.macroCategory || 'Altro');
+    const assetClass = isDeposit
+      ? 'LIQUIDITA (Deposito Vincolato)'
+      : (isBuono ? 'Buono Postale' : (h.type || h.asset_type || 'Altro'));
+    const macroCategory = isDeposit
+      ? 'Liquidità'
+      : (isBuono ? 'Obbligazionario' : (h.macroCategory || 'Altro'));
 
     return {
       ticker: h.ticker,
@@ -259,8 +272,8 @@ function buildPortfolioPromptContext(portfolio) {
       weight: h.weight !== undefined ? `${Number(h.weight).toFixed(1)}%` : 'N/D',
       unrealizedGainLoss: h.unrealizedPnL !== undefined ? `€ ${Math.round(h.unrealizedPnL).toLocaleString('it-IT')}` : 'N/D',
       unrealizedGainLossPercent: h.unrealizedPnLPercent !== undefined ? `${Number(h.unrealizedPnLPercent).toFixed(1)}%` : 'N/D',
-      sector: isDeposit ? 'Liquidità' : (h.sector || 'Generale / N/D'),
-      region: isDeposit ? 'Italia / Eurozona' : (h.region || 'Globale / N/D')
+      sector: isDeposit ? 'Liquidità' : (isBuono ? 'Fixed Income' : (h.sector || 'Generale / N/D')),
+      region: (isDeposit || isBuono) ? 'Italia / Eurozona' : (h.region || 'Globale / N/D')
     };
   });
 
@@ -366,9 +379,12 @@ function generateHeuristicAnalysis(p) {
     if (!entry) return 0;
     return Number(entry.weight !== undefined ? entry.weight : entry.percentage) || 0;
   };
-  const equityWeight = getClassPct('EQUITY') + getClassPct('ETF');
+  const monetaryEtfWeight = holdings
+    .filter(h => isMonetaryEtf(h.type, h.ticker, h.name, h.sector))
+    .reduce((sum, h) => sum + (Number(h.weight) || 0), 0);
+  const equityWeight = Math.max(0, getClassPct('EQUITY') + getClassPct('ETF') - monetaryEtfWeight);
   const cryptoWeight = getClassPct('CRYPTO');
-  const bondWeight = getClassPct('BOND');
+  const bondWeight = getClassPct('BOND') + getClassPct('BUONO_POSTALE') + getClassPct('TFR') + getClassPct('FONDO_PENSIONE') + monetaryEtfWeight;
 
   riskScore = Math.round(20 + (equityWeight * 0.5) + (cryptoWeight * 0.9) - (bondWeight * 0.3) - (cashWeight * 0.2));
   riskScore = Math.min(95, Math.max(15, riskScore));
@@ -452,13 +468,17 @@ function generateHeuristicChatResponse(portfolio, userPrompt) {
 
     const tableRows = holdings.map(h => {
       const t = (h.ticker || '').toUpperCase();
-      const normType = String(h.type || '').toUpperCase();
+      const normType = normalizeAssetType(h.type, t, h.name);
       const isDeposit = normType === 'DEPOSITO_VINCOLATO' || t.startsWith('CD_') || t.startsWith('CD-') || t.includes('IFIS') || t.includes('RENDIMAX');
-      const isIt = !isDeposit && (t.endsWith('.MI') || t.endsWith('.TI') || (h.currency === 'EUR' && !t.includes('.DE')));
+      const isManualNonDeposit = !isDeposit && isManualAssetType(normType, t, h.name);
+      const isIt = !isDeposit && !isManualNonDeposit && (t.endsWith('.MI') || t.endsWith('.TI') || (h.currency === 'EUR' && !t.includes('.DE')));
 
       let market = 'NYSE / NASDAQ (USA)';
       if (isDeposit) {
         market = 'Liquidità / Deposito Vincolato';
+        liquidityHoldings.push(h);
+      } else if (isManualNonDeposit) {
+        market = normType === 'BUONO_POSTALE' ? 'Buono Postale / CDP (Non quotato)' : 'Strumento Previdenziale / TFR (Non quotato)';
         liquidityHoldings.push(h);
       } else if (isIt) {
         market = 'Borsa Italiana / Euronext Milan';

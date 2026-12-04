@@ -695,7 +695,7 @@ async function loadAssets() {
             ${(() => {
               const normT = String(a.type || 'EQUITY').toUpperCase().replace(/[\s-]+/g, '_');
               if (normT === 'DEPOSITO_VINCOLATO') {
-                return '<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">Deposito Vincolato</span>';
+                return '<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20">Conto Deposito</span>';
               } else if (normT === 'BUONO_POSTALE') {
                 return '<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">Buono Postale</span>';
               } else if (normT === 'TFR') {

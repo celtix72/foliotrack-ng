@@ -96,7 +96,7 @@ function resolveAssetTaxInfo(asset) {
   }
 
   const rawType = (asset.type || '').toUpperCase().trim();
-  const normType = normalizeAssetType(rawType, asset.ticker);
+  const normType = normalizeAssetType(rawType, asset.ticker, asset.name);
   const rawSector = (asset.sector || '').toUpperCase().trim();
   const nameStr = `${asset.name || ''} ${asset.ticker || ''}`.toLowerCase();
 
@@ -111,14 +111,14 @@ function resolveAssetTaxInfo(asset) {
     };
   }
 
-  // DEPOSITO VINCOLATO: Rendimento da deposito vincolato bancario -> 26% (ritenuta d'imposta alla fonte, non compensabile con minus azionarie)
+  // DEPOSITO VINCOLATO / CONTO DEPOSITO: Rendimento da deposito bancario -> 26% (ritenuta d'imposta alla fonte, non compensabile con minus azionarie)
   if (normType === 'DEPOSITO_VINCOLATO') {
     return {
       taxCategory: 'DEPOSITO',
       taxRate: 0.26,
       taxRatePercent: 26.0,
       taxRateFormatted: '26%',
-      label: 'Deposito Vincolato'
+      label: 'Conto Deposito'
     };
   }
 

@@ -12,6 +12,8 @@
  * 6. Exportable CSV and 1-Click Clipboard Order formatting
  */
 
+const { normalizeAssetType } = require('./constants');
+
 const PRESET_TARGET_MODELS = [
   {
     id: 'classic_60_40',
@@ -133,7 +135,7 @@ function normalizeAssetClass(h) {
   if (typeof h === 'string') {
     const t = h.toUpperCase().trim();
     if (t.includes('CASH') || t.includes('LIQUID') || t.includes('CURRENCY') || t.includes('FOREX') || t.includes('DEPOSITO') || t.startsWith('CD_') || t.startsWith('CD-') || t.includes('IFIS') || t.includes('RENDIMAX')) return 'CASH';
-    if (t.includes('BOND') || t.includes('BTP') || t.includes('BOT') || t.includes('TREASURY') || t === 'FIXED_INCOME') return 'BOND';
+    if (t.includes('BOND') || t.includes('BTP') || t.includes('BOT') || t.includes('TREASURY') || t === 'FIXED_INCOME' || t.includes('BUONO') || t.startsWith('BP_') || t.startsWith('BP-') || t.startsWith('BFP') || t === 'TFR' || t.includes('PENSIONE')) return 'BOND';
     if (t.includes('COMMODIT') || t.includes('GOLD') || t.includes('METAL') || t.includes('OIL')) return 'COMMODITY';
     if (t.includes('CRYPTO') || t.includes('BTC') || t.includes('ETH')) return 'CRYPTO';
     if (t.includes('REAL_ESTATE') || t.includes('REIT')) return 'REAL_ESTATE';
@@ -143,7 +145,7 @@ function normalizeAssetClass(h) {
 
   const ticker = String(h.ticker || '').toUpperCase().trim();
   const name = String(h.name || '').toUpperCase().trim();
-  const type = String(h.type || 'EQUITY').toUpperCase().trim();
+  const type = normalizeAssetType(h.type || 'EQUITY', ticker, name);
   const sector = String(h.sector || '').toUpperCase().trim();
 
   // Cash / Liquidity / Money Market / Currencies / Depositi Vincolati
@@ -159,12 +161,14 @@ function normalizeAssetClass(h) {
     return 'CASH';
   }
 
-  // Bonds / Fixed Income (BTP, BOT, Government, Corporate bonds, Bond ETFs)
+  // Bonds / Fixed Income / Buoni Postali / TFR / Fondi Pensione
   if (
     type.includes('BOND') || type.includes('BTP') || type.includes('BOT') || type === 'FIXED_INCOME' ||
+    type === 'BUONO_POSTALE' || type === 'TFR' || type === 'FONDO_PENSIONE' ||
+    ticker.startsWith('BP_') || ticker.startsWith('BP-') || ticker.startsWith('BFP') ||
     sector === 'GOVERNMENT' || sector.includes('TREASURY') || sector.includes('FIXED INCOME') ||
     name.includes('BTP') || name.includes('BOT') || name.includes('BOND') || name.includes('GOVT') ||
-    name.includes('TREASURY') || name.includes('OBBLIGAZION')
+    name.includes('TREASURY') || name.includes('OBBLIGAZION') || name.includes('BUONO')
   ) {
     return 'BOND';
   }
@@ -206,13 +210,13 @@ function classifyMacroCategory(h) {
     const t = h.toUpperCase().trim();
     if (t.includes('GOLD') || t.includes('COMMODIT') || t.includes('METAL') || t.includes('ORO') || t.includes('SILVER') || t.includes('OIL') || t.includes('GAS')) return 'ORO';
     if (t.includes('CASH') || t.includes('LIQUID') || t.includes('CURRENCY') || t.includes('FOREX') || t.includes('MONEY') || t.includes('DEPOSITO') || t.startsWith('CD_') || t.startsWith('CD-') || t.includes('IFIS') || t.includes('RENDIMAX')) return 'LIQUIDITA';
-    if (t.includes('BOND') || t.includes('BTP') || t.includes('BOT') || t.includes('TREASURY') || t.includes('FIXED') || t.includes('BUONO') || t.includes('TFR') || t.includes('PENSIONE')) return 'OBBLIGAZIONARIO';
+    if (t.includes('BOND') || t.includes('BTP') || t.includes('BOT') || t.includes('TREASURY') || t.includes('FIXED') || t.includes('BUONO') || t.startsWith('BP_') || t.startsWith('BP-') || t.startsWith('BFP') || t.includes('TFR') || t.includes('PENSIONE')) return 'OBBLIGAZIONARIO';
     return 'AZIONARIO';
   }
 
   const ticker = String(h.ticker || '').toUpperCase().trim();
   const name = String(h.name || '').toUpperCase().trim();
-  const type = String(h.type || 'EQUITY').toUpperCase().trim();
+  const type = normalizeAssetType(h.type || 'EQUITY', ticker, name);
   const sector = String(h.sector || '').toUpperCase().trim();
 
   // 1. ORO & Metalli Preziosi / Materie Prime
@@ -245,6 +249,7 @@ function classifyMacroCategory(h) {
   if (
     type.includes('BOND') || type.includes('BTP') || type.includes('BOT') || type === 'FIXED_INCOME' ||
     type === 'BUONO_POSTALE' || type === 'TFR' || type === 'FONDO_PENSIONE' ||
+    ticker.startsWith('BP_') || ticker.startsWith('BP-') || ticker.startsWith('BFP') ||
     sector === 'GOVERNMENT' || sector.includes('TREASURY') || sector.includes('FIXED INCOME') ||
     name.includes('BTP') || name.includes('BOT') || name.includes('BOND') || name.includes('GOVT') ||
     name.includes('TREASURY') || name.includes('OBBLIGAZION') || name.includes('BUONO POSTALE') ||

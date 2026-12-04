@@ -684,4 +684,107 @@ describe('Manual Assets (Depositi Vincolati, Buoni Postali, TFR, Fondi Pensione)
     assert.ok(mc.fondiPensione.grossValue >= 25000, 'Fondi pensione must be valued');
     assert.ok(mc.contiDeposito.grossValue > 0, 'Conti deposito must be valued');
   });
+
+  test('15. BUY transactions for CD_* and BP_* auto-classify as Conto Deposito and Buono Postale with LOW risk equal to Monetary ETF', async () => {
+    const { getDefaultRiskCategory, getAssetTypeLabel, normalizeAssetType } = require('../src/utils/constants');
+
+    // Verify risk parity with Monetary ETF
+    assert.strictEqual(getDefaultRiskCategory('ETF', 'XEON.DE', 'Xtrackers II EUR Overnight Rate Swap UCITS ETF'), 'LOW');
+    assert.strictEqual(getDefaultRiskCategory(null, 'CD_CAAB'), 'LOW');
+    assert.strictEqual(getDefaultRiskCategory(null, 'BP_3X4'), 'LOW');
+    assert.strictEqual(getAssetTypeLabel(normalizeAssetType(null, 'CD_CAAB')), 'Conto Deposito');
+    assert.strictEqual(getAssetTypeLabel(normalizeAssetType(null, 'BP_3X4')), 'Buono Postale');
+
+    // Insert BUY for CD_CAAB and BP_3X4 without passing assetType
+    const resCd = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: testPortfolioId,
+        type: 'BUY',
+        assetTicker: 'CD_CAAB',
+        date: '2026-12-01',
+        quantity: 1,
+        price: 15000,
+        amount: 15000
+      })
+    });
+    assert.strictEqual(resCd.status, 201);
+
+    const resBp = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: testPortfolioId,
+        type: 'BUY',
+        assetTicker: 'BP_3X4',
+        date: '2026-12-01',
+        quantity: 1,
+        price: 8000,
+        amount: 8000
+      })
+    });
+    assert.strictEqual(resBp.status, 201);
+
+    // Check DB rows
+    const cdAsset = db.prepare('SELECT * FROM assets WHERE ticker = ?').get('CD_CAAB');
+    assert.ok(cdAsset);
+    assert.strictEqual(cdAsset.type, 'DEPOSITO_VINCOLATO');
+    assert.strictEqual(cdAsset.dataSource, 'MANUAL');
+    assert.strictEqual(cdAsset.riskCategory, 'LOW');
+
+    const bpAsset = db.prepare('SELECT * FROM assets WHERE ticker = ?').get('BP_3X4');
+    assert.ok(bpAsset);
+    assert.strictEqual(bpAsset.type, 'BUONO_POSTALE');
+    assert.strictEqual(bpAsset.dataSource, 'MANUAL');
+    assert.strictEqual(bpAsset.riskCategory, 'LOW');
+
+    // Check portfolio holdings metrics
+    const portRes = await fetch(`${baseUrl}/api/portfolios/${testPortfolioId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const portData = await portRes.json();
+    const holdings = portData.portfolio?.metrics?.holdings || [];
+    const cdHolding = holdings.find(h => h.ticker === 'CD_CAAB');
+    const bpHolding = holdings.find(h => h.ticker === 'BP_3X4');
+
+    assert.ok(cdHolding);
+    assert.strictEqual(cdHolding.type, 'DEPOSITO_VINCOLATO');
+    assert.strictEqual(cdHolding.typeLabel, 'Conto Deposito');
+    assert.strictEqual(cdHolding.riskCategory, 'LOW');
+    assert.strictEqual(cdHolding.macroCategory, 'Liquidità');
+
+    assert.ok(bpHolding);
+    assert.strictEqual(bpHolding.type, 'BUONO_POSTALE');
+    assert.strictEqual(bpHolding.typeLabel, 'Buono Postale');
+    assert.strictEqual(bpHolding.riskCategory, 'LOW');
+    assert.strictEqual(bpHolding.macroCategory, 'Obbligazionario');
+    assert.strictEqual(bpHolding.taxRate, 0.125);
+
+    // Ensure neither appears in Equity /api/analysis
+    const analysisRes = await fetch(`${baseUrl}/api/analysis`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const analysisData = await analysisRes.json();
+    assert.strictEqual((analysisData.items || []).some(i => i.ticker === 'CD_CAAB' || i.ticker === 'BP_3X4'), false);
+
+    // Verify frontend dashboard.js groups BP_3X4 into BUONI POSTALI and CD_CAAB into CONTI DEPOSITO even if type is EQUITY
+    const vm = require('vm');
+    const code = fs.readFileSync(path.join(__dirname, '../public/dashboard.js'), 'utf8');
+    const evalEnv = vm.createContext({
+      localStorage: { getItem: () => null, setItem: () => {} },
+      document: { getElementById: () => null, querySelector: () => ({}), addEventListener: () => {} },
+      window: {}
+    });
+    vm.runInContext(code, evalEnv);
+    const d = evalEnv.window.FolioTrackDashboard;
+
+    const catCd = d.getAssetCategoryInfo('EQUITY', 'EUR', 'CD_CAAB');
+    assert.strictEqual(catCd.key, 'DEPOSITI VINCOLATI');
+    assert.strictEqual(catCd.title, 'CONTI DEPOSITO');
+
+    const catBp = d.getAssetCategoryInfo('EQUITY', 'EUR', 'BP_3X4');
+    assert.strictEqual(catBp.key, 'BUONI POSTALI');
+    assert.strictEqual(catBp.title, 'BUONI POSTALI');
+  });
 });

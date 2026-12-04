@@ -1066,6 +1066,8 @@
                     normType === 'BFP' ||
                     normType === 'BUONO' ||
                     normType === 'BUONI' ||
+                    tick.startsWith('BP_') ||
+                    tick.startsWith('BP-') ||
                     tick.startsWith('BFP');
 
     const isTfr = normType === 'TFR' || tick === 'TFR';
@@ -1080,7 +1082,7 @@
 
     if (isDeposit) {
       catKey = 'DEPOSITI VINCOLATI';
-      catTitle = 'DEPOSITI VINCOLATI';
+      catTitle = 'CONTI DEPOSITO';
       sortPriority = 65;
     } else if (isBuono) {
       catKey = 'BUONI POSTALI';
@@ -1138,6 +1140,20 @@
       currency: catCurrency,
       sortPriority
     };
+  }
+
+  function formatAssetTypeBadgeLabel(type, ticker = '') {
+    const tick = String(ticker || '').trim().toUpperCase();
+    const norm = String(type || 'EQUITY').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    if (norm === 'DEPOSITO_VINCOLATO' || norm === 'CONTO_DEPOSITO' || tick.startsWith('CD_') || tick.startsWith('CD-')) {
+      return 'Conto Deposito';
+    }
+    if (norm === 'BUONO_POSTALE' || tick.startsWith('BP_') || tick.startsWith('BP-') || tick.startsWith('BFP')) {
+      return 'Buono Postale';
+    }
+    if (norm === 'TFR') return 'TFR';
+    if (norm === 'FONDO_PENSIONE') return 'Fondo Pensione';
+    return type || 'EQUITY';
   }
 
   /**
@@ -2049,7 +2065,7 @@
                     <div class="flex items-center justify-between">
                       <div class="flex items-center space-x-1.5 truncate">
                         <span class="font-bold font-mono text-xs sm:text-sm text-gray-900 dark:text-white tracking-tight group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">${h.ticker}</span>
-                        <span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 text-gray-500 dark:text-gray-400 font-semibold uppercase">${h.type || 'EQUITY'}</span>
+                        <span class="text-[9px] font-mono px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 text-gray-500 dark:text-gray-400 font-semibold uppercase">${formatAssetTypeBadgeLabel(h.type, h.ticker)}</span>
                         ${isNonEur ? `<span class="text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${isUSD ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'}">${curr}</span>` : ''}
                         ${isPre ? `
                           <span class="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 shrink-0" title="${statusInfo.reason}">
@@ -3983,8 +3999,22 @@
 
     // Asset Classes Chart
     const allocClasses = (data.totals && data.totals.allocations && data.totals.allocations.byAssetClass) || {};
-    const clsLabels = Object.keys(allocClasses);
-    const clsValues = clsLabels.map(k => allocClasses[k].value);
+    const clsKeys = Object.keys(allocClasses);
+    const clsLabelMap = {
+      DEPOSITO_VINCOLATO: 'Conto Deposito',
+      CONTO_DEPOSITO: 'Conto Deposito',
+      BUONO_POSTALE: 'Buono Postale',
+      TFR: 'TFR',
+      FONDO_PENSIONE: 'Fondo Pensione',
+      EQUITY: 'Azioni',
+      ETF: 'ETF',
+      BOND: 'Obbligazioni',
+      CASH: 'Liquidità',
+      CRYPTO: 'Crypto',
+      COMMODITY: 'Materie Prime'
+    };
+    const clsLabels = clsKeys.map(k => clsLabelMap[k] || k);
+    const clsValues = clsKeys.map(k => allocClasses[k].value);
     renderDonutChart('chart-classes', clsLabels, clsValues);
 
     // Regions Chart

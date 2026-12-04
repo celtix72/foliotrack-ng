@@ -480,24 +480,41 @@ function createSchema(database) {
   try {
     database.exec(`
       UPDATE assets
-      SET type = 'DEPOSITO_VINCOLATO', dataSource = 'MANUAL'
+      SET type = 'DEPOSITO_VINCOLATO',
+          dataSource = 'MANUAL',
+          riskCategory = 'LOW',
+          sector = CASE WHEN sector IS NULL OR sector = '' OR sector = 'Unclassified' THEN 'Liquidità' ELSE sector END,
+          region = CASE WHEN region IS NULL OR region = '' OR region = 'Global' THEN 'Europe' ELSE region END
       WHERE (ticker LIKE 'CD_%' OR ticker LIKE 'CD-%' OR ticker LIKE '%IFIS%' OR ticker LIKE '%RENDIMAX%' OR name LIKE '%Conto Deposito%' OR name LIKE '%Deposito Vincolato%' OR name LIKE '%IFIS%' OR name LIKE '%Rendimax%')
-        AND (type = 'EQUITY' OR type = 'STOCK' OR type = 'CASH' OR type = 'DEPOSITO' OR type IS NULL);
+        AND (type = 'EQUITY' OR type = 'STOCK' OR type = 'CASH' OR type = 'DEPOSITO' OR type = 'DEPOSITO_VINCOLATO' OR type IS NULL);
 
       UPDATE assets
-      SET type = 'BUONO_POSTALE', dataSource = 'MANUAL'
-      WHERE (ticker LIKE 'BFP%' OR name LIKE '%Buon%Postal%')
-        AND (type = 'EQUITY' OR type = 'BOND' OR type IS NULL);
+      SET type = 'BUONO_POSTALE',
+          dataSource = 'MANUAL',
+          riskCategory = 'LOW',
+          sector = CASE WHEN sector IS NULL OR sector = '' OR sector = 'Unclassified' THEN 'Fixed Income' ELSE sector END,
+          region = CASE WHEN region IS NULL OR region = '' OR region = 'Global' THEN 'Europe' ELSE region END
+      WHERE (ticker LIKE 'BP_%' OR ticker LIKE 'BP-%' OR ticker LIKE 'BFP%' OR name LIKE '%Buon%Postal%')
+        AND (type = 'EQUITY' OR type = 'STOCK' OR type = 'BOND' OR type = 'BUONO_POSTALE' OR type IS NULL);
 
       UPDATE assets
-      SET type = 'TFR', dataSource = 'MANUAL'
+      SET type = 'TFR',
+          dataSource = 'MANUAL',
+          riskCategory = 'LOW'
       WHERE UPPER(ticker) = 'TFR'
-        AND (type = 'EQUITY' OR type IS NULL);
+        AND (type = 'EQUITY' OR type = 'TFR' OR type IS NULL);
 
       UPDATE assets
-      SET type = 'FONDO_PENSIONE', dataSource = 'MANUAL'
+      SET type = 'FONDO_PENSIONE',
+          dataSource = 'MANUAL',
+          riskCategory = 'LOW'
       WHERE (name LIKE '%Fondo Pensione%' OR ticker LIKE '%PENS%')
-        AND (type = 'EQUITY' OR type IS NULL);
+        AND (type = 'EQUITY' OR type = 'FONDO_PENSIONE' OR type IS NULL);
+
+      UPDATE assets
+      SET riskCategory = 'LOW'
+      WHERE type IN ('DEPOSITO_VINCOLATO', 'BUONO_POSTALE', 'TFR', 'FONDO_PENSIONE', 'CASH')
+        AND (riskCategory IS NULL OR riskCategory = 'MEDIUM');
     `);
   } catch {}
 

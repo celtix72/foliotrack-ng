@@ -7,6 +7,7 @@ const {
   MANUAL_ASSET_TYPES,
   normalizeAssetType,
   isManualAssetType,
+  getDefaultRiskCategory,
   PORTFOLIO_TYPES,
   RISK_CATEGORIES,
   REGIONS,
@@ -274,7 +275,7 @@ router.post('/', (req, res) => {
     sector = 'Unclassified',
     region = 'Global',
     country = '',
-    riskCategory = 'MEDIUM',
+    riskCategory,
     targetPrice = null,
     stopLoss = null,
     dividendYield = 0.0,
@@ -290,6 +291,9 @@ router.post('/', (req, res) => {
   const cleanName = (name || cleanTicker).trim();
   const cleanType = normalizeAssetType(type, cleanTicker, cleanName);
   const isManualType = isManualAssetType(cleanType, cleanTicker, cleanName);
+  const cleanRisk = (riskCategory !== undefined && riskCategory !== null && String(riskCategory).trim() !== '')
+    ? String(riskCategory).toUpperCase().trim()
+    : getDefaultRiskCategory(cleanType, cleanTicker, cleanName, sector);
   const validSource = isManualType
     ? 'MANUAL'
     : (['YAHOO', 'BORSA_ITALIANA', 'GOOGLE', 'MANUAL', 'DELISTED'].includes(String(dataSource).toUpperCase())
@@ -330,7 +334,7 @@ router.post('/', (req, res) => {
     sector,
     region,
     country,
-    riskCategory.toUpperCase(),
+    cleanRisk,
     targetPrice ? Number(targetPrice) : null,
     stopLoss ? Number(stopLoss) : null,
     Number(dividendYield) || 0.0,
@@ -392,7 +396,11 @@ router.put('/:ticker', (req, res) => {
   const cleanSector = sector !== undefined ? String(sector) : existing.sector;
   const cleanRegion = region !== undefined ? String(region) : existing.region;
   const cleanCountry = country !== undefined ? String(country) : existing.country;
-  const cleanRisk = riskCategory !== undefined ? String(riskCategory).toUpperCase() : existing.riskCategory;
+  const cleanRisk = riskCategory !== undefined
+    ? String(riskCategory).toUpperCase()
+    : (isManualType && (!existing.riskCategory || existing.riskCategory === 'MEDIUM')
+        ? getDefaultRiskCategory(cleanType, ticker, cleanName, cleanSector)
+        : existing.riskCategory);
   const cleanTarget = targetPrice !== undefined ? (targetPrice ? Number(targetPrice) : null) : existing.targetPrice;
   const cleanStop = stopLoss !== undefined ? (stopLoss ? Number(stopLoss) : null) : existing.stopLoss;
   const cleanDiv = dividendYield !== undefined ? Number(dividendYield) || 0.0 : existing.dividendYield;

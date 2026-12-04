@@ -4,6 +4,7 @@
  */
 
 const { getDb } = require('../db');
+const { isManualAssetType } = require('../utils/constants');
 const yfModule = require('yahoo-finance2');
 const YahooFinance = yfModule.default || yfModule.YahooFinance || yfModule;
 
@@ -68,7 +69,7 @@ function getUserPortfolioAssets(userId) {
   try {
     if (user && user.role === 'admin') {
       rows = db.prepare(`
-        SELECT DISTINCT a.ticker, a.name, a.type
+        SELECT DISTINCT a.ticker, a.name, a.type, a.dataSource
         FROM assets a
         JOIN transactions t ON t.assetTicker = a.ticker
         JOIN portfolios p ON p.id = t.portfolioId
@@ -77,7 +78,7 @@ function getUserPortfolioAssets(userId) {
       `).all();
     } else {
       rows = db.prepare(`
-        SELECT DISTINCT a.ticker, a.name, a.type
+        SELECT DISTINCT a.ticker, a.name, a.type, a.dataSource
         FROM assets a
         JOIN transactions t ON t.assetTicker = a.ticker
         JOIN portfolios p ON p.id = t.portfolioId
@@ -92,9 +93,14 @@ function getUserPortfolioAssets(userId) {
     rows = [];
   }
 
-  // Filter out cash and synthetic tickers
+  // Filter out cash, synthetic tickers, and manual non-quoted instruments (CD_*, BP_*, etc.)
   const cashSymbols = new Set(['EUR', 'USD', 'GBP', 'CHF', 'JPY', 'CASH', 'LIQUIDITÀ', 'LIQUIDITA']);
-  return rows.filter(r => r.ticker && !cashSymbols.has(r.ticker.toUpperCase().trim()));
+  return rows.filter(r =>
+    r.ticker &&
+    !cashSymbols.has(r.ticker.toUpperCase().trim()) &&
+    r.dataSource !== 'MANUAL' &&
+    !isManualAssetType(r.type, r.ticker, r.name)
+  );
 }
 
 /**

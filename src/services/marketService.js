@@ -5,7 +5,7 @@ const google = require('./googleFinance');
 const { recalculatePortfolio } = require('../routes/portfolios');
 const { broadcastMarketUpdate } = require('./marketEvents');
 const { resolveAssetTaxInfo } = require('../utils/taxEngine');
-const { isManualAssetType } = require('../utils/constants');
+const { isManualAssetType, normalizeAssetType } = require('../utils/constants');
 const { getCurrencyRate } = require('../utils/finance');
 
 /**
@@ -82,13 +82,13 @@ async function fetchUnifiedQuote(ticker, exchange, forcedSource = null) {
 
   // Handle DELISTED, MANUAL or manual asset types (Deposito Vincolato, Buono Postale, TFR, Fondo Pensione):
   // do not scrape external APIs, preserve current price and history
-  const isManualType = isManualAssetType(assetRow?.type, symbol);
+  const isManualType = isManualAssetType(assetRow?.type, symbol, assetRow?.name);
   if (preferredSource === 'DELISTED' || preferredSource === 'MANUAL' || isManualType) {
     const s = preferredSource === 'DELISTED' ? 'DELISTED' : 'MANUAL';
     return {
       ticker: symbol,
       name: assetRow?.name || symbol,
-      type: assetRow?.type || 'EQUITY',
+      type: isManualType ? normalizeAssetType(assetRow?.type, symbol, assetRow?.name) : (assetRow?.type || 'EQUITY'),
       exchange: assetRow?.exchange || '',
       currency: assetRow?.currency || 'EUR',
       currentPrice: assetRow?.currentPrice || 0,
@@ -282,14 +282,14 @@ async function fetchUnifiedHistorical(ticker, period = '5Y', forcedSource = null
       preferredSource = 'BORSA_ITALIANA';
     } else {
       try {
-        const asset = db.prepare('SELECT dataSource, type FROM assets WHERE ticker = ?').get(symbol);
-        if (asset && isManualAssetType(asset.type, symbol)) {
+        const asset = db.prepare('SELECT dataSource, type, name FROM assets WHERE ticker = ?').get(symbol);
+        if (isManualAssetType(asset?.type, symbol, asset?.name)) {
           preferredSource = 'MANUAL';
         } else {
           preferredSource = asset?.dataSource || (borsa.isIsin(symbol) ? 'BORSA_ITALIANA' : 'YAHOO');
         }
       } catch {
-        preferredSource = borsa.isIsin(symbol) ? 'BORSA_ITALIANA' : 'YAHOO';
+        preferredSource = isManualAssetType(null, symbol) ? 'MANUAL' : (borsa.isIsin(symbol) ? 'BORSA_ITALIANA' : 'YAHOO');
       }
     }
   }

@@ -90,7 +90,7 @@
           <option value="BOND">Obbligazioni (Bond)</option>
           <option value="CRYPTO">Crypto</option>
           <option value="CASH">Liquidità (Cassa)</option>
-          <option value="DEPOSITO_VINCOLATO">Deposito Vincolato</option>
+          <option value="DEPOSITO_VINCOLATO">Conto Deposito</option>
           <option value="BUONO_POSTALE">Buono Postale</option>
           <option value="TFR">TFR</option>
           <option value="FONDO_PENSIONE">Fondo Pensione</option>
@@ -254,9 +254,20 @@
           else if (t.type === 'TRANSFER') badgeClass += 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300';
           else badgeClass += 'bg-gray-100 text-gray-600 dark:bg-white/10 dark:text-gray-300';
 
-          const aType = (t.assetType || (t.assetTicker ? 'EQUITY' : 'CASH')).toUpperCase();
+          const tickU = (t.assetTicker || '').toUpperCase().trim();
+          let aType = (t.assetType || (t.assetTicker ? 'EQUITY' : 'CASH')).toUpperCase().replace(/[\s-]+/g, '_');
+          if (tickU.startsWith('CD_') || tickU.startsWith('CD-')) aType = 'DEPOSITO_VINCOLATO';
+          else if (tickU.startsWith('BP_') || tickU.startsWith('BP-') || tickU.startsWith('BFP')) aType = 'BUONO_POSTALE';
           let instBadge = '';
-          if (aType === 'EQUITY' || aType === 'STOCK') {
+          if (aType === 'DEPOSITO_VINCOLATO' || aType === 'CONTO_DEPOSITO') {
+            instBadge = '<span class="px-1 py-0.2 rounded text-[8px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">CD</span>';
+          } else if (aType === 'BUONO_POSTALE') {
+            instBadge = '<span class="px-1 py-0.2 rounded text-[8px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">BP</span>';
+          } else if (aType === 'TFR') {
+            instBadge = '<span class="px-1 py-0.2 rounded text-[8px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300">TFR</span>';
+          } else if (aType === 'FONDO_PENSIONE') {
+            instBadge = '<span class="px-1 py-0.2 rounded text-[8px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">FP</span>';
+          } else if (aType === 'EQUITY' || aType === 'STOCK') {
             instBadge = '<span class="px-1 py-0.2 rounded text-[8px] font-bold bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300">EQ</span>';
           } else if (aType === 'ETF') {
             instBadge = '<span class="px-1 py-0.2 rounded text-[8px] font-bold bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300">ETF</span>';

@@ -96,14 +96,18 @@ router.get('/', async (req, res) => {
         AND TRIM(t.assetTicker) != ''
         AND TRIM(UPPER(t.assetTicker)) NOT IN ('CASH', 'EUR', 'USD', 'DEPOSIT', 'WITHDRAWAL')
         AND (a.type IS NULL OR TRIM(a.type) = '' OR UPPER(TRIM(a.type)) IN ('EQUITY', 'STOCK'))
-        AND UPPER(TRIM(COALESCE(a.type, ''))) != 'DEPOSITO_VINCOLATO'
+        AND UPPER(TRIM(COALESCE(a.type, ''))) NOT IN ('DEPOSITO_VINCOLATO', 'BUONO_POSTALE', 'TFR', 'FONDO_PENSIONE')
         AND NOT (
           TRIM(UPPER(t.assetTicker)) LIKE 'CD_%' OR
           TRIM(UPPER(t.assetTicker)) LIKE 'CD-%' OR
+          TRIM(UPPER(t.assetTicker)) LIKE 'BP_%' OR
+          TRIM(UPPER(t.assetTicker)) LIKE 'BP-%' OR
+          TRIM(UPPER(t.assetTicker)) LIKE 'BFP%' OR
           TRIM(UPPER(t.assetTicker)) LIKE '%IFIS%' OR
           TRIM(UPPER(t.assetTicker)) LIKE '%RENDIMAX%' OR
           UPPER(TRIM(COALESCE(a.name, ''))) LIKE '%CONTO DEPOSITO%' OR
-          UPPER(TRIM(COALESCE(a.name, ''))) LIKE '%DEPOSITO VINCOLATO%'
+          UPPER(TRIM(COALESCE(a.name, ''))) LIKE '%DEPOSITO VINCOLATO%' OR
+          UPPER(TRIM(COALESCE(a.name, ''))) LIKE '%BUONO POSTALE%'
         )
         ${userScopeSql}
       GROUP BY TRIM(UPPER(t.assetTicker))
@@ -597,9 +601,12 @@ router.delete('/watchlist/:ticker', async (req, res) => {
       JOIN assets a ON t.assetTicker = a.ticker
       WHERE t.assetTicker = ? 
         AND UPPER(a.type) IN ('EQUITY', 'STOCK')
-        AND UPPER(a.type) != 'DEPOSITO_VINCOLATO'
+        AND UPPER(COALESCE(a.type, '')) NOT IN ('DEPOSITO_VINCOLATO', 'BUONO_POSTALE', 'TFR', 'FONDO_PENSIONE')
         AND t.assetTicker NOT LIKE 'CD_%'
         AND t.assetTicker NOT LIKE 'CD-%'
+        AND t.assetTicker NOT LIKE 'BP_%'
+        AND t.assetTicker NOT LIKE 'BP-%'
+        AND t.assetTicker NOT LIKE 'BFP%'
         AND t.assetTicker NOT LIKE '%IFIS%'
         AND t.assetTicker NOT LIKE '%RENDIMAX%'
         ${userScopeSql}

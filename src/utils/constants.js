@@ -53,7 +53,7 @@ function normalizeAssetType(type, ticker = '', name = '') {
     return 'DEPOSITO_VINCOLATO';
   }
   if (
-    tick.startsWith('BFP') || tick.includes('BUONO') || tick.includes('POSTAL') || tick.includes('POSTE') ||
+    tick.startsWith('BP_') || tick.startsWith('BP-') || tick.startsWith('BFP') || tick.includes('BUONO') || tick.includes('POSTAL') || tick.includes('POSTE') ||
     nam.includes('BUONO') || nam.includes('BFP') || nam.includes('POSTAL') || nam.includes('POSTE') || nam.includes('FRUTTIFER')
   ) {
     return 'BUONO_POSTALE';
@@ -162,7 +162,7 @@ function getMacroAssetClass(type, ticker = '', name = '') {
 function getAssetTypeLabel(type) {
   const norm = normalizeAssetType(type);
   switch (norm) {
-    case 'DEPOSITO_VINCOLATO': return 'Deposito Vincolato';
+    case 'DEPOSITO_VINCOLATO': return 'Conto Deposito';
     case 'BUONO_POSTALE': return 'Buono Postale';
     case 'TFR': return 'TFR';
     case 'FONDO_PENSIONE': return 'Fondo Pensione';
@@ -175,6 +175,61 @@ function getAssetTypeLabel(type) {
     case 'MUTUAL_FUND': return 'Fondo Comune';
     default: return String(type);
   }
+}
+
+/**
+ * Checks whether an asset is a monetary / liquidity / overnight ETF.
+ *
+ * @param {string} [type]
+ * @param {string} [ticker]
+ * @param {string} [name]
+ * @param {string} [sector]
+ * @returns {boolean}
+ */
+function isMonetaryEtf(type, ticker = '', name = '', sector = '') {
+  const norm = normalizeAssetType(type, ticker, name);
+  if (norm !== 'ETF') return false;
+  const tick = String(ticker || '').trim().toUpperCase();
+  const nam = String(name || '').trim().toUpperCase();
+  const sec = String(sector || '').trim().toUpperCase();
+  const combined = `${tick} ${nam}`;
+
+  return (
+    sec === 'MONEY MARKET' ||
+    tick === 'XEON' || tick.startsWith('XEON.') ||
+    tick === 'C3M' || tick.startsWith('C3M.') ||
+    tick === 'SMART' || tick.startsWith('SMART.') ||
+    tick === 'LEON' || tick.startsWith('LEON.') ||
+    /(?:MONETAR|OVERNIGHT|MONEY\s*MARKET|RATE\s*SWAP|LIQUIDIT|ESTR|EURIBOR|FED\s*FUND)/i.test(combined)
+  );
+}
+
+/**
+ * Resolves the default riskCategory ('LOW' | 'MEDIUM' | 'HIGH') for an asset.
+ * Conto Deposito (CD_*), Buono Postale (BP_*), Cash, Bond, TFR, Fondo Pensione
+ * and Monetary ETFs are classified with 'LOW' risk.
+ *
+ * @param {string} [type]
+ * @param {string} [ticker]
+ * @param {string} [name]
+ * @param {string} [sector]
+ * @returns {'LOW' | 'MEDIUM' | 'HIGH'}
+ */
+function getDefaultRiskCategory(type, ticker = '', name = '', sector = '') {
+  const norm = normalizeAssetType(type, ticker, name);
+  if (
+    norm === 'DEPOSITO_VINCOLATO' ||
+    norm === 'BUONO_POSTALE' ||
+    norm === 'TFR' ||
+    norm === 'FONDO_PENSIONE' ||
+    norm === 'CASH' ||
+    norm === 'LIQUIDITA' ||
+    norm === 'BOND' ||
+    isMonetaryEtf(norm, ticker, name, sector)
+  ) {
+    return 'LOW';
+  }
+  return 'MEDIUM';
 }
 
 const PORTFOLIO_TYPES = [
@@ -270,6 +325,8 @@ module.exports = {
   normalizeAssetType,
   isManualAssetType,
   isLiquidityAssetType,
+  isMonetaryEtf,
+  getDefaultRiskCategory,
   getMacroAssetClass,
   getAssetTypeLabel,
   getTradingDateStr,

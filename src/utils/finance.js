@@ -3,7 +3,9 @@ const {
   normalizeAssetType,
   isManualAssetType,
   isLiquidityAssetType,
-  getMacroAssetClass
+  getMacroAssetClass,
+  getDefaultRiskCategory,
+  getAssetTypeLabel
 } = require('./constants');
 const { resolveAssetTaxInfo } = require('./taxEngine');
 
@@ -542,7 +544,8 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         sector: 'Unclassified',
         region: 'Global',
         country: '',
-        dividendYield: 0.0
+        dividendYield: 0.0,
+        riskCategory: getDefaultRiskCategory(null, ticker)
       };
 
       const rawPrice = Number(asset.currentPrice) || pos.pmcNative || pos.pmc;
@@ -663,6 +666,7 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         ticker,
         name: asset.name || ticker,
         type: normType,
+        typeLabel: getAssetTypeLabel(normType),
         macroCategory: isLiq ? 'Liquidità' : (macroClass === 'AZIONARIO' ? 'Azionario' : (macroClass === 'OBBLIGAZIONARIO' ? 'Obbligazionario' : (macroClass === 'ORO' ? 'Oro' : 'Crypto'))),
         isLiquidity: isLiq,
         taxCategory: taxInfo.taxCategory,
@@ -732,7 +736,9 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         updatedAt: asset.updatedAt || null,
         quantity: pos.quantity,
         dividendYield: asset.dividendYield || 0.0,
-        riskCategory: asset.riskCategory || 'MEDIUM',
+        riskCategory: (isManualAssetType(normType, ticker, asset.name) && (!asset.riskCategory || asset.riskCategory === 'MEDIUM'))
+          ? getDefaultRiskCategory(normType, ticker, asset.name, asset.sector)
+          : (asset.riskCategory || getDefaultRiskCategory(normType, ticker, asset.name, asset.sector)),
         weight: 0.0 // Computed below once totalPortfolioValue is known
       });
     }

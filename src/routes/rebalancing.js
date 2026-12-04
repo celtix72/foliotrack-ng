@@ -415,7 +415,7 @@ router.post('/enrich-equities', async (req, res) => {
   const { force = false, ticker = null } = req.body || {};
 
   try {
-    let query = `SELECT * FROM assets WHERE (type IN ('EQUITY', 'STOCK', 'ETF', 'SHARE') OR type IS NULL) AND UPPER(COALESCE(type, '')) != 'DEPOSITO_VINCOLATO' AND ticker NOT LIKE 'CD_%' AND ticker NOT LIKE 'CD-%' AND ticker NOT LIKE '%IFIS%' AND ticker NOT LIKE '%RENDIMAX%' AND UPPER(COALESCE(name, '')) NOT LIKE '%CONTO DEPOSITO%' AND UPPER(COALESCE(name, '')) NOT LIKE '%DEPOSITO VINCOLATO%'`;
+    let query = `SELECT * FROM assets WHERE (type IN ('EQUITY', 'STOCK', 'ETF', 'SHARE') OR type IS NULL) AND UPPER(COALESCE(type, '')) NOT IN ('DEPOSITO_VINCOLATO', 'BUONO_POSTALE', 'TFR', 'FONDO_PENSIONE') AND ticker NOT LIKE 'CD_%' AND ticker NOT LIKE 'CD-%' AND ticker NOT LIKE 'BP_%' AND ticker NOT LIKE 'BP-%' AND ticker NOT LIKE 'BFP%' AND ticker NOT LIKE '%IFIS%' AND ticker NOT LIKE '%RENDIMAX%' AND UPPER(COALESCE(name, '')) NOT LIKE '%CONTO DEPOSITO%' AND UPPER(COALESCE(name, '')) NOT LIKE '%DEPOSITO VINCOLATO%' AND UPPER(COALESCE(name, '')) NOT LIKE '%BUONO POSTALE%'`;
     const params = [];
 
     if (ticker) {
@@ -429,7 +429,7 @@ router.post('/enrich-equities', async (req, res) => {
     const enrichedList = [];
 
     for (const a of assetsToEnrich) {
-      if (a.ticker.endsWith('=X') || a.type === 'CASH' || a.type === 'CURRENCY' || a.type === 'DEPOSITO_VINCOLATO' || a.ticker.startsWith('CD_') || a.ticker.startsWith('CD-') || a.ticker.includes('IFIS') || a.ticker.includes('RENDIMAX')) continue;
+      if (a.ticker.endsWith('=X') || a.type === 'CASH' || a.type === 'CURRENCY' || a.type === 'DEPOSITO_VINCOLATO' || a.type === 'BUONO_POSTALE' || a.type === 'TFR' || a.type === 'FONDO_PENSIONE' || a.ticker.startsWith('CD_') || a.ticker.startsWith('CD-') || a.ticker.startsWith('BP_') || a.ticker.startsWith('BP-') || a.ticker.startsWith('BFP') || a.ticker.includes('IFIS') || a.ticker.includes('RENDIMAX')) continue;
       const resEnrich = await enrichEquityClassification(a.ticker, a, db);
       if (resEnrich) {
         enrichedList.push(resEnrich);
