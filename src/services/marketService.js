@@ -437,7 +437,8 @@ async function ensureHistoricalQuotesIfMissing(ticker) {
     if (!asset || asset.dataSource === 'MANUAL' || asset.dataSource === 'DELISTED' || isManualAssetType(asset.type, symbol)) return false;
 
     const countRow = db.prepare('SELECT COUNT(*) as c FROM asset_quotes WHERE ticker = ?').get(symbol);
-    if (!countRow || countRow.c === 0) {
+    const minRequired = symbol.endsWith('=X') ? 60 : 1;
+    if (!countRow || countRow.c < minRequired) {
       console.log(`[Market] Downloading one-off historical quotes for ${symbol}...`);
       await fetchUnifiedHistorical(symbol, '5Y');
       return true;
@@ -671,6 +672,90 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
     currsMap[c.pair] = Number(c.rate);
   }
 
+  // Build chronological historical FX timelines (from asset_quotes FX pairs + transaction exchangeRate anchors)
+  const fxDateMap = {};
+  const putFxPoint = (fromCurr, toCurr, dt, rateVal) => {
+    if (!fromCurr || !toCurr || fromCurr === toCurr || !dt || !isFinite(rateVal) || rateVal <= 0) return;
+    const key = `${fromCurr}->${toCurr}`;
+    if (!fxDateMap[key]) fxDateMap[key] = {};
+    fxDateMap[key][dt] = rateVal;
+  };
+
+  try {
+    const fxTxRows = db.prepare(`
+      SELECT UPPER(COALESCE(p.currency, 'EUR')) as portCurr,
+             UPPER(a.currency) as assetCurr,
+             substr(t.date, 1, 10) as txDate,
+             t.exchangeRate
+      FROM transactions t
+      JOIN portfolios p ON t.portfolioId = p.id
+      LEFT JOIN assets a ON UPPER(t.assetTicker) = UPPER(a.ticker)
+      WHERE t.exchangeRate IS NOT NULL AND t.exchangeRate > 0 AND t.exchangeRate != 1
+        AND a.currency IS NOT NULL AND UPPER(a.currency) != UPPER(COALESCE(p.currency, 'EUR'))
+      ORDER BY t.date ASC, t.id ASC
+    `).all();
+    for (const r of fxTxRows) {
+      const fx = Number(r.exchangeRate);
+      if (fx > 0) {
+        putFxPoint(r.assetCurr, r.portCurr, r.txDate, 1.0 / fx);
+        putFxPoint(r.portCurr, r.assetCurr, r.txDate, fx);
+      }
+    }
+
+    const fxQuoteRows = db.prepare(`
+      SELECT UPPER(ticker) as ticker, substr(date, 1, 10) as qDate, close
+      FROM asset_quotes
+      WHERE ticker LIKE '%=X' AND close > 0
+      ORDER BY date ASC
+    `).all();
+    for (const q of fxQuoteRows) {
+      const pairCode = q.ticker.replace('=X', '');
+      if (pairCode.length === 6) {
+        const fromC = pairCode.slice(0, 3);
+        const toC = pairCode.slice(3, 6);
+        const closeVal = Number(q.close);
+        if (closeVal > 0) {
+          putFxPoint(fromC, toC, q.qDate, closeVal);
+          putFxPoint(toC, fromC, q.qDate, 1.0 / closeVal);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[History Reconstruction] Historical FX load warning:', err.message);
+  }
+
+  const fxTimelines = {};
+  for (const [key, dateObj] of Object.entries(fxDateMap)) {
+    const dates = Object.keys(dateObj).sort();
+    fxTimelines[key] = { dates, rates: dates.map(d => dateObj[d]) };
+  }
+
+  const getHistoricalCurrencyRate = (assetCurr, pCurr, dateStr) => {
+    const from = (assetCurr || 'EUR').toUpperCase();
+    const to = (pCurr || 'EUR').toUpperCase();
+    if (from === to) return 1.0;
+    if (dateStr >= todayStr) return getCurrencyRate(from, to, currsMap);
+
+    const tl = fxTimelines[`${from}->${to}`];
+    if (tl && tl.dates.length > 0) {
+      let lo = 0;
+      let hi = tl.dates.length - 1;
+      let best = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (tl.dates[mid] <= dateStr) {
+          best = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (best >= 0) return tl.rates[best];
+      return tl.rates[0];
+    }
+    return getCurrencyRate(from, to, currsMap);
+  };
+
   for (const p of portfolios) {
     const txs = db.prepare(`
       SELECT * FROM transactions
@@ -750,7 +835,7 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
           const meta = assetMeta[ticker] || { currency: 'EUR', currentPrice: 0.0, isEquity: false };
           const rawPrice = lastKnownPrices[ticker] || meta.currentPrice || 0.0;
           const assetCurr = meta.currency;
-          const fxRate = getCurrencyRate(assetCurr, pCurr, currsMap);
+          const fxRate = getHistoricalCurrencyRate(assetCurr, pCurr, dateStr);
           const itemVal = qty * rawPrice * fxRate;
           assetValue += itemVal;
           if (meta.isEquity) {

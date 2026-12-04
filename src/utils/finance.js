@@ -210,6 +210,24 @@ function getCurrencyRate(fromCurrency, toCurrency, currencyRatesMap = {}) {
 }
 
 /**
+ * Resolves transaction commission in asset native currency.
+ * When transactions record commission in portfolio currency (e.g. EUR fee on a USD trade),
+ * converts it to native currency using fxRate.
+ */
+function resolveNativeCommission(type, qty, price, commission, tax, fxRate, specifiedAmount) {
+  if (!commission || commission <= 0 || specifiedAmount <= 0 || !fxRate || fxRate <= 0 || fxRate === 1.0) {
+    return commission;
+  }
+  const sign = type === 'BUY' ? 1 : -1;
+  const expectedWithNativeComm = ((qty * price + sign * commission) / fxRate) + sign * tax;
+  const expectedWithPortComm = ((qty * price) / fxRate) + sign * (commission + tax);
+  if (Math.abs(specifiedAmount - expectedWithPortComm) + 0.02 < Math.abs(specifiedAmount - expectedWithNativeComm)) {
+    return commission * fxRate;
+  }
+  return commission;
+}
+
+/**
  * Core Financial Ledger Engine.
  * Processes transactions chronologically using either WAC (Prezzo Medio Ponderato) or FIFO,
  * builds holdings breakdown, calculates cash, realized P&L, unrealized P&L, allocations, ROI, and XIRR.
@@ -295,6 +313,8 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
 
       case 'BUY': {
         if (!ticker || qty <= 0) break;
+        const assetCurr = (assetsMap[ticker]?.currency || portfolioCurrency || 'EUR').toUpperCase();
+        const isSameCurrency = assetCurr === (portfolioCurrency || 'EUR').toUpperCase();
         const totalCostEur = specifiedAmount > 0
           ? specifiedAmount
           : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price + commission) / fxRate + tax) : ((qty * price) + commission + tax));
@@ -316,7 +336,13 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         }
 
         const pos = positions[ticker];
-        const totalCostNative = (qty * price + commission);
+        let totalCostNative;
+        if (isSameCurrency) {
+          totalCostNative = totalCostEur;
+        } else {
+          const commNative = resolveNativeCommission('BUY', qty, price, commission, tax, fxRate, specifiedAmount);
+          totalCostNative = (qty * price + commNative);
+        }
         const newTotalCostNative = (pos.quantity * pos.pmcNative) + totalCostNative;
 
         const txDateStr = String(tx.date || '').substring(0, 10);
@@ -427,7 +453,14 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         }
 
         const pnl = netProceedsEur - costBasisOfSold;
-        const netProceedsNative = (qty * price - commission);
+        const assetCurrSell = (assetsMap[ticker]?.currency || portfolioCurrency || 'EUR').toUpperCase();
+        let netProceedsNative;
+        if (assetCurrSell === (portfolioCurrency || 'EUR').toUpperCase()) {
+          netProceedsNative = netProceedsEur;
+        } else {
+          const commNativeSell = resolveNativeCommission('SELL', qty, price, commission, tax, fxRate, specifiedAmount);
+          netProceedsNative = (qty * price - commNativeSell);
+        }
         const costBasisSoldNative = qty * pmcNativeAtSell;
         pos.realizedPnl = (pos.realizedPnl || 0.0) + pnl;
         pos.realizedPnlNative = (pos.realizedPnlNative || 0.0) + (netProceedsNative - costBasisSoldNative);
@@ -490,7 +523,22 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         totalDividends += netIncome;
         if (ticker && positions[ticker]) {
           positions[ticker].dividends = (positions[ticker].dividends || 0.0) + netIncome;
-          const netNative = (qty > 0 && price > 0) ? (qty * price - tax) : (fxRate > 0 && fxRate !== 1.0 ? netIncome * fxRate : netIncome);
+          const portCurr = (portfolioCurrency || 'EUR').toUpperCase();
+          const assetCurrDiv = (assetsMap[ticker]?.currency || portCurr).toUpperCase();
+          let netNative = netIncome;
+          if (assetCurrDiv !== portCurr) {
+            const isPlaceholderQtyPrice = (qty === 1 && (price <= 1.05 || (specifiedAmount > 0 && Math.abs(price - specifiedAmount) < 0.05)));
+            const candidateNative = (qty > 0 && price > 0) ? (qty * price - tax) : 0.0;
+            if (fxRate > 0 && fxRate !== 1.0) {
+              const convertedFromEur = netIncome * fxRate;
+              const isPlausibleNative = !isPlaceholderQtyPrice && candidateNative > 0 && Math.abs(candidateNative - convertedFromEur) <= Math.max(2.0, convertedFromEur * 0.35);
+              netNative = isPlausibleNative ? candidateNative : convertedFromEur;
+            } else {
+              // Transactions stored with fxRate=1 have amount in portfolioCurrency (EUR); convert cleanly to asset native currency
+              const spotToNative = getCurrencyRate(portCurr, assetCurrDiv, currencyRatesMap);
+              netNative = specifiedAmount > 0 ? (netIncome * spotToNative) : (candidateNative > 0 ? candidateNative : netIncome * spotToNative);
+            }
+          }
           positions[ticker].dividendsNative = (positions[ticker].dividendsNative || 0.0) + netNative;
         }
         break;
@@ -623,8 +671,9 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
       }
 
       // Currency effect (Effetto Cambio in EUR):
-      // Difference between total EUR unrealized PnL and local asset PnL converted to EUR at current FX
-      const fxImpact = unrealizedPnl - (unrealizedPnlNative * fxRateToPortfolio);
+      // Same-currency assets have zero FX exposure; foreign assets compare EUR PnL vs local PnL at current FX
+      const isSamePortfolioCurrency = assetCurrency === (portfolioCurrency || 'EUR').toUpperCase();
+      const fxImpact = isSamePortfolioCurrency ? 0.0 : (unrealizedPnl - (unrealizedPnlNative * fxRateToPortfolio));
 
       const priceReturnPercent = pmcNative > 0 ? ((currentPriceNative - pmcNative) / pmcNative) * 100.0 : 0.0;
       const dividendsNative = pos.dividendsNative || 0.0;

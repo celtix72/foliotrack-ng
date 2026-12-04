@@ -41,7 +41,109 @@ function resolveAssetTaxInfo(asset) {
     };
   }
 
-  // 1. Explicit manual override on asset
+  const rawType = (asset.type || '').toUpperCase().trim();
+  const normType = normalizeAssetType(rawType, asset.ticker, asset.name);
+  const rawSector = (asset.sector || '').toUpperCase().trim();
+  const nameStr = `${asset.name || ''} ${asset.ticker || ''}`.toLowerCase();
+
+  // Check explicit taxCategory before taxRate so non-equity categories with a 26% rate (e.g. DEPOSITO) are never coerced to EQUITY
+  if (asset.taxCategory) {
+    const cat = String(asset.taxCategory).toUpperCase().trim();
+    if (cat === 'DEPOSITO') {
+      return {
+        taxCategory: 'DEPOSITO',
+        taxRate: 0.26,
+        taxRatePercent: 26.0,
+        taxRateFormatted: '26%',
+        label: 'Conto Deposito'
+      };
+    }
+    if (cat === 'TFR') {
+      return {
+        taxCategory: 'TFR',
+        taxRate: 0.17,
+        taxRatePercent: 17.0,
+        taxRateFormatted: '17%',
+        label: 'TFR'
+      };
+    }
+    if (cat === 'FONDO_PENSIONE') {
+      return {
+        taxCategory: 'FONDO_PENSIONE',
+        taxRate: 0.20,
+        taxRatePercent: 20.0,
+        taxRateFormatted: '20%',
+        label: 'Fondo Pensione'
+      };
+    }
+    if (cat === 'CASH') {
+      return {
+        taxCategory: 'CASH',
+        taxRate: 0.0,
+        taxRatePercent: 0.0,
+        taxRateFormatted: '0%',
+        label: 'Liquidità'
+      };
+    }
+    if (cat === 'BOND') {
+      return {
+        taxCategory: 'BOND',
+        taxRate: 0.125,
+        taxRatePercent: 12.5,
+        taxRateFormatted: '12,5%',
+        label: 'BOND / Monetario'
+      };
+    }
+    if (cat === 'EQUITY' && normType !== 'DEPOSITO_VINCOLATO' && normType !== 'BUONO_POSTALE' && normType !== 'TFR' && normType !== 'FONDO_PENSIONE') {
+      return {
+        taxCategory: 'EQUITY',
+        taxRate: 0.26,
+        taxRatePercent: 26.0,
+        taxRateFormatted: '26%',
+        label: 'Azioni / ETF'
+      };
+    }
+  }
+
+  // Dedicated non-equity instruments always keep their fiscal category regardless of generic numeric taxRate overrides
+  if (normType === 'BUONO_POSTALE') {
+    return {
+      taxCategory: 'BOND',
+      taxRate: 0.125,
+      taxRatePercent: 12.5,
+      taxRateFormatted: '12,5%',
+      label: 'Buono Postale (12,5%)'
+    };
+  }
+  if (normType === 'DEPOSITO_VINCOLATO') {
+    return {
+      taxCategory: 'DEPOSITO',
+      taxRate: 0.26,
+      taxRatePercent: 26.0,
+      taxRateFormatted: '26%',
+      label: 'Conto Deposito'
+    };
+  }
+  if (normType === 'TFR') {
+    return {
+      taxCategory: 'TFR',
+      taxRate: 0.17,
+      taxRatePercent: 17.0,
+      taxRateFormatted: '17%',
+      label: 'TFR'
+    };
+  }
+  if (normType === 'FONDO_PENSIONE') {
+    return {
+      taxCategory: 'FONDO_PENSIONE',
+      taxRate: 0.20,
+      taxRatePercent: 20.0,
+      taxRateFormatted: '20%',
+      label: 'Fondo Pensione'
+    };
+  }
+
+  // Explicit manual taxRate override on standard market assets (e.g. 12.5% ETF vs 26% ETF)
   if (asset.taxRate !== undefined && asset.taxRate !== null && !isNaN(Number(asset.taxRate))) {
     const rateNum = Number(asset.taxRate);
     if (rateNum === 0.125 || rateNum === 12.5) {
@@ -71,77 +173,6 @@ function resolveAssetTaxInfo(asset) {
         label: 'Liquidità'
       };
     }
-  }
-
-  if (asset.taxCategory) {
-    const cat = String(asset.taxCategory).toUpperCase().trim();
-    if (cat === 'BOND') {
-      return {
-        taxCategory: 'BOND',
-        taxRate: 0.125,
-        taxRatePercent: 12.5,
-        taxRateFormatted: '12,5%',
-        label: 'BOND / Monetario'
-      };
-    }
-    if (cat === 'EQUITY') {
-      return {
-        taxCategory: 'EQUITY',
-        taxRate: 0.26,
-        taxRatePercent: 26.0,
-        taxRateFormatted: '26%',
-        label: 'Azioni / ETF'
-      };
-    }
-  }
-
-  const rawType = (asset.type || '').toUpperCase().trim();
-  const normType = normalizeAssetType(rawType, asset.ticker, asset.name);
-  const rawSector = (asset.sector || '').toUpperCase().trim();
-  const nameStr = `${asset.name || ''} ${asset.ticker || ''}`.toLowerCase();
-
-  // BUONO POSTALE: Buoni Fruttiferi Postali garantiti dallo Stato -> 12.5%
-  if (normType === 'BUONO_POSTALE') {
-    return {
-      taxCategory: 'BOND',
-      taxRate: 0.125,
-      taxRatePercent: 12.5,
-      taxRateFormatted: '12,5%',
-      label: 'Buono Postale (12,5%)'
-    };
-  }
-
-  // DEPOSITO VINCOLATO / CONTO DEPOSITO: Rendimento da deposito bancario -> 26% (ritenuta d'imposta alla fonte, non compensabile con minus azionarie)
-  if (normType === 'DEPOSITO_VINCOLATO') {
-    return {
-      taxCategory: 'DEPOSITO',
-      taxRate: 0.26,
-      taxRatePercent: 26.0,
-      taxRateFormatted: '26%',
-      label: 'Conto Deposito'
-    };
-  }
-
-  // TFR: Trattamento di Fine Rapporto (aliquota separata / rivalutazione 17%)
-  if (normType === 'TFR') {
-    return {
-      taxCategory: 'TFR',
-      taxRate: 0.17,
-      taxRatePercent: 17.0,
-      taxRateFormatted: '17%',
-      label: 'TFR'
-    };
-  }
-
-  // FONDO PENSIONE: Previdenza complementare (imposta sostitutiva 20%)
-  if (normType === 'FONDO_PENSIONE') {
-    return {
-      taxCategory: 'FONDO_PENSIONE',
-      taxRate: 0.20,
-      taxRatePercent: 20.0,
-      taxRateFormatted: '20%',
-      label: 'Fondo Pensione'
-    };
   }
 
   // CASH

@@ -3,7 +3,7 @@
  * Handles offline caching, PWA installability criteria, and native Web Push Notifications.
  */
 
-const CACHE_NAME = 'foliotrack-pwa-v2';
+const CACHE_NAME = 'foliotrack-pwa-v3';
 
 // Core static assets to pre-cache on install (exclude authenticated HTML views)
 const PRECACHE_ASSETS = [
@@ -88,7 +88,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Static assets (JS, CSS, images, fonts): Stale-while-revalidate / Cache-first
+  // 2. App scripts and stylesheets (excluding /vendor/): Network-first so code fixes take effect immediately
+  const isAppScriptOrStyle = (url.pathname.endsWith('.js') || url.pathname.endsWith('.css')) && !url.pathname.startsWith('/vendor/');
+  if (isAppScriptOrStyle) {
+    event.respondWith(
+      fetch(req).then((networkRes) => {
+        if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
+          const resClone = networkRes.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, resClone));
+        }
+        return networkRes;
+      }).catch(async () => {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        throw new Error('Offline asset unavailable');
+      })
+    );
+    return;
+  }
+
+  // 3. Static vendor libraries, images, icons, fonts: Stale-while-revalidate / Cache-first
   event.respondWith(
     caches.match(req).then((cachedRes) => {
       if (cachedRes) {

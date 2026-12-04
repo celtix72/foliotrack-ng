@@ -256,9 +256,9 @@ router.get('/performance', async (req, res) => {
   const conditions = ["date >= date('now', '-' || ? || ' days')"];
   const params = [daysBack];
 
-  // Exclude empty pre-creation dates with 0 value and 0 deposits
+    // Exclude empty pre-creation dates with 0 value and 0 deposits
   if (isEquityOnly) {
-    conditions.push('(equityValue > 0 OR equityNetDeposits > 0)');
+    conditions.push('(equityValue > 0 OR ABS(equityNetDeposits) > 0.001)');
   } else {
     conditions.push('(totalValue > 0 OR netDeposits > 0 OR cashValue != 0 OR assetValue > 0)');
   }
@@ -968,6 +968,36 @@ async function recalculateAndReconstructHistoricalPerformance(portfolioId = null
       } catch (err) {
         console.warn(`[History Sync] Quote sync warning for ${row.ticker}:`, err.message);
       }
+    }
+
+    // Also sync 5Y historical FX rates for any foreign-currency assets in target portfolios
+    try {
+      const fxPairsToSync = new Set();
+      const portCurrs = [...new Set(portfolios.map(p => (p.currency || 'EUR').toUpperCase()))];
+      const foreignCurrs = db.prepare(`
+        SELECT DISTINCT UPPER(a.currency) as currency
+        FROM transactions t
+        JOIN assets a ON UPPER(t.assetTicker) = UPPER(a.ticker)
+        WHERE t.portfolioId IN (${placeholders})
+          AND a.currency IS NOT NULL AND trim(a.currency) != ''
+      `).all(...portfolioIds);
+      for (const pCurr of portCurrs) {
+        for (const fc of foreignCurrs) {
+          const assetCurr = (fc.currency || '').toUpperCase();
+          if (assetCurr && assetCurr !== pCurr) {
+            fxPairsToSync.add(`${pCurr}${assetCurr}=X`);
+          }
+        }
+      }
+      for (const fxTicker of fxPairsToSync) {
+        try {
+          await ensureHistoricalQuotesIfMissing(fxTicker);
+        } catch (err) {
+          console.warn(`[History Sync] FX quote sync warning for ${fxTicker}:`, err.message);
+        }
+      }
+    } catch (err) {
+      console.warn('[History Sync] FX discovery warning:', err.message);
     }
   }
 

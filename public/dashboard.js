@@ -4038,10 +4038,13 @@
   /**
    * Helper to render or update the Performance & NAV history line chart
    */
+  let perfChartRequestSeq = 0;
+
   async function renderPerformanceChart(portfolioId, range, metric) {
     const canvas = document.getElementById('chart-performance');
     if (!canvas || typeof Chart === 'undefined') return;
 
+    const reqSeq = ++perfChartRequestSeq;
     const loadingEl = document.getElementById('chart-perf-loading');
     if (loadingEl) loadingEl.classList.remove('hidden');
 
@@ -4061,8 +4064,10 @@
       }
 
       let res = await fetch(`/api/history/performance?${qParams.toString()}`);
+      if (reqSeq !== perfChartRequestSeq) return;
       if (!res.ok) throw new Error('Network error');
       let data = await res.json();
+      if (reqSeq !== perfChartRequestSeq) return;
       if (!data.success) throw new Error(data.error || 'API error');
 
       // Fallback to full portfolio scope if filtered scope (e.g. equity_only on Buoni Postali / Bond / Deposit portfolio) returns empty
@@ -4077,8 +4082,10 @@
         }
         fallbackParams.append('scope', 'all');
         const fbRes = await fetch(`/api/history/performance?${fallbackParams.toString()}`);
+        if (reqSeq !== perfChartRequestSeq) return;
         if (fbRes.ok) {
           const fbData = await fbRes.json();
+          if (reqSeq !== perfChartRequestSeq) return;
           if (fbData && fbData.success && Array.isArray(fbData.series) && fbData.series.length > 0) {
             data = fbData;
             effectiveScope = 'all';
@@ -4463,7 +4470,9 @@
     } catch (err) {
       console.warn('[Dashboard Warning] Performance chart update:', err.message);
     } finally {
-      if (loadingEl) loadingEl.classList.add('hidden');
+      if (reqSeq === perfChartRequestSeq && loadingEl) {
+        loadingEl.classList.add('hidden');
+      }
     }
   }
 
@@ -5293,7 +5302,6 @@
         await fetchPerformanceMetrics(selectedPortfolioId);
         const activeView = getViewData(rawPortfolioData, selectedPortfolioId);
         updateWidgetContents(activeView);
-        renderPerformanceChart(selectedPortfolioId, activeHistoryRange, activeHistoryMetric);
       };
     });
   }
