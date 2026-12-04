@@ -258,4 +258,58 @@ describe('Performance Chart Benchmark Index Comparison & Asset Scope Filtering',
     assert.ok(js.includes('id="perf-volatility-box"'), 'Must have perf-volatility-box element');
     assert.ok(js.includes('id="perf-display-vol"'), 'Must have perf-display-vol element');
   });
+
+  test('Portfolio with only Buoni Postali returns non-empty performance history and dashboard avoids equity_only lock without benchmark', async () => {
+    const pBpRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        name: 'Portafoglio Solo Buoni Postali',
+        type: 'Investimento',
+        currency: 'EUR',
+        initialCash: 10000.0,
+        include_in_totals: 1
+      })
+    });
+    const pBpData = await pBpRes.json();
+    assert.equal(pBpData.success, true);
+    const bpPortfolioId = pBpData.portfolio.id;
+
+    const today = new Date().toISOString().split('T')[0];
+    const buyDate = addDaysToDateStr(today, -5);
+    const txRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        portfolioId: bpPortfolioId,
+        type: 'BUY',
+        assetTicker: 'BP_SOLO_TEST',
+        date: buyDate,
+        quantity: 1,
+        price: 10000.0,
+        amount: 10000.0
+      })
+    });
+    assert.equal(txRes.status, 201);
+
+    // Without scope=equity_only (default when no benchmark is selected), performance history must return valid points
+    const perfRes = await fetch(`${baseUrl}/api/history/performance?range=1Y&portfolioId=${bpPortfolioId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(perfRes.status, 200);
+    const perfData = await perfRes.json();
+    assert.equal(perfData.success, true);
+    assert.ok(Array.isArray(perfData.series) && perfData.series.length > 0, 'Buoni Postali portfolio must return non-empty performance series');
+    assert.ok(perfData.series[perfData.series.length - 1].totalValue >= 10000.0);
+
+    // Verify dashboard.js only applies activePerfScope when activePerfBenchmark is set and falls back to scope=all
+    const js = fs.readFileSync(path.join(__dirname, '../public/dashboard.js'), 'utf8');
+    assert.ok(js.includes("fallbackParams.append('scope', 'all')"), 'dashboard.js must fall back to scope=all when filtered scope yields empty series');
+  });
 });

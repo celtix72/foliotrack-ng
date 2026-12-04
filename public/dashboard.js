@@ -4051,17 +4051,40 @@
         qParams.append('portfolioId', portfolioId);
       }
       qParams.append('range', range);
+      let effectiveScope = 'all';
       if (activePerfBenchmark) {
         qParams.append('benchmark', activePerfBenchmark);
-      }
-      if (activePerfScope) {
-        qParams.append('scope', activePerfScope);
+        if (activePerfScope) {
+          effectiveScope = activePerfScope;
+          qParams.append('scope', effectiveScope);
+        }
       }
 
-      const res = await fetch(`/api/history/performance?${qParams.toString()}`);
+      let res = await fetch(`/api/history/performance?${qParams.toString()}`);
       if (!res.ok) throw new Error('Network error');
-      const data = await res.json();
+      let data = await res.json();
       if (!data.success) throw new Error(data.error || 'API error');
+
+      // Fallback to full portfolio scope if filtered scope (e.g. equity_only on Buoni Postali / Bond / Deposit portfolio) returns empty
+      if (Array.isArray(data.series) && data.series.length === 0 && effectiveScope !== 'all') {
+        const fallbackParams = new URLSearchParams();
+        if (portfolioId && portfolioId !== 'all') {
+          fallbackParams.append('portfolioId', portfolioId);
+        }
+        fallbackParams.append('range', range);
+        if (activePerfBenchmark) {
+          fallbackParams.append('benchmark', activePerfBenchmark);
+        }
+        fallbackParams.append('scope', 'all');
+        const fbRes = await fetch(`/api/history/performance?${fallbackParams.toString()}`);
+        if (fbRes.ok) {
+          const fbData = await fbRes.json();
+          if (fbData && fbData.success && Array.isArray(fbData.series) && fbData.series.length > 0) {
+            data = fbData;
+            effectiveScope = 'all';
+          }
+        }
+      }
 
       const series = data.series || [];
       const hasBenchmark = Boolean(data.benchmark && Array.isArray(data.benchmark.series) && data.benchmark.series.length > 0);
@@ -4253,7 +4276,9 @@
       gradient.addColorStop(0, fillGradientColor);
       gradient.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
 
-      const scopeTag = activePerfScope === 'equity_only' ? 'Azionario' : 'escl. Liquidità';
+      const scopeTag = effectiveScope === 'equity_only'
+        ? 'Azionario'
+        : (effectiveScope === 'all_no_liquidity' ? 'escl. Liquidità' : 'Portafoglio');
       let mainDatasetLabel = '';
       if (isMetricVol) {
         mainDatasetLabel = `Volatilità Portafoglio (${scopeTag})`;

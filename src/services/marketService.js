@@ -809,8 +809,9 @@ function applyTxToSimulation(tx, positions, updateCash, updateNetDeposits, lastK
         : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price + commission) / fxRate + tax) : ((qty * price) + commission + tax));
       updateCash(-totalCostEur);
       positions[ticker] = (positions[ticker] || 0) + qty;
-      if (lastKnownPrices && price > 0) {
-        lastKnownPrices[ticker] = price;
+      const effectiveUnitPrice = price > 0 ? price : (qty > 0 && specifiedAmount > 0 ? specifiedAmount / qty : 0.0);
+      if (lastKnownPrices && effectiveUnitPrice > 0) {
+        lastKnownPrices[ticker] = effectiveUnitPrice;
       }
       if (isEquity && updateEquityNetDeposits) {
         updateEquityNetDeposits(totalCostEur);
@@ -824,8 +825,9 @@ function applyTxToSimulation(tx, positions, updateCash, updateNetDeposits, lastK
         : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price - commission) / fxRate - tax) : ((qty * price) - commission - tax));
       updateCash(netProceedsEur);
       positions[ticker] = Math.max(0, (positions[ticker] || 0) - qty);
-      if (lastKnownPrices && price > 0) {
-        lastKnownPrices[ticker] = price;
+      const effectiveUnitPrice = price > 0 ? price : (qty > 0 && specifiedAmount > 0 ? specifiedAmount / qty : 0.0);
+      if (lastKnownPrices && effectiveUnitPrice > 0) {
+        lastKnownPrices[ticker] = effectiveUnitPrice;
       }
       if (isEquity && updateEquityNetDeposits) {
         updateEquityNetDeposits(-netProceedsEur);
