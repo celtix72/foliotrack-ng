@@ -266,6 +266,22 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     const pointD5 = perfUsd.series.find(s => s.date === d5);
     assert.ok(pointD5 && Array.isArray(pointD5.cashFlows) && pointD5.cashFlows.some(x => x.id === wdrFlow.id), 'Matching series point must attach cashFlows');
 
+    // 3b. Custom date window via startDate & endDate query parameters
+    const customRes = await fetch(`${baseUrl}/api/history/performance?portfolioId=${pUsd}&startDate=${d5}&endDate=${d1}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(customRes.status, 200);
+    const customPerf = await customRes.json();
+    assert.equal(customPerf.isCustomRange, true);
+    assert.equal(customPerf.startDate, d5);
+    assert.equal(customPerf.endDate, d1);
+    assert.equal(customPerf.series[0].date, d5);
+    assert.equal(customPerf.series[customPerf.series.length - 1].date, d1);
+    // Withdrawal on d5 and Transfer on d1 are inside [d5, d1], Deposit on d10 is outside
+    assert.ok(customPerf.cashFlows.some(cf => cf.id === wdrFlow.id));
+    assert.ok(customPerf.cashFlows.some(cf => cf.id === trfFlow.id));
+    assert.ok(!customPerf.cashFlows.some(cf => cf.id === depFlow.id));
+
     // 4. Aggregated equity_only excludes CD_IFIS (50,000) AND preserves pClosed's realized +500 equity gain cleanly
     const perfAllEqRes = await fetch(`${baseUrl}/api/history/performance?portfolioId=all&scope=equity_only&range=ALL`, {
       headers: { Authorization: `Bearer ${authToken}` }
@@ -278,7 +294,7 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     assert.ok(Math.abs(perfAllEq.periodGain - 1055.56) < 0.5, `Expected combined equity gain ~1055.56, got ${perfAllEq.periodGain}`);
   });
 
-  test('Frontend cache-busting, Service Worker network-first scripts, sequential guard, and NAV cash-flow tooltips', () => {
+  test('Frontend cache-busting, Service Worker network-first scripts, sequential guard, NAV cash-flow tooltips, and mouse range selection', () => {
     const vm = require('vm');
     const sw = fs.readFileSync(path.join(__dirname, '../public/sw.js'), 'utf8');
     const htmlDesktop = fs.readFileSync(path.join(__dirname, '../private_views/dashboard.html'), 'utf8');
@@ -287,15 +303,17 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     const histHtml = fs.readFileSync(path.join(__dirname, '../private_views/history.html'), 'utf8');
     const histMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/history_mobile.html'), 'utf8');
     const cashFlowsJs = fs.readFileSync(path.join(__dirname, '../public/chart_cashflows.js'), 'utf8');
+    const rangeSelectorJs = fs.readFileSync(path.join(__dirname, '../public/chart_range_selector.js'), 'utf8');
 
     assert.ok(sw.includes("const CACHE_NAME = 'foliotrack-pwa-v3'"), 'SW cache version must be bumped');
     assert.ok(sw.includes('isAppScriptOrStyle'), 'SW must serve app JS/CSS network-first');
-    assert.ok(htmlDesktop.includes('/dashboard.js?v=20261204_02'));
-    assert.ok(htmlMobile.includes('/dashboard.js?v=20261204_02'));
+    assert.ok(htmlDesktop.includes('/dashboard.js?v=20261204_03') && htmlDesktop.includes('/chart_range_selector.js'));
+    assert.ok(htmlMobile.includes('/dashboard.js?v=20261204_03') && htmlMobile.includes('/chart_range_selector.js'));
     assert.ok(dashJs.includes('perfChartRequestSeq'), 'renderPerformanceChart must guard against out-of-order responses');
     assert.ok(dashJs.includes('_isCashFlowOverlay') && dashJs.includes('perfCashFlowMarkers'), 'Dashboard NAV chart must render cash-flow overlay and markers');
-    assert.ok(histHtml.includes('/chart_cashflows.js') && histHtml.includes('FolioTrackCashFlows.buildOverlay'), 'History desktop NAV chart must include cash-flow overlay');
-    assert.ok(histMobHtml.includes('/chart_cashflows.js') && histMobHtml.includes('FolioTrackCashFlows.buildOverlay'), 'History mobile NAV chart must include cash-flow overlay');
+    assert.ok(dashJs.includes('FolioTrackChartBrush') && dashJs.includes('btn-reset-perf-range'), 'Dashboard performance chart must support mouse range selection & reset');
+    assert.ok(histHtml.includes('/chart_cashflows.js') && histHtml.includes('/chart_range_selector.js') && histHtml.includes('FolioTrackCashFlows.buildOverlay'), 'History desktop NAV chart must include cash-flow overlay and range selector');
+    assert.ok(histMobHtml.includes('/chart_cashflows.js') && histMobHtml.includes('/chart_range_selector.js') && histMobHtml.includes('FolioTrackCashFlows.buildOverlay'), 'History mobile NAV chart must include cash-flow overlay and range selector');
 
     const ctx = vm.createContext({ Intl });
     vm.runInContext(cashFlowsJs, ctx);
@@ -313,5 +331,53 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     assert.deepEqual(Array.from(overlay.dataset.data), [10000, null, 8100]);
     const lines = overlay.formatTooltipLines(2, true);
     assert.ok(Array.isArray(lines) && lines[0].includes('Prelievo') && lines[0].includes('Directa'));
+
+    // Simulate mouse drag-to-select period on FolioTrackChartBrush
+    const canvasListeners = {};
+    const winListeners = {};
+    const mockCanvas = {
+      style: {},
+      attrs: {},
+      getAttribute(k) { return this.attrs[k] || null; },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 200 }; },
+      addEventListener(ev, fn) { canvasListeners[ev] = fn; }
+    };
+    const brushCtx = vm.createContext({
+      window: undefined,
+      Math,
+      addEventListener(ev, fn) { winListeners[ev] = fn; }
+    });
+    brushCtx.window = brushCtx;
+    vm.runInContext(rangeSelectorJs, brushCtx);
+
+    const mockSeries = [
+      { date: '2026-01-01' },
+      { date: '2026-02-01' },
+      { date: '2026-03-01' },
+      { date: '2026-04-01' },
+      { date: '2026-05-01' }
+    ];
+    const mockChart = {
+      chartArea: { left: 0, right: 400, top: 10, bottom: 180 },
+      scales: { x: { getValueForPixel: (px) => (px / 400) * 4 } },
+      draw() {}
+    };
+    let selected = null;
+    let resetCalled = false;
+    brushCtx.FolioTrackChartBrush.attach(mockCanvas, {
+      getChart: () => mockChart,
+      getSeries: () => mockSeries,
+      onSelectRange: (s, e) => { selected = [s, e]; },
+      onResetRange: () => { resetCalled = true; }
+    });
+
+    canvasListeners.mousedown({ button: 0, clientX: 100, clientY: 50, preventDefault() {} });
+    winListeners.mousemove({ clientX: 300 });
+    winListeners.mouseup({});
+    assert.deepEqual(selected, ['2026-02-01', '2026-04-01']);
+
+    canvasListeners.dblclick();
+    assert.equal(resetCalled, true);
   });
 });

@@ -184,9 +184,14 @@
 
     <!-- Performance & Drawdown Curve Card -->
     <div class="signature-card p-4 space-y-2">
-      <div class="flex items-center justify-between text-xs">
-        <span class="font-bold text-gray-900 dark:text-white">Rendimento & Drawdown</span>
-        <span id="mMaxDdBadge" class="text-[10px] font-mono font-bold text-rose-500">-0.0%</span>
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <div class="flex items-center space-x-2 min-w-0">
+          <span class="font-bold text-gray-900 dark:text-white">Rendimento & Drawdown</span>
+          <button id="mResetPerfRangeBtn" type="button" onclick="resetMobilePerfRange()" class="hidden px-2 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono font-bold truncate">
+            <span id="mPerfCustomRangeLbl"></span> ✕
+          </button>
+        </div>
+        <span id="mMaxDdBadge" class="text-[10px] font-mono font-bold text-rose-500 shrink-0">-0.0%</span>
       </div>
       <div class="h-44 relative w-full">
         <canvas id="mPerformanceChart"></canvas>
@@ -215,11 +220,37 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/chart_cashflows.js"></script>
+  <script src="/chart_range_selector.js"></script>
   <script src="/header_indices.js"></script>
 
   <script>
     let mIncomeChart = null;
     let mPerfChart = null;
+    let customMobilePerfRange = null;
+
+    function resetMobilePerfRange() {
+      if (!customMobilePerfRange) return;
+      customMobilePerfRange = null;
+      loadMobilePerfOnly();
+    }
+
+    async function loadMobilePerfOnly() {
+      const pId = document.getElementById('mPortfolioSelect').value;
+      let perfUrl = '/api/history/performance?range=1Y';
+      if (pId && pId !== 'all') perfUrl += `&portfolioId=${pId}`;
+      if (customMobilePerfRange && customMobilePerfRange.startDate && customMobilePerfRange.endDate) {
+        perfUrl += `&startDate=${encodeURIComponent(customMobilePerfRange.startDate)}&endDate=${encodeURIComponent(customMobilePerfRange.endDate)}`;
+      }
+      try {
+        const perfRes = await fetch(perfUrl).then(r => r.json());
+        if (perfRes.success && perfRes.series) {
+          document.getElementById('mMaxDdBadge').textContent = `-${(perfRes.maxDrawdown || 0).toFixed(1)}%`;
+          renderMobilePerformanceChart(perfRes.series, perfRes.cashFlows || [], pId);
+        }
+      } catch (err) {
+        console.warn(err);
+      }
+    }
 
     const fmtEur = (v) => '€ ' + Math.round(Number(v) || 0).toLocaleString('it-IT', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
     const fmtPct = (v) => (Number(v) || 0).toFixed(1) + '%';
@@ -249,6 +280,9 @@
       const pId = document.getElementById('mPortfolioSelect').value;
       let incomeUrl = '/api/dividends/income-summary';
       let perfUrl = '/api/history/performance?range=1Y';
+      if (customMobilePerfRange && customMobilePerfRange.startDate && customMobilePerfRange.endDate) {
+        perfUrl += `&startDate=${encodeURIComponent(customMobilePerfRange.startDate)}&endDate=${encodeURIComponent(customMobilePerfRange.endDate)}`;
+      }
       let taxUrl = '/api/taxes/zainetto';
 
       if (pId && pId !== 'all') {
@@ -428,9 +462,38 @@
         datasets.push(flowOverlay.dataset);
       }
 
+      const resetBtn = document.getElementById('mResetPerfRangeBtn');
+      const customLbl = document.getElementById('mPerfCustomRangeLbl');
+      if (resetBtn && customLbl) {
+        if (customMobilePerfRange && customMobilePerfRange.startDate && customMobilePerfRange.endDate) {
+          customLbl.textContent = `${customMobilePerfRange.startDate} → ${customMobilePerfRange.endDate}`;
+          resetBtn.classList.remove('hidden');
+        } else {
+          resetBtn.classList.add('hidden');
+        }
+      }
+
+      const brushPlugin = window.FolioTrackChartBrush
+        ? window.FolioTrackChartBrush.attach(canvas, {
+            getChart: () => mPerfChart,
+            getSeries: () => series,
+            onSelectRange: (startDate, endDate) => {
+              customMobilePerfRange = { startDate, endDate };
+              loadMobilePerfOnly();
+            },
+            onResetRange: () => {
+              resetMobilePerfRange();
+            }
+          })
+        : null;
+
+      const chartPlugins = [];
+      if (flowOverlay.hasMarkers && flowOverlay.plugin) chartPlugins.push(flowOverlay.plugin);
+      if (brushPlugin) chartPlugins.push(brushPlugin);
+
       mPerfChart = new Chart(canvas, {
         type: 'line',
-        plugins: flowOverlay.hasMarkers && flowOverlay.plugin ? [flowOverlay.plugin] : [],
+        plugins: chartPlugins,
         data: {
           labels,
           datasets

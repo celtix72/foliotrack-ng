@@ -256,6 +256,7 @@
   let activeSparklinePeriod = '3M';
   let activeCompositionSort = localStorage.getItem('foliotrack_comp_sort') || 'day_desc';
   let activeHistoryRange = localStorage.getItem('foliotrack_perf_range') || '1Y';
+  let customHistoryRange = null; // { startDate, endDate } when mouse-selected directly on chart
   let activeHistoryMetric = localStorage.getItem('foliotrack_perf_metric') || 'NAV';
   let activePerfBenchmark = localStorage.getItem('foliotrack_perf_benchmark') || '';
   let activePerfScope = localStorage.getItem('foliotrack_perf_scope') || 'equity_only';
@@ -1728,9 +1729,10 @@
       const subtitle = isAgg ? 'Tutti i conti' : (data.selectedPortfolio?.name || 'Conto');
       const timeframes = ['1M', '3M', '6M', '1Y', '3Y', '5Y', 'ALL'];
 
+      const isCustom = Boolean(customHistoryRange && customHistoryRange.startDate && customHistoryRange.endDate);
       const tfButtons = timeframes.map(tf => `
         <button type="button"
-          class="perf-tf-btn px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md text-[10px] font-mono font-medium transition shrink-0 ${activeHistoryRange === tf ? 'bg-emerald-600 text-white font-bold shadow-xs' : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white bg-gray-100 dark:bg-white/5'}"
+          class="perf-tf-btn px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md text-[10px] font-mono font-medium transition shrink-0 ${!isCustom && activeHistoryRange === tf ? 'bg-emerald-600 text-white font-bold shadow-xs' : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white bg-gray-100 dark:bg-white/5'}"
           data-perf-range="${tf}">
           ${tf}
         </button>
@@ -1809,9 +1811,13 @@
           <div class="flex items-center justify-between gap-1 py-1.5 shrink-0 overflow-hidden">
             <div class="flex items-center space-x-1 overflow-x-auto no-scrollbar py-0.5">
               ${tfButtons}
+              <button type="button" id="btn-reset-perf-range" data-action="reset-perf-range" title="Ripristina intervallo predefinito (o doppio clic sul grafico)" class="${isCustom ? '' : 'hidden '}px-2 py-0.5 sm:py-1 rounded-md text-[10px] font-mono font-bold bg-sky-600 text-white hover:bg-sky-700 transition shrink-0 flex items-center space-x-1 cursor-pointer shadow-xs">
+                <span id="perf-custom-range-lbl">${isCustom ? `${customHistoryRange.startDate} → ${customHistoryRange.endDate}` : ''}</span>
+                <span>✕</span>
+              </button>
             </div>
             <div class="text-[10px] sm:text-[11px] font-mono text-gray-400 shrink-0 text-right">
-              <span id="perf-display-range-lbl">Per.: ${activeHistoryRange}</span>
+              <span id="perf-display-range-lbl">Per.: ${isCustom ? 'Pers.' : activeHistoryRange}</span>
             </div>
           </div>
 
@@ -4054,6 +4060,11 @@
         qParams.append('portfolioId', portfolioId);
       }
       qParams.append('range', range);
+      const isCustom = Boolean(customHistoryRange && customHistoryRange.startDate && customHistoryRange.endDate);
+      if (isCustom) {
+        qParams.append('startDate', customHistoryRange.startDate);
+        qParams.append('endDate', customHistoryRange.endDate);
+      }
       let effectiveScope = 'all';
       if (activePerfBenchmark) {
         qParams.append('benchmark', activePerfBenchmark);
@@ -4077,6 +4088,10 @@
           fallbackParams.append('portfolioId', portfolioId);
         }
         fallbackParams.append('range', range);
+        if (isCustom) {
+          fallbackParams.append('startDate', customHistoryRange.startDate);
+          fallbackParams.append('endDate', customHistoryRange.endDate);
+        }
         if (activePerfBenchmark) {
           fallbackParams.append('benchmark', activePerfBenchmark);
         }
@@ -4202,6 +4217,22 @@
             valEl.textContent = formatPct(periodPct);
           }
         }
+        // Sync timeframe pills & custom-range pill
+        document.querySelectorAll('[data-perf-range]').forEach(btn => {
+          const isTarget = !isCustom && btn.getAttribute('data-perf-range') === activeHistoryRange;
+          btn.className = `perf-tf-btn px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md text-[10px] font-mono font-medium transition shrink-0 ${isTarget ? 'bg-emerald-600 text-white font-bold shadow-xs' : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white bg-gray-100 dark:bg-white/5'}`;
+        });
+        const resetRangeBtn = document.getElementById('btn-reset-perf-range');
+        const customRangeLbl = document.getElementById('perf-custom-range-lbl');
+        if (resetRangeBtn && customRangeLbl) {
+          if (isCustom) {
+            customRangeLbl.textContent = `${first.date} → ${last.date}`;
+            resetRangeBtn.classList.remove('hidden');
+          } else {
+            resetRangeBtn.classList.add('hidden');
+          }
+        }
+
         if (badgeEl) {
           if (isMetricVol) {
             if (hasBenchmark && data.benchmark) {
@@ -4211,7 +4242,7 @@
               badgeEl.textContent = `vs ${data.benchmark.name}: ${bVol.toFixed(1)}% (${diff <= 0 ? '' : '+'}${diff.toFixed(2)}%)`;
             } else {
               badgeEl.className = 'badge-profit text-xs font-mono font-semibold';
-              badgeEl.textContent = `Vol. Annualizzata (${range})`;
+              badgeEl.textContent = `Vol. Annualizzata (${isCustom ? 'Pers.' : range})`;
             }
           } else if (hasBenchmark && data.benchmark) {
             const bPct = data.benchmark.periodReturnPercent || 0;
@@ -4223,7 +4254,7 @@
             badgeEl.className = isPos ? 'badge-profit text-xs font-mono font-semibold' : 'badge-loss text-xs font-mono font-semibold';
             badgeEl.textContent = isMetricNav
               ? `${formatEurSigned(periodGain)} (${formatPct(periodPct)})`
-              : `${formatEurSigned(periodGain)} nel periodo ${range}`;
+              : `${formatEurSigned(periodGain)} nel periodo ${isCustom ? 'selezionato' : range}`;
           }
         }
         if (ddEl) {
@@ -4231,7 +4262,8 @@
         }
         if (rangeLblEl) {
           const isMob = isMobileDashboard();
-          rangeLblEl.textContent = isMob ? range : `Dal ${first.date} al ${last.date} (${range})`;
+          const tag = isCustom ? 'Pers.' : range;
+          rangeLblEl.textContent = isMob ? tag : `Dal ${first.date} al ${last.date} (${tag})`;
         }
       } else {
         if (valEl) valEl.textContent = formatEur(0);
@@ -4472,9 +4504,29 @@
         });
       }
 
+      const chartBrushPlugin = (typeof FolioTrackChartBrush !== 'undefined')
+        ? FolioTrackChartBrush.attach(canvas, {
+            getChart: () => activeCharts['chart-performance'],
+            getSeries: () => series,
+            onSelectRange: (startDate, endDate) => {
+              customHistoryRange = { startDate, endDate };
+              renderPerformanceChart(selectedPortfolioId, activeHistoryRange, activeHistoryMetric);
+            },
+            onResetRange: () => {
+              if (!customHistoryRange) return;
+              customHistoryRange = null;
+              renderPerformanceChart(selectedPortfolioId, activeHistoryRange, activeHistoryMetric);
+            }
+          })
+        : null;
+
+      const activePlugins = [];
+      if (hasFlowMarkers) activePlugins.push(cashFlowMarkersPlugin);
+      if (chartBrushPlugin) activePlugins.push(chartBrushPlugin);
+
       activeCharts['chart-performance'] = new Chart(canvas, {
         type: 'line',
-        plugins: hasFlowMarkers ? [cashFlowMarkersPlugin] : [],
+        plugins: activePlugins,
         data: {
           labels,
           datasets
@@ -5992,15 +6044,22 @@
       const rangeBtn = e.target.closest('[data-perf-range]');
       if (rangeBtn) {
         const r = rangeBtn.getAttribute('data-perf-range');
-        if (r && r !== activeHistoryRange) {
+        if (r && (r !== activeHistoryRange || customHistoryRange)) {
+          customHistoryRange = null;
           activeHistoryRange = r;
           localStorage.setItem('foliotrack_perf_range', r);
           document.querySelectorAll('[data-perf-range]').forEach(btn => {
             const isTarget = btn.getAttribute('data-perf-range') === r;
-            btn.className = `perf-tf-btn px-2.5 py-1 rounded-lg text-[10px] font-mono font-medium transition ${isTarget ? 'bg-emerald-600 text-white font-bold shadow-xs' : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white bg-gray-100 dark:bg-white/5'}`;
+            btn.className = `perf-tf-btn px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-md text-[10px] font-mono font-medium transition shrink-0 ${isTarget ? 'bg-emerald-600 text-white font-bold shadow-xs' : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white bg-gray-100 dark:bg-white/5'}`;
           });
           renderPerformanceChart(selectedPortfolioId, activeHistoryRange, activeHistoryMetric);
         }
+      }
+
+      const resetCustomBtn = e.target.closest('[data-action="reset-perf-range"]');
+      if (resetCustomBtn && customHistoryRange) {
+        customHistoryRange = null;
+        renderPerformanceChart(selectedPortfolioId, activeHistoryRange, activeHistoryMetric);
       }
 
       // 1b. TWRR period toggle on TWRR widget

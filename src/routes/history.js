@@ -187,7 +187,7 @@ function backfillHistoryIfEmpty(portfolioId, days = 1825) {
  * and optional benchmark comparison (e.g. S&P 500, FTSE MIB) scoped to equity-only or all portfolios excluding liquidity.
  */
 router.get('/performance', async (req, res) => {
-  const { portfolioId, range = '1Y', benchmark, scope = 'all' } = req.query;
+  const { portfolioId, range = '1Y', benchmark, scope = 'all', startDate, endDate } = req.query;
   const userId = req.user.id;
   const userRole = req.user.role;
 
@@ -240,7 +240,12 @@ router.get('/performance', async (req, res) => {
     console.warn('[History Warning] Failed to ensure history:', err.message);
   }
 
-  // Determine date filter based on range
+  // Determine date filter based on custom startDate/endDate or preset range
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const customStart = startDate && isoDateRe.test(String(startDate).trim()) ? String(startDate).trim() : null;
+  const customEnd = endDate && isoDateRe.test(String(endDate).trim()) ? String(endDate).trim() : getTradingDateStr();
+  const isCustomRange = Boolean(customStart && customStart <= customEnd);
+
   let daysBack = 365;
   switch (range.toUpperCase()) {
     case '1M': daysBack = 30; break;
@@ -253,8 +258,26 @@ router.get('/performance', async (req, res) => {
     default: daysBack = 365; break;
   }
 
-  const conditions = ["date >= date('now', '-' || ? || ' days')"];
-  const params = [daysBack];
+  let effectiveBenchRange = range;
+  let conditions;
+  let params;
+  if (isCustomRange) {
+    conditions = ['date >= ?', 'date <= ?'];
+    params = [customStart, customEnd];
+    const diffDays = Math.max(1, Math.ceil((new Date(customEnd) - new Date(customStart)) / (1000 * 60 * 60 * 24)));
+    const daysFromNow = Math.max(1, Math.ceil((Date.now() - new Date(customStart).getTime()) / (1000 * 60 * 60 * 24)));
+    daysBack = Math.max(diffDays, daysFromNow);
+    if (daysFromNow <= 30) effectiveBenchRange = '1M';
+    else if (daysFromNow <= 90) effectiveBenchRange = '3M';
+    else if (daysFromNow <= 180) effectiveBenchRange = '6M';
+    else if (daysFromNow <= 365) effectiveBenchRange = '1Y';
+    else if (daysFromNow <= 1095) effectiveBenchRange = '3Y';
+    else if (daysFromNow <= 1825) effectiveBenchRange = '5Y';
+    else effectiveBenchRange = 'ALL';
+  } else {
+    conditions = ["date >= date('now', '-' || ? || ' days')"];
+    params = [daysBack];
+  }
 
     // Exclude empty pre-creation dates with 0 value and 0 deposits
   if (isEquityOnly) {
@@ -411,13 +434,21 @@ router.get('/performance', async (req, res) => {
   if (benchmark && benchmark.trim()) {
     const bTicker = benchmark.trim().toUpperCase();
     try {
-      let bPoints = await fetchUnifiedHistorical(bTicker, range);
+      let bPoints = await fetchUnifiedHistorical(bTicker, effectiveBenchRange);
       if (!bPoints || bPoints.length === 0) {
-        bPoints = db.prepare(`
-          SELECT date, close FROM asset_quotes
-          WHERE ticker = ? AND date >= date('now', '-' || ? || ' days')
-          ORDER BY date ASC
-        `).all(bTicker, daysBack);
+        if (isCustomRange) {
+          bPoints = db.prepare(`
+            SELECT date, close FROM asset_quotes
+            WHERE ticker = ? AND date >= ? AND date <= ?
+            ORDER BY date ASC
+          `).all(bTicker, customStart, customEnd);
+        } else {
+          bPoints = db.prepare(`
+            SELECT date, close FROM asset_quotes
+            WHERE ticker = ? AND date >= date('now', '-' || ? || ' days')
+            ORDER BY date ASC
+          `).all(bTicker, daysBack);
+        }
       }
 
       if (bPoints && bPoints.length > 0) {
@@ -611,6 +642,9 @@ router.get('/performance', async (req, res) => {
   return res.json({
     success: true,
     range,
+    isCustomRange,
+    startDate: series.length > 0 ? series[0].date : customStart,
+    endDate: series.length > 0 ? series[series.length - 1].date : (isCustomRange ? customEnd : null),
     scope,
     periodGain,
     periodReturnPercent,
