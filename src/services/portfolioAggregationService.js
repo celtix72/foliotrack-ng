@@ -44,19 +44,23 @@ function getAccessiblePortfolios(userId, userRole) {
 }
 
 /**
- * Aggregates holdings, cash, metrics, and allocations across all accessible portfolios
- * (optionally filtering by include_in_totals) and converts values to `baseCurrency`.
+ * Aggregates holdings, cash, metrics, and allocations across accessible portfolios
+ * (optionally filtering by explicit portfolioIds or include_in_totals) and converts values to `baseCurrency`.
  *
  * @param {number} userId
  * @param {string} userRole
  * @param {object} [options]
  * @param {boolean} [options.includeExcluded=false] Include portfolios with include_in_totals = 0
  * @param {string} [options.baseCurrency='EUR'] Target base currency for aggregation
+ * @param {Array<number>|null} [options.portfolioIds=null] Optional explicit list of portfolio IDs to aggregate
  * @returns {object}
  */
 function getAggregatedPortfolioData(userId, userRole, options = {}) {
-  const { includeExcluded = false, baseCurrency = 'EUR' } = options;
+  const { includeExcluded = false, baseCurrency = 'EUR', portfolioIds = null } = options;
   const targetCurr = String(baseCurrency || 'EUR').toUpperCase();
+  const explicitIdSet = Array.isArray(portfolioIds) && portfolioIds.length > 0
+    ? new Set(portfolioIds.map(id => parseInt(id, 10)).filter(n => !isNaN(n)))
+    : null;
 
   const portfolios = getAccessiblePortfolios(userId, userRole);
   const assetsMap = getAssetsMap();
@@ -75,13 +79,19 @@ function getAggregatedPortfolioData(userId, userRole, options = {}) {
   const aggregatedAssetClass = {};
   const aggregatedSector = {};
   const aggregatedRegion = {};
+  const includedPortfolios = [];
 
   for (const p of portfolios) {
-    const isIncluded = (p.include_in_totals === 1 || p.include_in_totals === null || p.include_in_totals === undefined);
-    if (!includeExcluded && !isIncluded) continue;
+    if (explicitIdSet) {
+      if (!explicitIdSet.has(p.id)) continue;
+    } else {
+      const isIncluded = (p.include_in_totals === 1 || p.include_in_totals === null || p.include_in_totals === undefined);
+      if (!includeExcluded && !isIncluded) continue;
+    }
 
     const full = recalculatePortfolio(p.id, assetsMap);
     if (!full || !full.metrics) continue;
+    includedPortfolios.push({ id: p.id, name: p.name });
 
     const pCurr = String(full.currency || 'EUR').toUpperCase();
     const fxToBase = getCurrencyRate(pCurr, targetCurr, currencyRatesMap);
@@ -194,8 +204,15 @@ function getAggregatedPortfolioData(userId, userRole, options = {}) {
   }
 
   return {
-    id: 'all',
-    name: 'Tutti i Portafogli (Globale Aggregato)',
+    id: explicitIdSet && includedPortfolios.length === 1 ? includedPortfolios[0].id : 'all',
+    name: explicitIdSet
+      ? (includedPortfolios.length === 0
+          ? 'Nessun portafoglio'
+          : (includedPortfolios.length <= 3
+              ? includedPortfolios.map(p => p.name).join(' + ')
+              : `${includedPortfolios.length} Portafogli Selezionati`))
+      : 'Tutti i Portafogli (Globale Aggregato)',
+    includedPortfolios,
     currency: targetCurr,
     isAggregated: true,
     totalValue: grandTotalValue,

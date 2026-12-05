@@ -9,6 +9,7 @@
   // --- STATE ---
   let state = {
     portfolioId: 'all',
+    portfolioIds: null, // Array of explicit portfolio IDs when customized, or null for all included
     selectedTargetKey: 'classic_60_40', // 'preset:classic_60_40' or 'target:123'
     strategy: 'CASH_FIRST', // 'CASH_FIRST' or 'FULL_REBALANCE'
     scope: 'all', // 'all', 'AZIONARIO', 'OBBLIGAZIONARIO'
@@ -82,16 +83,44 @@
     await loadPortfolios();
     await loadTargets();
 
-    // Check query params (e.g. ?portfolioId=2)
-    const urlParams = new URLSearchParams(window.location.search);
-    const pParam = urlParams.get('portfolioId');
-    if (pParam) {
-      state.portfolioId = pParam;
-      const portSelect = document.getElementById('rebalancePortfolioSelect');
-      if (portSelect) portSelect.value = pParam;
+    await calculateWorksheet();
+  }
+
+  function isPortfolioIncludedByDefault(p) {
+    return p && (p.include_in_totals === 1 || p.include_in_totals === null || p.include_in_totals === undefined);
+  }
+
+  function getSelectedPortfolioIds() {
+    if (Array.isArray(state.portfolioIds)) {
+      return state.portfolioIds;
+    }
+    const included = state.portfolios.filter(isPortfolioIncludedByDefault).map(p => Number(p.id));
+    return included.length > 0 ? included : state.portfolios.map(p => Number(p.id));
+  }
+
+  function syncPortfolioSelectionState(selectedIds) {
+    const cleanIds = [...new Set((selectedIds || []).map(id => parseInt(id, 10)).filter(n => !isNaN(n) && n > 0))];
+    const defaultIncludedIds = state.portfolios.filter(isPortfolioIncludedByDefault).map(p => Number(p.id));
+    const matchesDefaultAll = cleanIds.length > 0
+      && cleanIds.length === defaultIncludedIds.length
+      && defaultIncludedIds.every(id => cleanIds.includes(id));
+
+    if (matchesDefaultAll) {
+      state.portfolioId = 'all';
+      state.portfolioIds = null;
+      localStorage.setItem('foliotrack_rebalance_portfolios', 'all');
+    } else if (cleanIds.length === 1) {
+      state.portfolioId = String(cleanIds[0]);
+      state.portfolioIds = cleanIds;
+      localStorage.setItem('foliotrack_rebalance_portfolios', JSON.stringify(cleanIds));
+    } else {
+      state.portfolioId = cleanIds.length === 0 ? 'none' : 'custom';
+      state.portfolioIds = cleanIds;
+      localStorage.setItem('foliotrack_rebalance_portfolios', JSON.stringify(cleanIds));
     }
 
-    await calculateWorksheet();
+    renderPortfolioChecklist();
+    updatePortfolioDropdownLabel();
   }
 
   async function loadPortfolios() {
@@ -100,6 +129,32 @@
       const data = await res.json();
       if (data && data.success && Array.isArray(data.portfolios)) {
         state.portfolios = data.portfolios;
+        const validIdSet = new Set(state.portfolios.map(p => Number(p.id)));
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const pParam = urlParams.get('portfolioId');
+        if (pParam && pParam !== 'all') {
+          const parsed = pParam.split(',').map(x => parseInt(x.trim(), 10)).filter(n => validIdSet.has(n));
+          if (parsed.length > 0) {
+            state.portfolioIds = parsed;
+            state.portfolioId = parsed.length === 1 ? String(parsed[0]) : 'custom';
+          }
+        } else {
+          const saved = localStorage.getItem('foliotrack_rebalance_portfolios');
+          if (saved && saved !== 'all') {
+            try {
+              const parsed = JSON.parse(saved);
+              if (Array.isArray(parsed)) {
+                const validSaved = parsed.map(x => parseInt(x, 10)).filter(n => validIdSet.has(n));
+                if (validSaved.length > 0) {
+                  state.portfolioIds = validSaved;
+                  state.portfolioId = validSaved.length === 1 ? String(validSaved[0]) : 'custom';
+                }
+              }
+            } catch {}
+          }
+        }
+
         populatePortfolioSelects();
       }
     } catch (err) {
@@ -107,29 +162,82 @@
     }
   }
 
+  function updatePortfolioDropdownLabel() {
+    const labelEl = document.getElementById('rebalancePortfolioDropdownLabel');
+    const badgeEl = document.getElementById('rebalancePortfolioCountBadge');
+    const selectedIds = getSelectedPortfolioIds();
+    const selectedPorts = state.portfolios.filter(p => selectedIds.includes(Number(p.id)));
+
+    if (labelEl) {
+      if (selectedPorts.length === 0) {
+        labelEl.textContent = 'Nessun portafoglio selezionato';
+      } else if (state.portfolioId === 'all') {
+        labelEl.textContent = 'Tutti i Portafogli (nei totali)';
+      } else if (selectedPorts.length === state.portfolios.length && state.portfolios.length > 1) {
+        labelEl.textContent = `Tutti i Portafogli (${selectedPorts.length})`;
+      } else if (selectedPorts.length === 1) {
+        labelEl.textContent = `${selectedPorts[0].name} (${fmtEur(selectedPorts[0].totalValue)})`;
+      } else if (selectedPorts.length === 2) {
+        labelEl.textContent = `${selectedPorts[0].name} + ${selectedPorts[1].name}`;
+      } else {
+        labelEl.textContent = `${selectedPorts.length} portafogli selezionati`;
+      }
+    }
+
+    if (badgeEl) {
+      if (selectedPorts.length === 0) {
+        badgeEl.textContent = '0';
+      } else if (state.portfolioId === 'all') {
+        badgeEl.textContent = `${selectedPorts.length}/${state.portfolios.length}`;
+      } else {
+        badgeEl.textContent = `${selectedPorts.length} sel.`;
+      }
+    }
+  }
+
+  function renderPortfolioChecklist() {
+    const listEl = document.getElementById('rebalancePortfolioChecklist');
+    if (!listEl) return;
+    const selectedSet = new Set(getSelectedPortfolioIds());
+
+    listEl.innerHTML = state.portfolios.map((p) => {
+      const pId = Number(p.id);
+      const checked = selectedSet.has(pId);
+      const isExcluded = !isPortfolioIncludedByDefault(p);
+      return `
+        <div class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg hover:bg-gray-50 dark:hover:bg-white/5 transition text-xs font-mono">
+          <label class="flex items-center space-x-2 min-w-0 flex-1 cursor-pointer select-none">
+            <input type="checkbox" data-rebalance-portfolio-cb="${pId}" ${checked ? 'checked' : ''} class="w-3.5 h-3.5 rounded text-emerald-600 border-gray-300 dark:border-white/20 focus:ring-emerald-500 cursor-pointer shrink-0">
+            <span class="truncate font-medium text-gray-800 dark:text-gray-200">${p.name}</span>
+            ${isExcluded ? '<span class="text-[9px] px-1 rounded bg-gray-100 dark:bg-white/10 text-gray-400 shrink-0">escl.</span>' : ''}
+          </label>
+          <div class="flex items-center space-x-1.5 shrink-0">
+            <span class="text-[10px] text-gray-400 tabular-nums">${fmtEur(p.totalValue)}</span>
+            <button type="button" data-rebalance-portfolio-only="${pId}" class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-gray-100 dark:bg-white/5 text-gray-500 hover:bg-emerald-600 hover:text-white transition cursor-pointer" title="Analizza solo ${p.name}">
+              Solo
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
   function populatePortfolioSelects() {
-    const selects = [
-      document.getElementById('rebalancePortfolioSelect'),
-      document.getElementById('targetModalPortfolio')
-    ];
+    renderPortfolioChecklist();
+    updatePortfolioDropdownLabel();
 
-    selects.forEach((sel) => {
-      if (!sel) return;
-      const curVal = sel.value;
-      const isModal = sel.id === 'targetModalPortfolio';
-      sel.innerHTML = isModal
-        ? '<option value="">Globale (Tutti i Portafogli)</option>'
-        : '<option value="all">Tutti i Portafogli (Aggregato)</option>';
-
+    const modalSel = document.getElementById('targetModalPortfolio');
+    if (modalSel) {
+      const curVal = modalSel.value;
+      modalSel.innerHTML = '<option value="">Globale (Tutti i Portafogli)</option>';
       state.portfolios.forEach((p) => {
         const opt = document.createElement('option');
         opt.value = p.id;
         opt.textContent = `${p.name} (${fmtEur(p.totalValue)})`;
-        sel.appendChild(opt);
+        modalSel.appendChild(opt);
       });
-
-      if (curVal) sel.value = curVal;
-    });
+      if (curVal) modalSel.value = curVal;
+    }
   }
 
   async function loadTargets() {
@@ -229,10 +337,7 @@
     });
   }
 
-  // --- CALCULATION ---
-  async function calculateWorksheet() {
-    showLoading(true);
-
+  function buildRebalanceRequestPayload() {
     const targetKey = state.selectedTargetKey || 'preset:classic_60_40';
     let presetId = null;
     let targetId = null;
@@ -245,8 +350,9 @@
       presetId = targetKey;
     }
 
-    const payload = {
+    return {
       portfolioId: state.portfolioId,
+      portfolioIds: Array.isArray(state.portfolioIds) ? state.portfolioIds : null,
       presetId,
       targetId,
       strategy: state.strategy,
@@ -257,6 +363,17 @@
       minTradeSize: Number(state.minTradeSize) || 25.0,
       cashBuffer: Number(state.cashBuffer) || 0.0
     };
+  }
+
+  // --- CALCULATION ---
+  async function calculateWorksheet() {
+    if (Array.isArray(state.portfolioIds) && state.portfolioIds.length === 0) {
+      showToast('Seleziona almeno un portafoglio su cui effettuare l\'analisi di ribilanciamento.', 'info');
+      return;
+    }
+
+    showLoading(true);
+    const payload = buildRebalanceRequestPayload();
 
     try {
       const res = await fetch('/api/rebalancing/calculate', {
@@ -972,14 +1089,7 @@
       const res = await fetch('/api/rebalancing/calculate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          portfolioId: state.portfolioId,
-          presetId: state.selectedTargetKey.startsWith('preset:') ? state.selectedTargetKey.replace('preset:', '') : null,
-          targetId: state.selectedTargetKey.startsWith('target:') ? parseInt(state.selectedTargetKey.replace('target:', ''), 10) : null,
-          strategy: state.strategy,
-          addedCash: Number(state.addedCash) || 0.0,
-          toleranceBand: Number(state.toleranceBand) || 2.0
-        })
+        body: JSON.stringify(buildRebalanceRequestPayload())
       });
       const data = await res.json();
       if (data && data.clipboardText) {
@@ -1020,10 +1130,20 @@
     }
   }
 
+  function getSingleApplyPortfolioId() {
+    if (Array.isArray(state.portfolioIds)) {
+      return state.portfolioIds.length === 1 ? String(state.portfolioIds[0]) : null;
+    }
+    return (state.portfolioId && state.portfolioId !== 'all' && state.portfolioId !== 'custom' && state.portfolioId !== 'none')
+      ? String(state.portfolioId)
+      : null;
+  }
+
   function openApplyModal() {
     if (!state.worksheet) return;
-    if (state.portfolioId === 'all') {
-      showToast('Seleziona uno specifico portafoglio per poter applicare gli ordini.', 'error');
+    const singlePId = getSingleApplyPortfolioId();
+    if (!singlePId) {
+      showToast('Seleziona un singolo portafoglio per poter applicare direttamente gli ordini.', 'error');
       return;
     }
 
@@ -1059,7 +1179,8 @@
   }
 
   async function confirmApplyTrades() {
-    if (!state.worksheet || !state.portfolioId || state.portfolioId === 'all') return;
+    const singlePId = getSingleApplyPortfolioId();
+    if (!state.worksheet || !singlePId) return;
     const trades = state.worksheet.lines.filter(l => (l.action === 'BUY' || l.action === 'SELL') && l.suggestedQuantity > 0);
 
     const btn = document.getElementById('btnConfirmApplyTrades');
@@ -1070,7 +1191,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          portfolioId: state.portfolioId,
+          portfolioId: singlePId,
           orders: trades.map(t => ({
             ticker: t.ticker,
             action: t.action,
@@ -1224,11 +1345,73 @@
 
   // --- EVENT LISTENERS ---
   function setupEventListeners() {
-    // Portfolio change
-    document.getElementById('rebalancePortfolioSelect')?.addEventListener('change', (e) => {
-      state.portfolioId = e.target.value;
-      calculateWorksheet();
-    });
+    // Multi-portfolio picker dropdown
+    const pickerCont = document.getElementById('rebalancePortfolioPickerContainer');
+    const pickerBtn = document.getElementById('rebalancePortfolioDropdownBtn');
+    const pickerPanel = document.getElementById('rebalancePortfolioDropdownPanel');
+    const pickerChevron = document.getElementById('rebalancePortfolioChevron');
+    let calcDebounceTimer = null;
+
+    const closePortfolioPanel = () => {
+      if (pickerPanel) pickerPanel.classList.add('hidden');
+      if (pickerChevron) pickerChevron.classList.remove('rotate-180');
+    };
+
+    if (pickerBtn && pickerPanel) {
+      pickerBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isHidden = pickerPanel.classList.toggle('hidden');
+        if (pickerChevron) pickerChevron.classList.toggle('rotate-180', !isHidden);
+      });
+
+      pickerPanel.addEventListener('click', (e) => {
+        const presetBtn = e.target.closest('[data-rebalance-preset]');
+        if (presetBtn) {
+          const preset = presetBtn.getAttribute('data-rebalance-preset');
+          if (preset === 'included') {
+            syncPortfolioSelectionState(state.portfolios.filter(isPortfolioIncludedByDefault).map(p => Number(p.id)));
+          } else if (preset === 'all') {
+            syncPortfolioSelectionState(state.portfolios.map(p => Number(p.id)));
+          } else if (preset === 'none') {
+            syncPortfolioSelectionState([]);
+            return;
+          }
+          clearTimeout(calcDebounceTimer);
+          calculateWorksheet();
+          return;
+        }
+
+        const onlyBtn = e.target.closest('[data-rebalance-portfolio-only]');
+        if (onlyBtn) {
+          const pId = parseInt(onlyBtn.getAttribute('data-rebalance-portfolio-only'), 10);
+          if (!isNaN(pId)) {
+            syncPortfolioSelectionState([pId]);
+            closePortfolioPanel();
+            clearTimeout(calcDebounceTimer);
+            calculateWorksheet();
+          }
+        }
+      });
+
+      pickerPanel.addEventListener('change', (e) => {
+        const cb = e.target.closest('[data-rebalance-portfolio-cb]');
+        if (!cb) return;
+        const checkedIds = Array.from(pickerPanel.querySelectorAll('[data-rebalance-portfolio-cb]:checked'))
+          .map(el => parseInt(el.getAttribute('data-rebalance-portfolio-cb'), 10))
+          .filter(n => !isNaN(n));
+        syncPortfolioSelectionState(checkedIds);
+        clearTimeout(calcDebounceTimer);
+        if (checkedIds.length > 0) {
+          calcDebounceTimer = setTimeout(() => calculateWorksheet(), 150);
+        }
+      });
+
+      document.addEventListener('click', (e) => {
+        if (pickerCont && !pickerCont.contains(e.target)) {
+          closePortfolioPanel();
+        }
+      });
+    }
 
     // Target change
     document.getElementById('rebalanceTargetSelect')?.addEventListener('change', (e) => {

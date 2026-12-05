@@ -747,4 +747,78 @@ describe('Wealthfolio-Compatible Target Allocation & Rebalancing Engine Tests', 
     assert.ok(asset.sector && asset.sector.length > 0);
     assert.ok(asset.region && asset.region.length > 0);
   });
+
+  test('POST /api/rebalancing/calculate supports multi-portfolio portfolioIds subset selection', async () => {
+    const createPort = async (name, includeInTotals = 1) => {
+      const r = await fetch(`${baseUrl}/api/portfolios`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({ name, currency: 'EUR', include_in_totals: includeInTotals })
+      });
+      assert.strictEqual(r.status, 201);
+      const j = await r.json();
+      return j.portfolio.id;
+    };
+
+    const pTwo = await createPort('Second Portfolio Rebal', 1);
+    const pThreeExcluded = await createPort('Excluded Pension Rebal', 0);
+
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: pTwo, type: 'DEPOSIT', amount: 3000, date: '2025-01-10' })
+    });
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: pThreeExcluded, type: 'DEPOSIT', amount: 12000, date: '2025-01-10' })
+    });
+
+    // Base single portfolio total
+    const singleRes = await fetch(`${baseUrl}/api/rebalancing/calculate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId, presetId: 'classic_60_40' })
+    });
+    const singleData = await singleRes.json();
+    const baseTotal = singleData.worksheet.totalPortfolioValue;
+
+    // Subset [portfolioId, pTwo] must equal baseTotal + 3000 (excluding pThreeExcluded's 12000)
+    const multiRes = await fetch(`${baseUrl}/api/rebalancing/calculate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioIds: [portfolioId, pTwo], presetId: 'classic_60_40' })
+    });
+    assert.strictEqual(multiRes.status, 200);
+    const multiData = await multiRes.json();
+    assert.strictEqual(multiData.success, true);
+    assert.deepStrictEqual(multiData.selectedPortfolioIds, [portfolioId, pTwo]);
+    assert.ok(multiData.portfolioName.includes('Second Portfolio Rebal'));
+    assert.ok(Math.abs(multiData.worksheet.totalPortfolioValue - (baseTotal + 3000)) < 1.0);
+
+    // Explicit selection of excluded portfolio [pThreeExcluded] works too
+    const exclRes = await fetch(`${baseUrl}/api/rebalancing/calculate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioIds: [pThreeExcluded], presetId: 'classic_60_40' })
+    });
+    assert.strictEqual(exclRes.status, 200);
+    const exclData = await exclRes.json();
+    assert.ok(Math.abs(exclData.worksheet.totalPortfolioValue - 12000) < 1.0);
+  });
+
+  test('Frontend desktop/mobile rebalance views support multi-portfolio checklist selection', () => {
+    const htmlDesktop = fs.readFileSync(path.join(__dirname, '../private_views/rebalance.html'), 'utf8');
+    const htmlMobile = fs.readFileSync(path.join(__dirname, '../private_views/rebalance_mobile.html'), 'utf8');
+    const js = fs.readFileSync(path.join(__dirname, '../public/rebalance.js'), 'utf8');
+
+    for (const html of [htmlDesktop, htmlMobile]) {
+      assert.ok(html.includes('rebalancePortfolioDropdownBtn'));
+      assert.ok(html.includes('rebalancePortfolioChecklist'));
+      assert.ok(html.includes('data-rebalance-preset="included"'));
+    }
+    assert.ok(js.includes('data-rebalance-portfolio-cb'));
+    assert.ok(js.includes('data-rebalance-portfolio-only'));
+    assert.ok(js.includes('portfolioIds'));
+  });
 });

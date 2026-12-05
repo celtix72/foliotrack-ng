@@ -218,12 +218,31 @@
       <!-- ========================================== -->
       <section class="signature-card p-5 space-y-4">
         <div class="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
-          <!-- Portfolio Select -->
-          <div>
-            <label class="block text-[11px] font-mono uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">Portafoglio</label>
-            <select id="rebalancePortfolioSelect" class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono font-medium text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
-              <option value="all">Tutti i Portafogli (Aggregato)</option>
-            </select>
+          <!-- Portfolio Multi-Select -->
+          <div class="relative" id="rebalancePortfolioPickerContainer">
+            <div class="flex items-center justify-between mb-1.5">
+              <label class="block text-[11px] font-mono uppercase tracking-wider text-gray-500 dark:text-gray-400">Portafogli in Analisi</label>
+              <span id="rebalancePortfolioCountBadge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-bold">Tutti</span>
+            </div>
+            <button type="button" id="rebalancePortfolioDropdownBtn" class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono font-medium text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 flex items-center justify-between gap-2 cursor-pointer">
+              <span id="rebalancePortfolioDropdownLabel" class="truncate text-left">Tutti i Portafogli (Aggregato)</span>
+              <svg class="w-3.5 h-3.5 text-gray-400 shrink-0 transition-transform" id="rebalancePortfolioChevron" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+            <div id="rebalancePortfolioDropdownPanel" class="hidden absolute left-0 right-0 mt-1.5 z-50 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#18181b] shadow-2xl p-2.5 space-y-2 min-w-[270px]">
+              <div class="flex items-center justify-between gap-1 pb-2 border-b border-gray-100 dark:border-white/5 text-[10px] font-mono">
+                <span class="text-gray-400 uppercase font-semibold">Seleziona:</span>
+                <div class="flex items-center space-x-1">
+                  <button type="button" data-rebalance-preset="included" class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 font-bold cursor-pointer">Nei totali</button>
+                  <button type="button" data-rebalance-preset="all" class="px-2 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-white/10 cursor-pointer">Tutti</button>
+                  <button type="button" data-rebalance-preset="none" class="px-2 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-gray-500 hover:text-rose-500 cursor-pointer">Nessuno</button>
+                </div>
+              </div>
+              <div id="rebalancePortfolioChecklist" class="max-h-60 overflow-y-auto space-y-1 pr-0.5">
+                <!-- Populated dynamically -->
+              </div>
+            </div>
           </div>
 
           <!-- Target Model Select -->

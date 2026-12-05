@@ -227,16 +227,28 @@ router.delete('/targets/:id', (req, res) => {
 });
 
 /**
- * Helper to fetch portfolio holdings and cash.
+ * Helper to fetch holdings and cash for a single portfolio, a custom list of portfolios, or all included portfolios.
  */
-function getPortfolioHoldingsAndCash(portfolioId, userId, userRole) {
+function getPortfolioHoldingsAndCash(portfolioId, userId, userRole, portfolioIds = null) {
+  let normalizedIds = [];
+  if (Array.isArray(portfolioIds) && portfolioIds.length > 0) {
+    normalizedIds = [...new Set(portfolioIds.map(x => parseInt(x, 10)).filter(n => !isNaN(n) && n > 0))];
+  } else if (typeof portfolioId === 'string' && portfolioId.includes(',')) {
+    normalizedIds = [...new Set(portfolioId.split(',').map(x => parseInt(x.trim(), 10)).filter(n => !isNaN(n) && n > 0))];
+  } else if (portfolioId && portfolioId !== 'all') {
+    const singleId = parseInt(portfolioId, 10);
+    if (!isNaN(singleId) && singleId > 0) {
+      normalizedIds = [singleId];
+    }
+  }
+
   let holdings = [];
   let currentCash = 0.0;
   let portfolioName = 'Tutti i Portafogli';
   let currency = 'EUR';
 
-  if (portfolioId && portfolioId !== 'all') {
-    const pId = parseInt(portfolioId, 10);
+  if (normalizedIds.length === 1) {
+    const pId = normalizedIds[0];
     const access = checkPortfolioAccess(pId, userId, userRole);
     if (!access.hasAccess) throw new Error('Accesso non autorizzato al portafoglio.');
 
@@ -247,13 +259,25 @@ function getPortfolioHoldingsAndCash(portfolioId, userId, userRole) {
     currency = p.currency || 'EUR';
     currentCash = Number(p.currentCash) || 0.0;
     holdings = p.metrics?.holdings || [];
+  } else if (normalizedIds.length > 1) {
+    for (const pId of normalizedIds) {
+      const access = checkPortfolioAccess(pId, userId, userRole);
+      if (!access.hasAccess) throw new Error(`Accesso non autorizzato al portafoglio ${pId}.`);
+    }
+    const agg = getAggregatedPortfolioData(userId, userRole, {
+      portfolioIds: normalizedIds,
+      baseCurrency: 'EUR'
+    });
+    holdings = agg.metrics.holdings || [];
+    currentCash = Number(agg.currentCash) || 0.0;
+    portfolioName = agg.name || `${normalizedIds.length} Portafogli Selezionati`;
   } else {
     const agg = getAggregatedPortfolioData(userId, userRole, { includeExcluded: false, baseCurrency: 'EUR' });
     holdings = agg.metrics.holdings || [];
     currentCash = Number(agg.currentCash) || 0.0;
   }
 
-  return { holdings, currentCash, portfolioName, currency };
+  return { holdings, currentCash, portfolioName, currency, selectedPortfolioIds: normalizedIds };
 }
 
 /**
@@ -266,6 +290,7 @@ router.post('/calculate', (req, res) => {
 
   const {
     portfolioId = 'all',
+    portfolioIds = null,
     targetId = null,
     presetId = null,
     customAllocations = null,
@@ -280,10 +305,11 @@ router.post('/calculate', (req, res) => {
   } = req.body || {};
 
   try {
-    const { holdings, currentCash, portfolioName, currency } = getPortfolioHoldingsAndCash(
+    const { holdings, currentCash, portfolioName, currency, selectedPortfolioIds } = getPortfolioHoldingsAndCash(
       portfolioId,
       userId,
-      userRole
+      userRole,
+      portfolioIds
     );
 
     // Filter relevant holdings for dynamic holding presets if scope is active
@@ -396,6 +422,7 @@ router.post('/calculate', (req, res) => {
       success: true,
       targetName,
       portfolioName,
+      selectedPortfolioIds,
       currency,
       worksheet,
       clipboardText
