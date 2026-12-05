@@ -548,5 +548,80 @@ describe('Dividend Annual History & Dynamic Projections Engine', () => {
       assert.strictEqual(eni.appliedYield, 5.50);
       assert.strictEqual(eni.isConfirmed, true);
     });
+
+    test('GET /api/dividends/projections-detail excludes 0% yield assets unless a dividend was inserted in the previous year', async () => {
+      const prevYear = new Date().getFullYear() - 1;
+      const oldYear = new Date().getFullYear() - 3;
+
+      db.prepare(`
+        INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, dividendYield)
+        VALUES ('ZERO_DIV', 'No Dividend Growth Co', 'EQUITY', 100.0, 0.0),
+               ('PREV_YR_DIV', 'Prev Year Manual Div Co', 'EQUITY', 100.0, 0.0),
+               ('OLD_YR_DIV', 'Old Dividend Co', 'EQUITY', 100.0, 0.0)
+      `).run();
+
+      const postTx = async (payload) => {
+        const r = await fetch(`${baseUrl}/api/transactions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+          body: JSON.stringify(payload)
+        });
+        assert.strictEqual(r.status, 201);
+      };
+
+      // Buy all 3 0%-yield assets
+      for (const ticker of ['ZERO_DIV', 'PREV_YR_DIV', 'OLD_YR_DIV']) {
+        await postTx({
+          portfolioId,
+          assetTicker: ticker,
+          type: 'BUY',
+          date: `${oldYear}-01-10`,
+          quantity: 10,
+          price: 100.0,
+          commission: 0,
+          tax: 0
+        });
+      }
+
+      // Insert a manual dividend in previous year for PREV_YR_DIV, and 3 years ago for OLD_YR_DIV
+      await postTx({
+        portfolioId,
+        assetTicker: 'PREV_YR_DIV',
+        type: 'DIVIDEND',
+        date: `${prevYear}-06-15`,
+        amount: 25.0,
+        notes: 'Dividendo manuale anno precedente'
+      });
+      await postTx({
+        portfolioId,
+        assetTicker: 'OLD_YR_DIV',
+        type: 'DIVIDEND',
+        date: `${oldYear}-06-15`,
+        amount: 20.0,
+        notes: 'Vecchio dividendo'
+      });
+
+      // Force PREV_YR_DIV and OLD_YR_DIV projections to 0% (NONE) to verify exception strictly
+      for (const ticker of ['PREV_YR_DIV', 'OLD_YR_DIV']) {
+        await fetch(`${baseUrl}/api/dividends/projections/${ticker}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+          body: JSON.stringify({ portfolioId, source: 'NONE', isConfirmed: 1 })
+        });
+      }
+
+      const detailRes = await fetch(`${baseUrl}/api/dividends/projections-detail?portfolioId=${portfolioId}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      assert.strictEqual(detailRes.status, 200);
+      const data = await detailRes.json();
+      assert.strictEqual(data.success, true);
+
+      const tickers = data.holdings.map(h => h.ticker);
+      assert.ok(!tickers.includes('ZERO_DIV'), '0% yield asset without dividend history must be excluded');
+      assert.ok(!tickers.includes('OLD_YR_DIV'), '0% yield asset with only old dividend (>1y prior) must be excluded');
+      assert.ok(tickers.includes('PREV_YR_DIV'), '0% yield asset with dividend inserted in previous year must stay visible');
+      assert.strictEqual(data.summary.totalCount, data.holdings.length);
+    });
   });
 });

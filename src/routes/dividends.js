@@ -576,6 +576,19 @@ router.get('/projections-detail', (req, res) => {
   }
 
   const inClause = selectedPortfolioIds.map(() => '?').join(',');
+  const prevCalendarYear = String(new Date().getFullYear() - 1);
+  const recentDivRows = db.prepare(`
+    SELECT DISTINCT portfolioId, UPPER(TRIM(assetTicker)) as ticker
+    FROM transactions
+    WHERE portfolioId IN (${inClause})
+      AND UPPER(type) IN ('DIVIDEND', 'INTEREST')
+      AND COALESCE(amount, 0) > 0
+      AND assetTicker IS NOT NULL AND trim(assetTicker) != ''
+      AND substr(date, 1, 4) >= ?
+  `).all(...selectedPortfolioIds, prevCalendarYear);
+
+  const recentManualDivSet = new Set(recentDivRows.map(r => `${r.portfolioId}::${r.ticker}`));
+
   const rows = db.prepare(`
     SELECT dp.*, a.name as assetName, a.type as assetType, a.exchange, p.name as portfolioName
     FROM dividend_projections dp
@@ -583,7 +596,13 @@ router.get('/projections-detail', (req, res) => {
     LEFT JOIN portfolios p ON p.id = dp.portfolioId
     WHERE dp.portfolioId IN (${inClause})
     ORDER BY dp.projectedAnnualIncome DESC, dp.assetTicker ASC
-  `).all(...selectedPortfolioIds);
+  `).all(...selectedPortfolioIds).filter(r => {
+    const applied = Number(r.dividendYield) || 0.0;
+    const projIncome = Number(r.projectedAnnualIncome) || 0.0;
+    if (applied > 0 || projIncome > 0) return true;
+    const key = `${r.portfolioId}::${String(r.assetTicker || '').toUpperCase().trim()}`;
+    return recentManualDivSet.has(key);
+  });
 
   const holdings = rows.map(r => {
     const marketValue = Number((r.sharesHeld * r.currentPrice).toFixed(2));
