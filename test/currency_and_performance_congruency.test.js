@@ -310,13 +310,13 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
 
     assert.ok(sw.includes("const CACHE_NAME = 'foliotrack-pwa-v3'"), 'SW cache version must be bumped');
     assert.ok(sw.includes('isAppScriptOrStyle'), 'SW must serve app JS/CSS network-first');
-    assert.ok(htmlDesktop.includes('/dashboard.js?v=20261204_03') && htmlDesktop.includes('/chart_range_selector.js'));
-    assert.ok(htmlMobile.includes('/dashboard.js?v=20261204_03') && htmlMobile.includes('/chart_range_selector.js'));
+    assert.ok(htmlDesktop.includes('/dashboard.js?v=20261205_02') && htmlDesktop.includes('/chart_range_selector.js?v=20261205_02'));
+    assert.ok(htmlMobile.includes('/dashboard.js?v=20261205_02') && htmlMobile.includes('/chart_range_selector.js?v=20261205_02'));
     assert.ok(dashJs.includes('perfChartRequestSeq'), 'renderPerformanceChart must guard against out-of-order responses');
     assert.ok(dashJs.includes('_isCashFlowOverlay') && dashJs.includes('perfCashFlowMarkers'), 'Dashboard NAV chart must render cash-flow overlay and markers');
     assert.ok(dashJs.includes('FolioTrackChartBrush') && dashJs.includes('btn-reset-perf-range'), 'Dashboard performance chart must support mouse range selection & reset');
-    assert.ok(perfHtml.includes('/chart_cashflows.js') && perfHtml.includes('/chart_range_selector.js') && perfHtml.includes('/cumulative_drawdown_chart.js'), 'Performance desktop view must include cash-flow overlay, range selector, and cumulative drawdown script');
-    assert.ok(perfMobHtml.includes('/chart_cashflows.js') && perfMobHtml.includes('/chart_range_selector.js') && perfMobHtml.includes('/cumulative_drawdown_chart.js'), 'Performance mobile view must include cash-flow overlay, range selector, and cumulative drawdown script');
+    assert.ok(perfHtml.includes('/chart_cashflows.js') && perfHtml.includes('/chart_range_selector.js?v=20261205_02') && perfHtml.includes('/cumulative_drawdown_chart.js') && perfHtml.includes('/dashboard.js?v=20261205_02'), 'Performance desktop view must include cash-flow overlay, range selector, and cumulative drawdown script');
+    assert.ok(perfMobHtml.includes('/chart_cashflows.js') && perfMobHtml.includes('/chart_range_selector.js?v=20261205_02') && perfMobHtml.includes('/cumulative_drawdown_chart.js') && perfMobHtml.includes('/dashboard.js?v=20261205_02'), 'Performance mobile view must include cash-flow overlay, range selector, and cumulative drawdown script');
     assert.ok(cumDdJs.includes('FolioTrackCashFlows.buildOverlay') && cumDdJs.includes('FolioTrackChartBrush.attach'), 'Cumulative drawdown chart controller must integrate cash-flow overlay and range brush');
     assert.ok(!histHtml.includes('id="performanceChart"') && !histMobHtml.includes('id="mPerformanceChart"'), 'History views must no longer embed cumulative drawdown charts');
 
@@ -337,10 +337,11 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     const lines = overlay.formatTooltipLines(2, true);
     assert.ok(Array.isArray(lines) && lines[0].includes('Prelievo') && lines[0].includes('Directa'));
 
-    // Simulate mouse drag-to-select period on FolioTrackChartBrush
+    // Simulate mouse, touch, and pinch/ctrl+wheel zoom on FolioTrackChartBrush
     const canvasListeners = {};
     const winListeners = {};
     const mockCanvas = {
+      isConnected: true,
       style: {},
       attrs: {},
       getAttribute(k) { return this.attrs[k] || null; },
@@ -351,6 +352,9 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     const brushCtx = vm.createContext({
       window: undefined,
       Math,
+      Date,
+      setTimeout,
+      clearTimeout,
       addEventListener(ev, fn) { winListeners[ev] = fn; }
     });
     brushCtx.window = brushCtx;
@@ -370,6 +374,7 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     };
     let selected = null;
     let resetCalled = false;
+    let stoppedProp = false;
     brushCtx.FolioTrackChartBrush.attach(mockCanvas, {
       getChart: () => mockChart,
       getSeries: () => mockSeries,
@@ -377,10 +382,23 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
       onResetRange: () => { resetCalled = true; }
     });
 
-    canvasListeners.mousedown({ button: 0, clientX: 100, clientY: 50, preventDefault() {} });
-    winListeners.mousemove({ clientX: 300 });
+    canvasListeners.mousedown({ button: 0, clientX: 100, clientY: 50, preventDefault() {}, stopPropagation() { stoppedProp = true; } });
+    winListeners.mousemove({ clientX: 300, clientY: 50 });
     winListeners.mouseup({});
+    assert.equal(stoppedProp, true, 'mousedown inside chartArea should stopPropagation so GridStack never intercepts');
     assert.deepEqual(selected, ['2026-02-01', '2026-04-01']);
+
+    // Horizontal touch drag zoom
+    selected = null;
+    canvasListeners.touchstart({ touches: [{ clientX: 5, clientY: 80 }] });
+    canvasListeners.touchmove({ touches: [{ clientX: 295, clientY: 82 }], preventDefault() {}, stopPropagation() {} });
+    canvasListeners.touchend({});
+    assert.deepEqual(selected, ['2026-01-01', '2026-04-01'], 'Touch horizontal swipe should zoom into selected period');
+
+    // Ctrl/Meta + wheel pinch zoom in & zoom out
+    selected = null;
+    canvasListeners.wheel({ ctrlKey: true, deltaY: -100, clientX: 200, clientY: 80, preventDefault() {}, stopPropagation() {} });
+    assert.ok(Array.isArray(selected) && selected[0] <= '2026-02-01' && selected[1] >= '2026-04-01', 'Pinch/Ctrl+wheel zoom-in should narrow period around cursor');
 
     canvasListeners.dblclick();
     assert.equal(resetCalled, true);

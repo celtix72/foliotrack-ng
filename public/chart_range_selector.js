@@ -1,6 +1,6 @@
 /**
- * Shared horizontal mouse drag-to-select date range controller & Chart.js plugin
- * for FolioTrack performance charts.
+ * Shared horizontal drag-to-select date range & pinch-zoom controller + Chart.js plugin
+ * for FolioTrack performance charts (Desktop mouse, Touch/Mobile, Trackpad pinch).
  */
 (function (global) {
   function pixelToSeriesIndex(chart, pixelX, seriesLen) {
@@ -80,7 +80,7 @@
   }
 
   /**
-   * Attaches non-duplicating mouse drag selection handlers onto a chart canvas.
+   * Attaches non-duplicating mouse, touch, and pinch/ctrl+wheel selection handlers onto a chart canvas.
    * Returns a Chart.js plugin to pass into the chart instance's plugins array.
    */
   function attach(canvas, config) {
@@ -91,59 +91,61 @@
         dragging: false,
         startX: 0,
         curX: 0,
+        touchCandidate: false,
+        touchStartX: 0,
+        touchStartY: 0,
+        lastTapAt: 0,
+        wheelTimer: null,
         getChart: config.getChart,
         getSeries: config.getSeries,
         onSelectRange: config.onSelectRange,
         onResetRange: config.onResetRange
       };
 
-      canvas.style.cursor = 'crosshair';
+      if (canvas.style) {
+        canvas.style.cursor = 'crosshair';
+        canvas.style.touchAction = 'pan-y';
+      }
       if (!canvas.getAttribute('title')) {
         canvas.setAttribute('title', 'Trascina con il mouse per selezionare un periodo; doppio clic per ripristinare');
       }
 
-      const toCanvasX = (clientX) => {
+      const toCanvasPoint = (clientX, clientY) => {
         const rect = canvas.getBoundingClientRect();
-        return clientX - rect.left;
+        return {
+          x: clientX - rect.left,
+          y: clientY - rect.top
+        };
       };
 
-      canvas.addEventListener('mousedown', (e) => {
-        if (e.button !== 0) return;
-        const chart = typeof state.getChart === 'function' ? state.getChart() : null;
-        const series = typeof state.getSeries === 'function' ? state.getSeries() : [];
-        if (!chart || !chart.chartArea || !Array.isArray(series) || series.length < 2) return;
+      const isNearPlotArea = (x, y, area) => {
+        if (!area) return false;
+        const tolX = 14;
+        const tolY = 10;
+        return x >= area.left - tolX && x <= area.right + tolX && y >= area.top - tolY && y <= area.bottom + tolY;
+      };
 
-        const x = toCanvasX(e.clientX);
-        const y = e.clientY - canvas.getBoundingClientRect().top;
-        const area = chart.chartArea;
-        if (x < area.left || x > area.right || y < area.top || y > area.bottom) return;
+      const clampPlotX = (x, area) => Math.max(area.left, Math.min(area.right, x));
 
-        e.preventDefault();
-        state.dragging = true;
-        state.startX = x;
-        state.curX = x;
-        chart.draw();
-      });
+      const safeRedraw = (chart) => {
+        if (!chart) return;
+        try {
+          chart.draw();
+        } catch (_) {
+          // Ignore transient draw calls during chart teardown/resize
+        }
+      };
 
-      global.addEventListener('mousemove', (e) => {
-        if (!state.dragging) return;
-        const chart = typeof state.getChart === 'function' ? state.getChart() : null;
-        if (!chart || !chart.chartArea) return;
-        const area = chart.chartArea;
-        state.curX = Math.max(area.left, Math.min(area.right, toCanvasX(e.clientX)));
-        chart.draw();
-      });
-
-      global.addEventListener('mouseup', () => {
+      const commitSelection = () => {
         if (!state.dragging) return;
         state.dragging = false;
         const chart = typeof state.getChart === 'function' ? state.getChart() : null;
         const series = typeof state.getSeries === 'function' ? state.getSeries() : [];
         const dx = Math.abs(state.curX - state.startX);
 
-        if (chart) chart.draw();
+        safeRedraw(chart);
 
-        if (dx >= 10 && chart && Array.isArray(series) && series.length >= 2) {
+        if (dx >= 8 && chart && Array.isArray(series) && series.length >= 2) {
           const i1 = pixelToSeriesIndex(chart, state.startX, series.length);
           const i2 = pixelToSeriesIndex(chart, state.curX, series.length);
           const startIdx = Math.min(i1, i2);
@@ -154,7 +156,175 @@
             }
           }
         }
+      };
+
+      canvas.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return;
+        const chart = typeof state.getChart === 'function' ? state.getChart() : null;
+        const series = typeof state.getSeries === 'function' ? state.getSeries() : [];
+        if (!chart || !chart.chartArea || !Array.isArray(series) || series.length < 2) return;
+
+        const pt = toCanvasPoint(e.clientX, e.clientY);
+        const area = chart.chartArea;
+        if (!isNearPlotArea(pt.x, pt.y, area)) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        const clampedX = clampPlotX(pt.x, area);
+        state.dragging = true;
+        state.startX = clampedX;
+        state.curX = clampedX;
+        safeRedraw(chart);
       });
+
+      const onGlobalMouseMove = (e) => {
+        if (!state.dragging) return;
+        if (canvas.isConnected === false) {
+          state.dragging = false;
+          return;
+        }
+        const chart = typeof state.getChart === 'function' ? state.getChart() : null;
+        if (!chart || !chart.chartArea) return;
+        const pt = toCanvasPoint(e.clientX, e.clientY);
+        state.curX = clampPlotX(pt.x, chart.chartArea);
+        safeRedraw(chart);
+      };
+
+      const onGlobalMouseUp = () => {
+        if (!state.dragging) return;
+        if (canvas.isConnected === false) {
+          state.dragging = false;
+          return;
+        }
+        commitSelection();
+      };
+
+      const onGlobalKeyDown = (e) => {
+        if (e.key === 'Escape' && state.dragging) {
+          state.dragging = false;
+          state.touchCandidate = false;
+          const chart = typeof state.getChart === 'function' ? state.getChart() : null;
+          safeRedraw(chart);
+        }
+      };
+
+      global.addEventListener('mousemove', onGlobalMouseMove);
+      global.addEventListener('mouseup', onGlobalMouseUp);
+      if (typeof global.addEventListener === 'function') {
+        global.addEventListener('keydown', onGlobalKeyDown);
+      }
+
+      // Touch support (mobile / tablet horizontal swipe to select range, double-tap to reset)
+      canvas.addEventListener('touchstart', (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const chart = typeof state.getChart === 'function' ? state.getChart() : null;
+        const series = typeof state.getSeries === 'function' ? state.getSeries() : [];
+        if (!chart || !chart.chartArea || !Array.isArray(series) || series.length < 2) return;
+
+        const t = e.touches[0];
+        const pt = toCanvasPoint(t.clientX, t.clientY);
+        const area = chart.chartArea;
+        if (!isNearPlotArea(pt.x, pt.y, area)) return;
+
+        state.touchCandidate = true;
+        state.touchStartX = clampPlotX(pt.x, area);
+        state.touchStartY = pt.y;
+      }, { passive: true });
+
+      canvas.addEventListener('touchmove', (e) => {
+        if ((!state.touchCandidate && !state.dragging) || !e.touches || e.touches.length !== 1) return;
+        const chart = typeof state.getChart === 'function' ? state.getChart() : null;
+        if (!chart || !chart.chartArea) return;
+
+        const t = e.touches[0];
+        const pt = toCanvasPoint(t.clientX, t.clientY);
+        const dx = pt.x - state.touchStartX;
+        const dy = pt.y - state.touchStartY;
+
+        if (!state.dragging) {
+          if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+            state.touchCandidate = false;
+            return;
+          }
+          if (Math.abs(dx) >= 8 && Math.abs(dx) >= Math.abs(dy)) {
+            state.dragging = true;
+            state.startX = state.touchStartX;
+            state.curX = clampPlotX(pt.x, chart.chartArea);
+            if (typeof e.preventDefault === 'function') e.preventDefault();
+            if (typeof e.stopPropagation === 'function') e.stopPropagation();
+            safeRedraw(chart);
+          }
+        } else {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          state.curX = clampPlotX(pt.x, chart.chartArea);
+          safeRedraw(chart);
+        }
+      }, { passive: false });
+
+      canvas.addEventListener('touchend', () => {
+        const wasCandidate = state.touchCandidate;
+        state.touchCandidate = false;
+        if (state.dragging) {
+          commitSelection();
+          return;
+        }
+        if (wasCandidate) {
+          const now = Date.now();
+          if (now - state.lastTapAt < 320) {
+            state.lastTapAt = 0;
+            if (typeof state.onResetRange === 'function') state.onResetRange();
+          } else {
+            state.lastTapAt = now;
+          }
+        }
+      });
+
+      canvas.addEventListener('touchcancel', () => {
+        state.touchCandidate = false;
+        if (state.dragging) {
+          state.dragging = false;
+          const chart = typeof state.getChart === 'function' ? state.getChart() : null;
+          safeRedraw(chart);
+        }
+      });
+
+      // Pinch-to-zoom (trackpad ctrlKey/metaKey + wheel) centered at cursor X
+      canvas.addEventListener('wheel', (e) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        const chart = typeof state.getChart === 'function' ? state.getChart() : null;
+        const series = typeof state.getSeries === 'function' ? state.getSeries() : [];
+        if (!chart || !chart.chartArea || !Array.isArray(series) || series.length < 3) return;
+
+        const pt = toCanvasPoint(e.clientX, e.clientY);
+        const area = chart.chartArea;
+        if (!isNearPlotArea(pt.x, pt.y, area)) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (state.wheelTimer) return;
+        state.wheelTimer = setTimeout(() => { state.wheelTimer = null; }, 120);
+
+        if (e.deltaY < 0) {
+          const centerIdx = pixelToSeriesIndex(chart, clampPlotX(pt.x, area), series.length);
+          const span = series.length - 1;
+          const newSpan = Math.max(2, Math.round(span * 0.65));
+          const ratio = span > 0 ? centerIdx / span : 0.5;
+          let startIdx = Math.round(centerIdx - newSpan * ratio);
+          startIdx = Math.max(0, Math.min(series.length - 1 - newSpan, startIdx));
+          const endIdx = Math.min(series.length - 1, startIdx + newSpan);
+          if (endIdx > startIdx && series[startIdx]?.date && series[endIdx]?.date) {
+            if (typeof state.onSelectRange === 'function') {
+              state.onSelectRange(series[startIdx].date, series[endIdx].date);
+            }
+          }
+        } else if (e.deltaY > 0) {
+          if (typeof state.onResetRange === 'function') {
+            state.onResetRange();
+          }
+        }
+      }, { passive: false });
 
       canvas.addEventListener('dblclick', () => {
         if (typeof state.onResetRange === 'function') {

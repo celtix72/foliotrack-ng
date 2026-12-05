@@ -1810,11 +1810,11 @@
           <!-- Middle Row: Timeframe Pills & Range Info -->
           <div class="flex items-center justify-between gap-1 py-1.5 shrink-0 overflow-hidden">
             <div class="flex items-center space-x-1 overflow-x-auto no-scrollbar py-0.5">
-              ${tfButtons}
               <button type="button" id="btn-reset-perf-range" data-action="reset-perf-range" title="Ripristina intervallo predefinito (o doppio clic sul grafico)" class="${isCustom ? '' : 'hidden '}px-2 py-0.5 sm:py-1 rounded-md text-[10px] font-mono font-bold bg-sky-600 text-white hover:bg-sky-700 transition shrink-0 flex items-center space-x-1 cursor-pointer shadow-xs">
                 <span id="perf-custom-range-lbl">${isCustom ? `${customHistoryRange.startDate} → ${customHistoryRange.endDate}` : ''}</span>
                 <span>✕</span>
               </button>
+              ${tfButtons}
             </div>
             <div class="text-[10px] sm:text-[11px] font-mono text-gray-400 shrink-0 text-right">
               <span id="perf-display-range-lbl">Per.: ${isCustom ? 'Pers.' : activeHistoryRange}</span>
@@ -4276,6 +4276,9 @@
         if (volEl) volEl.textContent = 'Vol: 0.0%';
       }
 
+      const liveCanvas = document.getElementById('chart-performance');
+      if (!liveCanvas || liveCanvas.isConnected === false) return;
+
       if (activeCharts['chart-performance']) {
         activeCharts['chart-performance'].destroy();
         delete activeCharts['chart-performance'];
@@ -4310,8 +4313,8 @@
       const primaryColor = isMetricVol ? '#06b6d4' : (isPositiveOverall ? '#10b981' : '#f43f5e');
       const fillGradientColor = isMetricVol ? 'rgba(6, 182, 212, 0.20)' : (isPositiveOverall ? 'rgba(16, 185, 129, 0.22)' : 'rgba(244, 63, 94, 0.22)');
 
-      const ctx = canvas.getContext('2d');
-      const gradient = ctx.createLinearGradient(0, 0, 0, canvas.clientHeight || 200);
+      const ctx = liveCanvas.getContext('2d');
+      const gradient = ctx.createLinearGradient(0, 0, 0, liveCanvas.clientHeight || 200);
       gradient.addColorStop(0, fillGradientColor);
       gradient.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
 
@@ -4505,7 +4508,7 @@
       }
 
       const chartBrushPlugin = (typeof FolioTrackChartBrush !== 'undefined')
-        ? FolioTrackChartBrush.attach(canvas, {
+        ? FolioTrackChartBrush.attach(liveCanvas, {
             getChart: () => activeCharts['chart-performance'],
             getSeries: () => series,
             onSelectRange: (startDate, endDate) => {
@@ -4524,7 +4527,7 @@
       if (hasFlowMarkers) activePlugins.push(cashFlowMarkersPlugin);
       if (chartBrushPlugin) activePlugins.push(chartBrushPlugin);
 
-      activeCharts['chart-performance'] = new Chart(canvas, {
+      activeCharts['chart-performance'] = new Chart(liveCanvas, {
         type: 'line',
         plugins: activePlugins,
         data: {
