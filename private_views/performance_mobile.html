@@ -218,6 +218,22 @@
       <!-- Populated dynamically by public/dashboard.js -->
     </div>
 
+    <!-- Performance & Drawdown Curve Card -->
+    <div class="mt-3 signature-card p-4 space-y-2 mx-0.5">
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <div class="flex items-center space-x-2 min-w-0">
+          <span class="font-bold text-gray-900 dark:text-white">Rendimento & Drawdown</span>
+          <button id="mResetPerfRangeBtn" type="button" class="hidden px-2 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono font-bold truncate">
+            <span id="mPerfCustomRangeLbl"></span> ✕
+          </button>
+        </div>
+        <span id="mMaxDdBadge" class="text-[10px] font-mono font-bold text-rose-500 shrink-0">-0.0%</span>
+      </div>
+      <div class="h-44 relative w-full">
+        <canvas id="mPerformanceChart"></canvas>
+      </div>
+    </div>
+
     <!-- Desktop Switcher Link -->
     <div class="mt-3 signature-card p-3 flex items-center justify-between text-xs font-mono mx-0.5">
       <span class="text-gray-500 dark:text-gray-400">Vista Tablet / Desktop:</span>
@@ -300,7 +316,10 @@
   <script src="/header_indices.js"></script>
   <script src="/transaction_modal.js"></script>
   <script src="/asset_drawer.js?v=20261114_01"></script>
-  <script src="/dashboard.js?v=20261118_02"></script>
+  <script src="/chart_cashflows.js"></script>
+  <script src="/chart_range_selector.js"></script>
+  <script src="/cumulative_drawdown_chart.js"></script>
+  <script src="/dashboard.js?v=20261205_01"></script>
 </body>
 </html>
 

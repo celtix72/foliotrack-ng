@@ -182,22 +182,6 @@
       <div id="mDividendChartLegend" class="flex flex-wrap items-center justify-around gap-1.5 pt-2 border-t border-gray-100 dark:border-white/5 font-mono text-[10px]"></div>
     </div>
 
-    <!-- Performance & Drawdown Curve Card -->
-    <div class="signature-card p-4 space-y-2">
-      <div class="flex items-center justify-between gap-2 text-xs">
-        <div class="flex items-center space-x-2 min-w-0">
-          <span class="font-bold text-gray-900 dark:text-white">Rendimento & Drawdown</span>
-          <button id="mResetPerfRangeBtn" type="button" onclick="resetMobilePerfRange()" class="hidden px-2 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono font-bold truncate">
-            <span id="mPerfCustomRangeLbl"></span> ✕
-          </button>
-        </div>
-        <span id="mMaxDdBadge" class="text-[10px] font-mono font-bold text-rose-500 shrink-0">-0.0%</span>
-      </div>
-      <div class="h-44 relative w-full">
-        <canvas id="mPerformanceChart"></canvas>
-      </div>
-    </div>
-
     <!-- Zainetto Fiscale Card List -->
     <div class="signature-card p-4 space-y-3">
       <div class="flex items-center justify-between">
@@ -219,38 +203,10 @@
 
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
-  <script src="/chart_cashflows.js"></script>
-  <script src="/chart_range_selector.js"></script>
   <script src="/header_indices.js"></script>
 
   <script>
     let mIncomeChart = null;
-    let mPerfChart = null;
-    let customMobilePerfRange = null;
-
-    function resetMobilePerfRange() {
-      if (!customMobilePerfRange) return;
-      customMobilePerfRange = null;
-      loadMobilePerfOnly();
-    }
-
-    async function loadMobilePerfOnly() {
-      const pId = document.getElementById('mPortfolioSelect').value;
-      let perfUrl = '/api/history/performance?range=1Y';
-      if (pId && pId !== 'all') perfUrl += `&portfolioId=${pId}`;
-      if (customMobilePerfRange && customMobilePerfRange.startDate && customMobilePerfRange.endDate) {
-        perfUrl += `&startDate=${encodeURIComponent(customMobilePerfRange.startDate)}&endDate=${encodeURIComponent(customMobilePerfRange.endDate)}`;
-      }
-      try {
-        const perfRes = await fetch(perfUrl).then(r => r.json());
-        if (perfRes.success && perfRes.series) {
-          document.getElementById('mMaxDdBadge').textContent = `-${(perfRes.maxDrawdown || 0).toFixed(1)}%`;
-          renderMobilePerformanceChart(perfRes.series, perfRes.cashFlows || [], pId);
-        }
-      } catch (err) {
-        console.warn(err);
-      }
-    }
 
     const fmtEur = (v) => '€ ' + Math.round(Number(v) || 0).toLocaleString('it-IT', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
     const fmtPct = (v) => (Number(v) || 0).toFixed(1) + '%';
@@ -279,22 +235,16 @@
     async function loadData() {
       const pId = document.getElementById('mPortfolioSelect').value;
       let incomeUrl = '/api/dividends/income-summary';
-      let perfUrl = '/api/history/performance?range=1Y';
-      if (customMobilePerfRange && customMobilePerfRange.startDate && customMobilePerfRange.endDate) {
-        perfUrl += `&startDate=${encodeURIComponent(customMobilePerfRange.startDate)}&endDate=${encodeURIComponent(customMobilePerfRange.endDate)}`;
-      }
       let taxUrl = '/api/taxes/zainetto';
 
       if (pId && pId !== 'all') {
         incomeUrl += `?portfolioId=${pId}`;
-        perfUrl += `&portfolioId=${pId}`;
         taxUrl += `?portfolioId=${pId}`;
       }
 
       try {
-        const [incRes, perfRes, taxRes] = await Promise.all([
+        const [incRes, taxRes] = await Promise.all([
           fetch(incomeUrl).then(r => r.json()),
-          fetch(perfUrl).then(r => r.json()),
           fetch(taxUrl).then(r => r.json())
         ]);
 
@@ -313,11 +263,6 @@
           }
 
           renderMobileIncomeChart(s.byMonth);
-        }
-
-        if (perfRes.success && perfRes.series) {
-          document.getElementById('mMaxDdBadge').textContent = `-${(perfRes.maxDrawdown || 0).toFixed(1)}%`;
-          renderMobilePerformanceChart(perfRes.series, perfRes.cashFlows || [], pId);
         }
 
         if (taxRes.success && taxRes.summary) {
@@ -429,112 +374,6 @@
                 callback: (v) => '€ ' + (v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v)
               }
             }
-          }
-        }
-      });
-    }
-
-    function renderMobilePerformanceChart(series, cashFlows = [], selectedPId = 'all') {
-      const canvas = document.getElementById('mPerformanceChart');
-      if (!canvas) return;
-
-      const labels = series.map(s => s.date ? s.date.slice(5) : '');
-      const values = series.map(s => s.totalValue);
-
-      const flowOverlay = window.FolioTrackCashFlows
-        ? window.FolioTrackCashFlows.buildOverlay(series, cashFlows, { isMobile: true, yAxisID: 'y' })
-        : { hasMarkers: false, dataset: null, plugin: null, formatTooltipLines: () => null };
-
-      if (mPerfChart) mPerfChart.destroy();
-      const isDark = document.documentElement.classList.contains('dark');
-      const datasets = [{
-        label: 'Valore NAV (€)',
-        data: values,
-        borderColor: '#10b981',
-        borderWidth: 2,
-        pointRadius: 0,
-        pointHoverRadius: 4,
-        fill: true,
-        backgroundColor: 'rgba(16, 185, 129, 0.08)',
-        order: 2
-      }];
-      if (flowOverlay.hasMarkers && flowOverlay.dataset) {
-        datasets.push(flowOverlay.dataset);
-      }
-
-      const resetBtn = document.getElementById('mResetPerfRangeBtn');
-      const customLbl = document.getElementById('mPerfCustomRangeLbl');
-      if (resetBtn && customLbl) {
-        if (customMobilePerfRange && customMobilePerfRange.startDate && customMobilePerfRange.endDate) {
-          customLbl.textContent = `${customMobilePerfRange.startDate} → ${customMobilePerfRange.endDate}`;
-          resetBtn.classList.remove('hidden');
-        } else {
-          resetBtn.classList.add('hidden');
-        }
-      }
-
-      const brushPlugin = window.FolioTrackChartBrush
-        ? window.FolioTrackChartBrush.attach(canvas, {
-            getChart: () => mPerfChart,
-            getSeries: () => series,
-            onSelectRange: (startDate, endDate) => {
-              customMobilePerfRange = { startDate, endDate };
-              loadMobilePerfOnly();
-            },
-            onResetRange: () => {
-              resetMobilePerfRange();
-            }
-          })
-        : null;
-
-      const chartPlugins = [];
-      if (flowOverlay.hasMarkers && flowOverlay.plugin) chartPlugins.push(flowOverlay.plugin);
-      if (brushPlugin) chartPlugins.push(brushPlugin);
-
-      mPerfChart = new Chart(canvas, {
-        type: 'line',
-        plugins: chartPlugins,
-        data: {
-          labels,
-          datasets
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          interaction: {
-            intersect: false,
-            mode: 'index'
-          },
-          plugins: {
-            legend: { display: false },
-            tooltip: {
-              filter: (item) => item.raw !== null && item.raw !== undefined,
-              backgroundColor: isDark ? 'rgba(20, 20, 22, 0.95)' : 'rgba(255, 255, 255, 0.95)',
-              titleColor: isDark ? '#ffffff' : '#111827',
-              bodyColor: isDark ? '#d1d5db' : '#374151',
-              borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)',
-              borderWidth: 1,
-              padding: 8,
-              boxPadding: 3,
-              usePointStyle: true,
-              callbacks: {
-                title: (items) => {
-                  const idx = items[0]?.dataIndex;
-                  return series[idx] ? `Data: ${series[idx].date}` : '';
-                },
-                label: (ctx) => {
-                  const idx = ctx.dataIndex;
-                  if (ctx.dataset._isCashFlowOverlay) {
-                    return flowOverlay.formatTooltipLines(idx, !selectedPId || selectedPId === 'all');
-                  }
-                  return ` Valore: ${fmtEur(ctx.parsed.y || 0)}`;
-                }
-              }
-            }
-          },
-          scales: {
-            x: { grid: { display: false }, ticks: { maxTicksLimit: 5, font: { family: 'JetBrains Mono', size: 9 }, color: isDark ? '#9ca3af' : '#6b7280' } },
-            y: { grid: { color: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }, ticks: { font: { family: 'JetBrains Mono', size: 9 }, color: isDark ? '#9ca3af' : '#6b7280' } }
           }
         }
       });

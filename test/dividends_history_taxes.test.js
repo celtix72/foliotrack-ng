@@ -365,7 +365,7 @@ describe('Phase 8: Dividends, Income Projections, Portfolio Snapshots & Italian 
       assert.ok(html.includes('monthlyIncomeChart'));
       assert.ok(html.includes('dividendChartLegend'), 'Must contain dividendChartLegend for annual totals');
       assert.ok(html.includes('1 - Gen') && html.includes('12 - Dic'), 'Must define month 1-12 labels');
-      assert.ok(html.includes('performanceChart'));
+      assert.ok(!html.includes('id="performanceChart"') && !html.includes('Rendimento Cumulativo & Drawdown'), 'Rendimento Cumulativo & Drawdown must be moved to Performance');
       assert.ok(html.includes('taxLossesTbody'));
       assert.ok(html.includes('Zainetto Fiscale'));
     });
@@ -378,7 +378,7 @@ describe('Phase 8: Dividends, Income Projections, Portfolio Snapshots & Italian 
       const html = await res.text();
       assert.ok(html.includes('mMonthlyIncomeChart'));
       assert.ok(html.includes('mDividendChartLegend'), 'Must contain mobile dividendChartLegend for annual totals');
-      assert.ok(html.includes('mPerformanceChart'));
+      assert.ok(!html.includes('id="mPerformanceChart"') && !html.includes('Rendimento & Drawdown'), 'Mobile Rendimento & Drawdown must be moved to Performance');
       assert.ok(html.includes('mTaxLossesContainer'));
     });
   });

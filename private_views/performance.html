@@ -107,10 +107,34 @@
     </header>
 
     <!-- Main Content Container with GridStack Grid -->
-    <main class="flex-1 px-6 pb-12 pt-2">
+    <main class="flex-1 px-6 pb-12 pt-2 space-y-6">
       <!-- GridStack 12-Column Modular Container -->
       <div class="grid-stack">
         <!-- Rendered dynamically by public/dashboard.js -->
+      </div>
+
+      <!-- Historical Performance & Drawdown Curve -->
+      <div class="signature-card p-6 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h3 class="text-base font-bold text-gray-900 dark:text-white">Rendimento Cumulativo & Drawdown</h3>
+            <p class="text-xs text-gray-500 font-mono">Serie temporale del NAV e calo dal massimo storico (Max Drawdown: <span id="maxDdBadge" class="font-bold text-rose-500">0.0%</span>)</p>
+          </div>
+          <div class="flex flex-wrap items-center space-x-1 font-mono text-xs" id="perfRangeSelector">
+            <button data-range="1M" class="px-2.5 py-1 rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-white">1M</button>
+            <button data-range="3M" class="px-2.5 py-1 rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-white">3M</button>
+            <button data-range="6M" class="px-2.5 py-1 rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-white">6M</button>
+            <button data-range="1Y" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold">1Y</button>
+            <button data-range="ALL" class="px-2.5 py-1 rounded-lg text-gray-500 hover:text-gray-900 dark:hover:text-white">ALL</button>
+            <button id="resetPerfRangeBtn" type="button" class="hidden px-2.5 py-1 rounded-lg bg-sky-600 text-white font-bold flex items-center space-x-1 cursor-pointer" title="Ripristina intervallo predefinito (o doppio clic sul grafico)">
+              <span id="perfCustomRangeLbl"></span>
+              <span>✕</span>
+            </button>
+          </div>
+        </div>
+        <div class="h-64 relative w-full">
+          <canvas id="performanceChart"></canvas>
+        </div>
       </div>
     </main>
 
@@ -172,7 +196,10 @@
   <script src="/header_indices.js"></script>
   <script src="/transaction_modal.js"></script>
   <script src="/asset_drawer.js?v=20261114_01"></script>
-  <script src="/dashboard.js?v=20261118_02"></script>
+  <script src="/chart_cashflows.js"></script>
+  <script src="/chart_range_selector.js"></script>
+  <script src="/cumulative_drawdown_chart.js"></script>
+  <script src="/dashboard.js?v=20261205_01"></script>
 </body>
 </html>
 

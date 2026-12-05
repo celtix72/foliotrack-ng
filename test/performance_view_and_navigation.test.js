@@ -93,6 +93,9 @@ describe('Performance Menu & Dedicated Multi-Period Views', () => {
     assert.ok(text.includes('8 / 8'), 'Visible widgets count badge should initialize to 8 / 8');
     assert.ok(text.includes('id="app-sidebar"'), 'Must contain injected sidebar partial');
     assert.ok(text.includes('href="/performance"'), 'Sidebar in response must include /performance');
+    assert.ok(text.includes('Rendimento Cumulativo & Drawdown'), 'Desktop Performance view must include Rendimento Cumulativo & Drawdown');
+    assert.ok(text.includes('id="performanceChart"') && text.includes('id="perfRangeSelector"') && text.includes('id="maxDdBadge"'), 'Desktop Performance view must include performanceChart, range selector, and drawdown badge');
+    assert.ok(text.includes('/cumulative_drawdown_chart.js'), 'Desktop Performance view must load cumulative_drawdown_chart.js');
   });
 
   test('GET /performance?view=mobile serves mobile performance view with injected bottom nav', async () => {
@@ -108,6 +111,9 @@ describe('Performance Menu & Dedicated Multi-Period Views', () => {
     assert.ok(text.includes('8 / 8'), 'Mobile drawer badge should initialize to 8 / 8');
     assert.ok(text.includes('id="mobile-bottom-nav"'), 'Must contain injected mobile nav partial');
     assert.ok(text.includes('data-mobile-page="performance"'), 'Mobile nav in response must have performance item');
+    assert.ok(text.includes('Rendimento & Drawdown'), 'Mobile Performance view must include Rendimento & Drawdown');
+    assert.ok(text.includes('id="mPerformanceChart"') && text.includes('id="mMaxDdBadge"'), 'Mobile Performance view must include mPerformanceChart and drawdown badge');
+    assert.ok(text.includes('/cumulative_drawdown_chart.js'), 'Mobile Performance view must load cumulative_drawdown_chart.js');
   });
 
   test('GET / serves dashboard view with 18 widgets and DASH title', async () => {

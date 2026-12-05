@@ -302,6 +302,9 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     const dashJs = fs.readFileSync(path.join(__dirname, '../public/dashboard.js'), 'utf8');
     const histHtml = fs.readFileSync(path.join(__dirname, '../private_views/history.html'), 'utf8');
     const histMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/history_mobile.html'), 'utf8');
+    const perfHtml = fs.readFileSync(path.join(__dirname, '../private_views/performance.html'), 'utf8');
+    const perfMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/performance_mobile.html'), 'utf8');
+    const cumDdJs = fs.readFileSync(path.join(__dirname, '../public/cumulative_drawdown_chart.js'), 'utf8');
     const cashFlowsJs = fs.readFileSync(path.join(__dirname, '../public/chart_cashflows.js'), 'utf8');
     const rangeSelectorJs = fs.readFileSync(path.join(__dirname, '../public/chart_range_selector.js'), 'utf8');
 
@@ -312,8 +315,10 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     assert.ok(dashJs.includes('perfChartRequestSeq'), 'renderPerformanceChart must guard against out-of-order responses');
     assert.ok(dashJs.includes('_isCashFlowOverlay') && dashJs.includes('perfCashFlowMarkers'), 'Dashboard NAV chart must render cash-flow overlay and markers');
     assert.ok(dashJs.includes('FolioTrackChartBrush') && dashJs.includes('btn-reset-perf-range'), 'Dashboard performance chart must support mouse range selection & reset');
-    assert.ok(histHtml.includes('/chart_cashflows.js') && histHtml.includes('/chart_range_selector.js') && histHtml.includes('FolioTrackCashFlows.buildOverlay'), 'History desktop NAV chart must include cash-flow overlay and range selector');
-    assert.ok(histMobHtml.includes('/chart_cashflows.js') && histMobHtml.includes('/chart_range_selector.js') && histMobHtml.includes('FolioTrackCashFlows.buildOverlay'), 'History mobile NAV chart must include cash-flow overlay and range selector');
+    assert.ok(perfHtml.includes('/chart_cashflows.js') && perfHtml.includes('/chart_range_selector.js') && perfHtml.includes('/cumulative_drawdown_chart.js'), 'Performance desktop view must include cash-flow overlay, range selector, and cumulative drawdown script');
+    assert.ok(perfMobHtml.includes('/chart_cashflows.js') && perfMobHtml.includes('/chart_range_selector.js') && perfMobHtml.includes('/cumulative_drawdown_chart.js'), 'Performance mobile view must include cash-flow overlay, range selector, and cumulative drawdown script');
+    assert.ok(cumDdJs.includes('FolioTrackCashFlows.buildOverlay') && cumDdJs.includes('FolioTrackChartBrush.attach'), 'Cumulative drawdown chart controller must integrate cash-flow overlay and range brush');
+    assert.ok(!histHtml.includes('id="performanceChart"') && !histMobHtml.includes('id="mPerformanceChart"'), 'History views must no longer embed cumulative drawdown charts');
 
     const ctx = vm.createContext({ Intl });
     vm.runInContext(cashFlowsJs, ctx);

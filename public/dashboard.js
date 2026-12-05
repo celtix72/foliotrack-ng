@@ -4739,6 +4739,7 @@
       currentPerformanceMetrics = m;
       const activeView = getViewData(rawPortfolioData, selectedPortfolioId);
       updateWidgetContents(activeView);
+      window.dispatchEvent(new CustomEvent('foliotrack:performance-recalculated', { detail: { portfolioId: selectedPortfolioId } }));
 
       const twr1y = m.twr && m.twr['1Y'] !== undefined ? `${m.twr['1Y'] >= 0 ? '+' : ''}${m.twr['1Y']}%` : 'N/D';
       const xirrStr = m.xirr !== undefined ? `${m.xirr >= 0 ? '+' : ''}${m.xirr}%` : 'N/D';
