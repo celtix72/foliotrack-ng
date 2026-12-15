@@ -1004,7 +1004,7 @@
           }
 
           function renderPortfolioOpenPositionsHeaderSection(p) {
-            const { cur } = getPortfolioSummariesData(p);
+            const { cur, hist } = getPortfolioSummariesData(p);
             const curGrossColor = cur.grossGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
             const curNetColor = cur.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
 
@@ -1048,9 +1048,9 @@
                   </div>
                 </div>
 
-                <!-- Dati derivati esclusivamente dalle posizioni aperte -->
+                <!-- Dati derivati esclusivamente dalle posizioni aperte + liquidità -->
                 <div class="portfolio-summary-section p-3 rounded-xl bg-blue-500/[0.04] dark:bg-blue-500/[0.06] border border-blue-500/20 font-mono text-xs" data-section="current-assets-summary">
-                  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
                     <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
                       <span class="text-gray-400 text-[9px] uppercase block">Costo Posizioni Aperte</span>
                       <strong class="text-gray-900 dark:text-white">${formatMoney(cur.costBasis, p.currency)}</strong>
@@ -1077,6 +1077,10 @@
                       <strong class="${curNetColor}">${cur.netGain >= 0 ? '+' : ''}${formatMoney(cur.netGain, p.currency)}</strong>
                       <span class="block text-[9px] ${curNetColor}">${formatPercent(cur.netGainPercent)}</span>
                     </div>
+                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                      <span class="text-gray-400 text-[9px] uppercase block">Liquidità Cassa</span>
+                      <strong class="text-gray-900 dark:text-white">${formatMoney(hist.currentCash, p.currency)}</strong>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1087,41 +1091,14 @@
             const { hist } = getPortfolioSummariesData(p);
             const histGrossColor = hist.totalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
             const histNetColor = hist.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
-            const relColor = hist.realizedPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
-
-            const otherDeltaHtml = Math.abs(hist.otherCostsAndFx || 0) >= 0.5
-              ? `<div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                  <span class="text-gray-400 text-[9px] uppercase block">Commissioni/FX/Altro</span>
-                  <strong class="${hist.otherCostsAndFx >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}">${hist.otherCostsAndFx >= 0 ? '+' : ''}${formatMoney(hist.otherCostsAndFx, p.currency)}</strong>
-                </div>`
-              : '';
+            const totalTaxPaid = Number(hist.totalTaxes) || 0.0;
 
             return `
               <div class="mt-4 portfolio-summary-section p-3.5 rounded-xl bg-gray-50/95 dark:bg-white/[0.03] border border-gray-200 dark:border-white/10 font-mono text-xs space-y-2.5" data-section="historical-portfolio-summary">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 border-b border-gray-200/80 dark:border-white/10 pb-2">
                   <span class="text-gray-700 dark:text-gray-200 font-bold uppercase tracking-wider text-[11px]">🏛️ Posizione Complessiva & Totali Storici — ${p.name}</span>
-                  <span class="text-[10px] text-gray-500 dark:text-gray-400">Include liquidità, operazioni chiuse e dividendi/interessi dall'inizio</span>
                 </div>
-                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                    <span class="text-gray-400 text-[9px] uppercase block">Capitale Investito</span>
-                    <strong class="text-gray-900 dark:text-white">${formatMoney(hist.investedCapital, p.currency)}</strong>
-                  </div>
-                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                    <span class="text-gray-400 text-[9px] uppercase block">Liquidità Cassa</span>
-                    <strong class="text-gray-700 dark:text-gray-300">${formatMoney(hist.currentCash, p.currency)}</strong>
-                  </div>
-                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                    <span class="text-gray-400 text-[9px] uppercase block">Realizzato / Dividendi</span>
-                    <strong class="${relColor}">${hist.realizedPnl >= 0 ? '+' : ''}${formatMoney(hist.realizedPnl, p.currency)}</strong>
-                    <span class="block text-[9px] text-emerald-600 dark:text-emerald-400">Div: +${formatMoney(hist.totalDividends, p.currency)}</span>
-                  </div>
-                  ${otherDeltaHtml}
-                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                    <span class="text-gray-400 text-[9px] uppercase block">Patrimonio Lordo / Netto</span>
-                    <strong class="text-gray-900 dark:text-white">${formatMoney(hist.totalValue, p.currency)}</strong>
-                    <span class="block text-[9px] text-indigo-600 dark:text-indigo-400 font-bold">Netto: ${formatMoney(hist.netValue, p.currency)}</span>
-                  </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
                     <span class="text-gray-400 text-[9px] uppercase block">Gain Storico Lordo</span>
                     <strong class="${histGrossColor}">${hist.totalGain >= 0 ? '+' : ''}${formatMoney(hist.totalGain, p.currency)}</strong>
@@ -1131,6 +1108,14 @@
                     <span class="text-gray-400 text-[9px] uppercase block">Gain Storico Netto</span>
                     <strong class="${histNetColor}">${hist.netGain >= 0 ? '+' : ''}${formatMoney(hist.netGain, p.currency)}</strong>
                     <span class="block text-[9px] ${histNetColor}">${formatPercent(hist.netGainPercent)}</span>
+                  </div>
+                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                    <span class="text-gray-400 text-[9px] uppercase block">Dividendi</span>
+                    <strong class="text-emerald-600 dark:text-emerald-400">+${formatMoney(hist.totalDividends, p.currency)}</strong>
+                  </div>
+                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-amber-500/20">
+                    <span class="text-gray-400 text-[9px] uppercase block">TAX</span>
+                    <strong class="text-amber-600 dark:text-amber-400">${totalTaxPaid > 0 ? '-' : ''}${formatMoney(totalTaxPaid, p.currency)}</strong>
                   </div>
                 </div>
               </div>

@@ -624,7 +624,7 @@
           }
 
           function renderMobileOpenPositionsHeaderSection(p) {
-            const { cur } = getMobilePortfolioSummariesData(p);
+            const { cur, hist } = getMobilePortfolioSummariesData(p);
             const curGrossClass = cur.grossGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
             const curNetClass = cur.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
             const compLabel = (cur.compensatedFromLatent || cur.compensatedMinusvalenze || 0) > 0
@@ -639,7 +639,7 @@
                       <span class="text-sm font-bold text-gray-900 dark:text-white truncate">${p.name}</span>
                       <span class="px-1.5 py-0.2 rounded text-[8px] font-mono uppercase bg-emerald-500/10 text-emerald-600 font-bold">${p.type}</span>
                     </div>
-                    <span class="text-[10px] font-mono text-gray-400">${p.currency} • ${cur.assetCount} posizioni aperte</span>
+                    <span class="text-[10px] font-mono text-gray-400">${p.currency} • ${cur.assetCount} posizioni • Liquidità: <strong class="text-gray-700 dark:text-gray-200">${formatMoney(hist.currentCash, p.currency)}</strong></span>
                   </div>
                   <div class="text-right font-mono">
                     <div class="text-sm font-bold text-gray-900 dark:text-white">${formatMoney(cur.grossValue, p.currency)}</div>
@@ -667,21 +667,18 @@
             const { hist } = getMobilePortfolioSummariesData(p);
             const histGrossClass = hist.totalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
             const histNetClass = hist.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
-            const relClass = hist.realizedPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
+            const totalTaxPaid = Number(hist.totalTaxes) || 0.0;
 
             return `
               <div class="mt-2.5 portfolio-summary-section p-2.5 rounded-lg bg-gray-50 dark:bg-white/[0.03] border border-gray-200 dark:border-white/10 font-mono text-[10px] space-y-1.5" data-section="historical-portfolio-summary">
                 <div class="flex items-center justify-between font-bold text-gray-700 dark:text-gray-200 uppercase border-b border-gray-200/70 dark:border-white/10 pb-1">
-                  <span>🏛️ Posizione Complessiva & Storico</span>
-                  <span class="text-[9px] text-gray-400 font-normal">Dall'inizio</span>
+                  <span>🏛️ Posizione Complessiva & Totali Storici</span>
                 </div>
                 <div class="grid grid-cols-2 gap-1.5">
-                  <div><span class="text-gray-400 block text-[9px]">Cap. Investito</span><strong>${formatMoney(hist.investedCapital, p.currency)}</strong></div>
-                  <div class="text-right"><span class="text-gray-400 block text-[9px]">Liquidità</span><strong>${formatMoney(hist.currentCash, p.currency)}</strong></div>
-                  <div><span class="text-gray-400 block text-[9px]">Realizzato / Div.</span><strong class="${relClass}">${hist.realizedPnl >= 0 ? '+' : ''}${formatMoney(hist.realizedPnl, p.currency)}</strong> <span class="text-[9px] text-emerald-600">+${formatMoney(hist.totalDividends, p.currency)}</span></div>
-                  <div class="text-right"><span class="text-gray-400 block text-[9px]">Patrimonio Lordo / Netto</span><strong>${formatMoney(hist.totalValue, p.currency)}</strong> <span class="text-[9px] text-indigo-600">(${formatMoney(hist.netValue, p.currency)})</span></div>
-                  <div><span class="text-gray-400 block text-[9px]">Gain Stor. Lordo</span><strong class="${histGrossClass}">${hist.totalGain >= 0 ? '+' : ''}${formatMoney(hist.totalGain, p.currency)} (${formatPercent(hist.gainPercent)})</strong></div>
-                  <div class="text-right"><span class="text-gray-400 block text-[9px]">Gain Stor. Netto</span><strong class="${histNetClass}">${hist.netGain >= 0 ? '+' : ''}${formatMoney(hist.netGain, p.currency)} (${formatPercent(hist.netGainPercent)})</strong></div>
+                  <div><span class="text-gray-400 block text-[9px]">Gain Storico Lordo</span><strong class="${histGrossClass}">${hist.totalGain >= 0 ? '+' : ''}${formatMoney(hist.totalGain, p.currency)} (${formatPercent(hist.gainPercent)})</strong></div>
+                  <div class="text-right"><span class="text-gray-400 block text-[9px]">Gain Storico Netto</span><strong class="${histNetClass}">${hist.netGain >= 0 ? '+' : ''}${formatMoney(hist.netGain, p.currency)} (${formatPercent(hist.netGainPercent)})</strong></div>
+                  <div><span class="text-gray-400 block text-[9px]">Dividendi</span><strong class="text-emerald-600 dark:text-emerald-400">+${formatMoney(hist.totalDividends, p.currency)}</strong></div>
+                  <div class="text-right"><span class="text-gray-400 block text-[9px]">TAX</span><strong class="text-amber-600 dark:text-amber-400">${totalTaxPaid > 0 ? '-' : ''}${formatMoney(totalTaxPaid, p.currency)}</strong></div>
                 </div>
               </div>
             `;

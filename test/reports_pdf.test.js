@@ -671,6 +671,18 @@ describe('Reports & PDF Section under Strumenti (/reports & /api/reports)', () =
         amount: 20.00
       })
     });
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: pVerifyId,
+        type: 'TAX',
+        date: '2025-03-15',
+        commission: 0,
+        tax: 45.00,
+        amount: 45.00
+      })
+    });
 
     const repRes = await fetch(`${baseUrl}/api/reports/portfolio-data?portfolioId=${pVerifyId}`, {
       headers: { Authorization: `Bearer ${authToken}` }
@@ -699,6 +711,8 @@ describe('Reports & PDF Section under Strumenti (/reports & /api/reports)', () =
     assert.ok(hist, 'historicalSummary must be present');
     assert.strictEqual(hist.investedCapital, 10000);
     assert.strictEqual(hist.totalDividends, 100);
+    assert.strictEqual(hist.totalTaxes, 45);
+    assert.strictEqual(hist.totalFees, 20);
     assert.ok(Math.abs((cur.grossValue + hist.currentCash) - hist.totalValue) < 0.02);
     assert.ok(Math.abs((hist.totalValue - hist.investedCapital) - hist.totalGain) < 0.02);
     assert.ok(Math.abs((hist.totalGain - hist.estimatedTax) - hist.netGain) < 0.02);
@@ -756,6 +770,10 @@ describe('Reports & PDF Section under Strumenti (/reports & /api/reports)', () =
     }
     assert.ok(htmlDesk.indexOf('${renderPortfolioOpenPositionsHeaderSection(p)}') < htmlDesk.indexOf('${holdingsSectionsHtml}'), 'Desktop places open-positions header before holdings');
     assert.ok(htmlMob.indexOf('${renderMobileOpenPositionsHeaderSection(p)}') < htmlMob.indexOf('${holdingsRows}'), 'Mobile places open-positions header before holdings');
+    assert.ok(htmlDesk.includes('Liquidità Cassa') && htmlDesk.indexOf('Liquidità Cassa') < htmlDesk.indexOf('data-section="historical-portfolio-summary"'), 'Desktop shows liquidità in top section, not historical footer');
+    const deskHistBlock = htmlDesk.slice(htmlDesk.indexOf('data-section="historical-portfolio-summary"'), htmlDesk.indexOf('function renderPortfolioOpenPositionsHeaderSection') > -1 ? undefined : htmlDesk.indexOf('data.portfolios.forEach'));
+    assert.ok(deskHistBlock.includes('Gain Storico Lordo') && deskHistBlock.includes('Gain Storico Netto') && deskHistBlock.includes('Dividendi') && deskHistBlock.includes('TAX'), 'Desktop historical footer includes the 4 requested fields');
+    assert.ok(!deskHistBlock.includes('Liquidità Cassa') && !deskHistBlock.includes('Capitale Investito'), 'Desktop historical footer keeps only Gain Storico Lordo, Gain Storico Netto, Dividendi, and TAX');
     assert.ok(pdfJs.includes('.portfolio-summary-section'), 'pdf_report.js must preserve .portfolio-summary-section across PDF pages');
   });
 

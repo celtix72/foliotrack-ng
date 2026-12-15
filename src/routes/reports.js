@@ -192,6 +192,8 @@ router.get('/portfolio-data', (req, res) => {
     const unPnl = Number(metrics.unrealizedPnl) || 0.0;
     const relPnl = Number(metrics.realizedPnl) || 0.0;
     const dividends = Number(metrics.totalDividends) || 0.0;
+    const taxesPaid = Number(metrics.totalTaxes) || 0.0;
+    const feesPaid = Number(metrics.totalFees) || 0.0;
     const historicalTotalGain = totalVal - invCap;
     const otherCostsAndFx = historicalTotalGain - (unPnl + relPnl + dividends);
     const historicalGainPercent = invCap > 0 ? (historicalTotalGain / invCap) * 100.0 : 0.0;
@@ -538,6 +540,8 @@ router.get('/portfolio-data', (req, res) => {
       unrealizedPnl: unPnl,
       realizedPnl: relPnl,
       totalDividends: dividends,
+      totalTaxes: taxesPaid,
+      totalFees: feesPaid,
       otherCostsAndFx: Math.round(otherCostsAndFx * 100) / 100,
       totalGain: historicalTotalGain,
       gainPercent: historicalGainPercent,
@@ -567,6 +571,8 @@ router.get('/portfolio-data', (req, res) => {
       unrealizedPnl: unPnl,
       realizedPnl: relPnl,
       totalDividends: dividends,
+      totalTaxes: taxesPaid,
+      totalFees: feesPaid,
       otherCostsAndFx: Math.round(otherCostsAndFx * 100) / 100,
       totalGain: historicalTotalGain,
       gainPercent: historicalGainPercent,

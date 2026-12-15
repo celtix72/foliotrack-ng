@@ -245,6 +245,8 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
   let netDeposits = Number(initialCash) || 0.0;
   let totalDividends = 0.0;
   let realizedPnl = 0.0;
+  let totalTaxes = 0.0;
+  let totalFees = 0.0;
 
   // Track realized closed/partial positions from SELL operations
   const realizedPositions = [];
@@ -548,6 +550,11 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
       case 'TAX': {
         const feeAmount = specifiedAmount > 0 ? specifiedAmount : commission + tax;
         currentCash -= feeAmount;
+        if (type === 'TAX') {
+          totalTaxes += feeAmount;
+        } else {
+          totalFees += feeAmount;
+        }
         break;
       }
 
@@ -877,6 +884,8 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
     unrealizedPnlPercent: totalUnrealizedPnlPercent,
     unrealizedPnLPercent: totalUnrealizedPnlPercent,
     totalDividends,
+    totalTaxes,
+    totalFees,
     assetCount: holdings.length,
     dayPnl: totalDayPnl,
     dayPnlPercent: totalDayPnlPercent,
