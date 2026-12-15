@@ -308,11 +308,14 @@ describe('Admin Password Auth Toggle & User-Specific Invite Token Authentication
     const settingsHtml = fs.readFileSync(path.join(__dirname, '../private_views/settings.html'), 'utf8');
     const settingsMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/settings_mobile.html'), 'utf8');
     const settingsJs = fs.readFileSync(path.join(__dirname, '../public/settings.js'), 'utf8');
+    const styleCss = fs.readFileSync(path.join(__dirname, '../public/dist/style.css'), 'utf8');
 
     assert.ok(loginHtml.includes('/api/auth/config') && loginHtml.includes('/api/auth/token-login'));
     assert.ok(loginHtml.includes('PASSWORD_LOGIN_LAN_ONLY') && loginHtml.includes('passwordLoginAllowedForClient'));
     assert.ok(loginHtml.includes('tokenLoginForm') && loginHtml.includes('extractInviteFromLocation'));
     assert.ok(settingsHtml.includes('admin-auth-section') && settingsHtml.includes('admin-password-login-toggle') && settingsHtml.includes('admin-password-lan-only-toggle'));
+    assert.ok(settingsHtml.includes('id="btn-admin-create-token"') && settingsMobHtml.includes('id="btn-admin-create-token-m"'));
+    assert.ok(styleCss.includes('bg-sky-600'), 'Compiled CSS must include bg-sky-600 so admin token buttons are clearly visible');
     assert.ok(settingsMobHtml.includes('admin-auth-section-m') && settingsMobHtml.includes('admin-password-login-toggle-m') && settingsMobHtml.includes('admin-password-lan-only-toggle-m'));
     assert.ok(settingsJs.includes('/api/auth/admin/settings') && settingsJs.includes('/api/auth/admin/tokens') && settingsJs.includes('passwordLoginLanOnly'));
   });
