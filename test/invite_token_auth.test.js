@@ -110,7 +110,7 @@ describe('Admin Password Auth Toggle & User-Specific Invite Token Authentication
     assert.equal(data.user.username, 'marco_viewer');
     assert.equal(data.user.role, 'viewer');
     assert.ok(data.token && data.token.startsWith('ftk_') && data.token.length >= 40);
-    assert.ok(data.inviteUrl.includes('/login.html#invite=ftk_'));
+    assert.ok(data.inviteUrl.startsWith('https://') && data.inviteUrl.includes('/login.html#invite=ftk_'), 'Invite URL must always use HTTPS even from local HTTP');
 
     viewerUserId = data.user.id;
     viewerTokenRaw = data.token;
@@ -395,5 +395,66 @@ describe('Admin Password Auth Toggle & User-Specific Invite Token Authentication
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
       body: JSON.stringify({ passwordLoginLanOnly: true })
     });
+  });
+
+  test('10. Invite links always enforce HTTPS and resolve configured public FQDN (with env fallback)', async () => {
+    // Reject malformed FQDN
+    const badFqdnRes = await fetch(`${baseUrl}/api/auth/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ publicInviteFqdn: 'http:///bad-path' })
+    });
+    assert.equal(badFqdnRes.status, 400);
+
+    // Normalize bare / http FQDN into https://<host>
+    const setFqdnRes = await fetch(`${baseUrl}/api/auth/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ publicInviteFqdn: 'http://foliotrack.casa-esempio.it:8443/' })
+    });
+    assert.equal(setFqdnRes.status, 200);
+    const setFqdnData = await setFqdnRes.json();
+    assert.equal(setFqdnData.settings.publicInviteFqdn, 'https://foliotrack.casa-esempio.it:8443');
+
+    // Newly generated token uses https://<FQDN>/login.html#invite=...
+    const fqdnTokRes = await fetch(`${baseUrl}/api/auth/admin/tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ userId: adminUserId, label: 'Remote FQDN Test', expiresInDays: 7 })
+    });
+    assert.equal(fqdnTokRes.status, 201);
+    const fqdnTokData = await fqdnTokRes.json();
+    assert.equal(fqdnTokData.fqdnConfigured, true);
+    assert.ok(
+      fqdnTokData.inviteUrl.startsWith('https://foliotrack.casa-esempio.it:8443/login.html#invite=ftk_'),
+      `Expected HTTPS FQDN URL, got: ${fqdnTokData.inviteUrl}`
+    );
+
+    // Clear DB setting and verify ALLOWED_ORIGINS FQDN fallback also builds https://
+    await fetch(`${baseUrl}/api/auth/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ publicInviteFqdn: '' })
+    });
+    const prevAllowed = process.env.ALLOWED_ORIGINS;
+    process.env.ALLOWED_ORIGINS = 'http://localhost:3000,https://finance.esempio.org';
+    try {
+      const envTokRes = await fetch(`${baseUrl}/api/auth/admin/tokens`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ userId: adminUserId, label: 'Env Fallback Test', expiresInDays: 7 })
+      });
+      const envTokData = await envTokRes.json();
+      assert.equal(envTokData.fqdnConfigured, true);
+      assert.ok(envTokData.inviteUrl.startsWith('https://finance.esempio.org/login.html#invite=ftk_'));
+    } finally {
+      if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
+      else process.env.ALLOWED_ORIGINS = prevAllowed;
+    }
+
+    // Settings UI includes FQDN inputs
+    const settingsHtml = fs.readFileSync(path.join(__dirname, '../private_views/settings.html'), 'utf8');
+    const settingsMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/settings_mobile.html'), 'utf8');
+    assert.ok(settingsHtml.includes('id="admin-invite-fqdn"') && settingsMobHtml.includes('id="admin-invite-fqdn-m"'));
   });
 });

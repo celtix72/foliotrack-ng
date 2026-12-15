@@ -2,7 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { db, isPasswordLoginEnabled, isPasswordLoginLanOnly, setSystemSetting } = require('../db');
+const { db, getSystemSetting, isPasswordLoginEnabled, isPasswordLoginLanOnly, setSystemSetting } = require('../db');
 const { hashToken } = require('../crypto');
 const { requireAuth, requireRole, JWT_SECRET } = require('../middlewares/authMiddleware');
 const { strictLoginLimiter, credentialChangeLimiter, isRequestHttps, getRequestNetworkInfo } = require('../middlewares/securityMiddleware');
@@ -12,6 +12,48 @@ const router = express.Router();
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const INVITE_TOKEN_PREFIX = 'ftk_';
+
+/**
+ * Normalizes a domain/FQDN or URL into a canonical HTTPS origin (`https://host[:port]`).
+ * Rejects bare paths or malformed values; upgrades `http://` to `https://`.
+ * @param {string} raw
+ * @returns {string} Canonical `https://...` origin, or `''` if blank.
+ */
+function normalizeHttpsOrigin(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/\s/.test(trimmed) || /^https?:\/\/\//i.test(trimmed) || trimmed.startsWith('/')) {
+    throw new Error('FQDN non valido');
+  }
+  let candidate = trimmed;
+  if (/^http:\/\//i.test(candidate)) {
+    candidate = `https://${candidate.slice(7)}`;
+  } else if (!/^https:\/\//i.test(candidate)) {
+    candidate = `https://${candidate}`;
+  }
+  const parsed = new URL(candidate);
+  if (!parsed.hostname || /\s/.test(parsed.hostname)) {
+    throw new Error('FQDN non valido');
+  }
+  return `https://${parsed.host}`;
+}
+
+/**
+ * Returns true if a hostname (with optional :port) is a real FQDN rather than localhost/raw IP.
+ * @param {string} hostWithPort
+ * @returns {boolean}
+ */
+function isFqdnHost(hostWithPort) {
+  const raw = String(hostWithPort || '').trim().toLowerCase();
+  if (!raw) return false;
+  const hostname = raw.startsWith('[')
+    ? raw.slice(1, raw.indexOf(']') > 0 ? raw.indexOf(']') : raw.length)
+    : raw.split(':')[0];
+  if (!hostname || hostname === 'localhost' || hostname === '::1') return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname)) return false;
+  if (hostname.includes(':')) return false;
+  return hostname.includes('.');
+}
 
 /**
  * Generates a high-entropy 256-bit URL-safe invite/auth token.
@@ -73,12 +115,76 @@ function getInviteTokenStatus(row, nowMs = Date.now()) {
 }
 
 /**
- * Builds the invite URL using URL fragment (#invite=...) so the secret is never sent in HTTP Referer or server logs.
+ * Builds the invite URL using HTTPS + configured FQDN (always https://, never http://)
+ * and URL fragment (#invite=...) so the secret is never sent in HTTP Referer or server logs.
+ *
+ * @param {import('express').Request} req
+ * @param {string} rawToken
+ * @param {string|null} [overrideFqdn=null]
+ * @returns {{ inviteUrl: string, fqdnConfigured: boolean, origin: string }}
  */
-function resolveInviteUrl(req, rawToken) {
-  const protocol = isRequestHttps(req) ? 'https' : (req.protocol || 'http');
-  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
-  return `${protocol}://${host}/login.html#invite=${encodeURIComponent(rawToken)}`;
+function resolveInviteUrlInfo(req, rawToken, overrideFqdn = null) {
+  let origin = '';
+  let fqdnConfigured = false;
+
+  const candidates = [
+    overrideFqdn,
+    getSystemSetting('public_invite_fqdn', ''),
+    process.env.PUBLIC_FQDN,
+    process.env.APP_URL,
+    process.env.PUBLIC_URL
+  ];
+
+  for (const cand of candidates) {
+    if (!cand || !String(cand).trim()) continue;
+    try {
+      origin = normalizeHttpsOrigin(cand);
+      if (origin) {
+        fqdnConfigured = true;
+        break;
+      }
+    } catch {
+      // Ignore malformed env candidate
+    }
+  }
+
+  // Fallback 1: check ALLOWED_ORIGINS for a configured non-local FQDN domain
+  if (!origin && process.env.ALLOWED_ORIGINS) {
+    const allowedList = process.env.ALLOWED_ORIGINS.split(',').map(s => s.trim()).filter(Boolean);
+    for (const item of allowedList) {
+      try {
+        const norm = normalizeHttpsOrigin(item);
+        const host = new URL(norm).host;
+        if (isFqdnHost(host)) {
+          origin = norm;
+          fqdnConfigured = true;
+          break;
+        }
+      } catch {}
+    }
+  }
+
+  // Fallback 2: request Host / X-Forwarded-Host, always forced to https://
+  if (!origin) {
+    const reqHost = (req && typeof req.get === 'function' ? (req.get('x-forwarded-host') || req.get('host')) : '') || 'localhost:3000';
+    try {
+      origin = normalizeHttpsOrigin(reqHost);
+      fqdnConfigured = isFqdnHost(new URL(origin).host);
+    } catch {
+      origin = 'https://localhost:3000';
+      fqdnConfigured = false;
+    }
+  }
+
+  return {
+    inviteUrl: `${origin}/login.html#invite=${encodeURIComponent(rawToken)}`,
+    fqdnConfigured,
+    origin
+  };
+}
+
+function resolveInviteUrl(req, rawToken, overrideFqdn = null) {
+  return resolveInviteUrlInfo(req, rawToken, overrideFqdn).inviteUrl;
 }
 
 /**
@@ -908,7 +1014,8 @@ router.get('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
     success: true,
     settings: {
       passwordLoginEnabled: isPasswordLoginEnabled(),
-      passwordLoginLanOnly: isPasswordLoginLanOnly()
+      passwordLoginLanOnly: isPasswordLoginLanOnly(),
+      publicInviteFqdn: getSystemSetting('public_invite_fqdn', '') || ''
     },
     summary: {
       usersCount: usersCountRow ? usersCountRow.count : 0,
@@ -920,19 +1027,36 @@ router.get('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
 
 /**
  * PUT /api/auth/admin/settings
- * Enables or disables username/password authentication globally and/or restricts it strictly to LAN (Admin only).
+ * Enables or disables username/password authentication globally, restricts it strictly to LAN,
+ * and configures the public HTTPS FQDN used for invite links (Admin only).
  */
 router.put('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
   const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
   const body = req.body || {};
   const hasEnabled = typeof body.passwordLoginEnabled === 'boolean';
   const hasLanOnly = typeof body.passwordLoginLanOnly === 'boolean';
+  const hasFqdn = typeof body.publicInviteFqdn === 'string';
 
-  if (!hasEnabled && !hasLanOnly) {
+  if (!hasEnabled && !hasLanOnly && !hasFqdn) {
     return res.status(400).json({
       success: false,
-      error: 'Specifica almeno passwordLoginEnabled o passwordLoginLanOnly (booleani).'
+      error: 'Specifica almeno passwordLoginEnabled, passwordLoginLanOnly o publicInviteFqdn.'
     });
+  }
+
+  let normalizedFqdn = getSystemSetting('public_invite_fqdn', '') || '';
+  if (hasFqdn) {
+    try {
+      normalizedFqdn = normalizeHttpsOrigin(body.publicInviteFqdn);
+      if (normalizedFqdn && !isFqdnHost(new URL(normalizedFqdn).host)) {
+        throw new Error('FQDN richiesto');
+      }
+    } catch {
+      return res.status(400).json({
+        success: false,
+        error: 'Dominio Pubblico (FQDN) non valido. Inserisci un dominio reale (es. foliotrack.tuodominio.it), non un IP o localhost.'
+      });
+    }
   }
 
   const nextEnabled = hasEnabled ? body.passwordLoginEnabled : isPasswordLoginEnabled();
@@ -952,11 +1076,14 @@ router.put('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
   if (hasLanOnly) {
     setSystemSetting('password_login_lan_only', nextLanOnly ? 'true' : 'false');
   }
+  if (hasFqdn) {
+    setSystemSetting('public_invite_fqdn', normalizedFqdn);
+  }
 
   recordAuditLog(
     req.user.id,
     'ADMIN_AUTH_SETTINGS_UPDATED',
-    `Policy auth aggiornata: password=${nextEnabled ? 'ON' : 'OFF'}, soloLAN=${nextLanOnly ? 'ON' : 'OFF'}`,
+    `Policy auth aggiornata: password=${nextEnabled ? 'ON' : 'OFF'}, soloLAN=${nextLanOnly ? 'ON' : 'OFF'}${normalizedFqdn ? `, FQDN=${normalizedFqdn}` : ''}`,
     clientIp
   );
 
@@ -973,7 +1100,8 @@ router.put('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
     success: true,
     settings: {
       passwordLoginEnabled: nextEnabled,
-      passwordLoginLanOnly: nextLanOnly
+      passwordLoginLanOnly: nextLanOnly,
+      publicInviteFqdn: normalizedFqdn
     },
     message: msg
   });
@@ -1117,13 +1245,15 @@ router.post('/admin/users', requireAuth, requireRole('admin'), (req, res) => {
   })();
 
   const user = db.prepare('SELECT id, username, email, role, createdAt FROM users WHERE id = ?').get(createdUserId);
+  const urlInfo = createdInvite ? resolveInviteUrlInfo(req, createdInvite.rawToken, req.body?.fqdn || null) : null;
   recordAuditLog(req.user.id, 'ADMIN_USER_CREATED', `Creato utente "${trimmedUsername}" (ruolo: ${role})`, clientIp);
 
   return res.status(201).json({
     success: true,
     user,
     token: createdInvite ? createdInvite.rawToken : null,
-    inviteUrl: createdInvite ? resolveInviteUrl(req, createdInvite.rawToken) : null,
+    inviteUrl: urlInfo ? urlInfo.inviteUrl : null,
+    fqdnConfigured: urlInfo ? urlInfo.fqdnConfigured : false,
     tokenInfo: createdInvite ? createdInvite.tokenInfo : null
   });
 });
@@ -1243,10 +1373,13 @@ router.post('/admin/tokens', requireAuth, requireRole('admin'), (req, res) => {
     clientIp
   );
 
+  const urlInfo = resolveInviteUrlInfo(req, created.rawToken, req.body?.fqdn || null);
+
   return res.status(201).json({
     success: true,
     token: created.rawToken,
-    inviteUrl: resolveInviteUrl(req, created.rawToken),
+    inviteUrl: urlInfo.inviteUrl,
+    fqdnConfigured: urlInfo.fqdnConfigured,
     tokenInfo: created.tokenInfo
   });
 });

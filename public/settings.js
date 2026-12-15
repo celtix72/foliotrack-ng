@@ -3259,16 +3259,18 @@ async function copyToClipboardWithFeedback(text, btn) {
   }
 }
 
-function revealGeneratedInvite(username, inviteUrl, rawToken) {
+function revealGeneratedInvite(username, inviteUrl, rawToken, fqdnConfigured = true) {
   ['', '-m'].forEach(sfx => {
     const box = document.getElementById(`admin-invite-reveal-box${sfx}`);
     const uEl = document.getElementById(`admin-revealed-username${sfx}`);
     const urlEl = document.getElementById(`admin-revealed-invite-url${sfx}`);
     const tokEl = document.getElementById(`admin-revealed-raw-token${sfx}`);
+    const hintEl = document.getElementById(`admin-invite-fqdn-hint${sfx}`);
     if (box && urlEl && tokEl) {
       if (uEl) uEl.textContent = username || '';
       urlEl.value = inviteUrl || '';
       tokEl.value = rawToken || '';
+      if (hintEl) hintEl.classList.toggle('hidden', Boolean(fqdnConfigured));
       box.classList.remove('hidden');
     }
   });
@@ -3288,14 +3290,19 @@ async function loadAdminAuthManagement(loggedInUserId = null) {
     if (cfgRes.success && cfgRes.settings) {
       const enabled = Boolean(cfgRes.settings.passwordLoginEnabled);
       const lanOnly = cfgRes.settings.passwordLoginLanOnly !== false;
+      const publicFqdn = cfgRes.settings.publicInviteFqdn || '';
       ['', '-m'].forEach(sfx => {
         const chk = document.getElementById(`admin-password-login-toggle${sfx}`);
         const chkLan = document.getElementById(`admin-password-lan-only-toggle${sfx}`);
+        const fqdnInp = document.getElementById(`admin-invite-fqdn${sfx}`);
         const badge = document.getElementById(`admin-pwd-mode-badge${sfx}`);
         if (chk) chk.checked = enabled;
         if (chkLan) {
           chkLan.checked = lanOnly;
           chkLan.disabled = !enabled;
+        }
+        if (fqdnInp) {
+          fqdnInp.value = publicFqdn;
         }
         if (badge) {
           if (!enabled) {
@@ -3417,6 +3424,7 @@ function initAdminAuthHandlers(sfx) {
   const saveModeBtn = document.getElementById(`btn-save-auth-mode${sfx}`);
   const pwdChk = document.getElementById(`admin-password-login-toggle${sfx}`);
   const lanChk = document.getElementById(`admin-password-lan-only-toggle${sfx}`);
+  const fqdnInp = document.getElementById(`admin-invite-fqdn${sfx}`);
   if (pwdChk && lanChk) {
     pwdChk.addEventListener('change', () => {
       lanChk.disabled = !pwdChk.checked;
@@ -3426,12 +3434,13 @@ function initAdminAuthHandlers(sfx) {
     saveModeBtn.addEventListener('click', async () => {
       const passwordLoginEnabled = Boolean(pwdChk && pwdChk.checked);
       const passwordLoginLanOnly = lanChk ? Boolean(lanChk.checked) : true;
+      const publicInviteFqdn = fqdnInp ? fqdnInp.value.trim() : '';
       saveModeBtn.disabled = true;
       try {
         const res = await fetch('/api/auth/admin/settings', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ passwordLoginEnabled, passwordLoginLanOnly })
+          body: JSON.stringify({ passwordLoginEnabled, passwordLoginLanOnly, publicInviteFqdn })
         });
         const data = await res.json();
         if (data.success) {
@@ -3475,6 +3484,7 @@ function initAdminAuthHandlers(sfx) {
             label: label || undefined,
             expiresInDays: expRaw ? Number(expRaw) : null,
             allowedUses: usesRaw ? Number(usesRaw) : null,
+            fqdn: fqdnInp && fqdnInp.value.trim() ? fqdnInp.value.trim() : undefined,
             createInvite: true
           })
         });
@@ -3482,7 +3492,7 @@ function initAdminAuthHandlers(sfx) {
         if (data.success) {
           showToast(`✓ Utente "${data.user.username}" creato con link d'invito`);
           createUserForm.reset();
-          revealGeneratedInvite(data.user.username, data.inviteUrl, data.token);
+          revealGeneratedInvite(data.user.username, data.inviteUrl, data.token, data.fqdnConfigured);
           loadAdminAuthManagement();
         } else {
           showToast(data.error || 'Errore creazione utente', true);
@@ -3515,14 +3525,15 @@ function initAdminAuthHandlers(sfx) {
             userId: Number(userId),
             label,
             expiresInDays: expRaw ? Number(expRaw) : null,
-            allowedUses: usesRaw ? Number(usesRaw) : null
+            allowedUses: usesRaw ? Number(usesRaw) : null,
+            fqdn: fqdnInp && fqdnInp.value.trim() ? fqdnInp.value.trim() : undefined
           })
         });
         const data = await res.json();
         if (data.success) {
           showToast(`✓ Nuova chiave emessa per ${data.tokenInfo.username}`);
           document.getElementById(`admin-token-label${sfx}`).value = '';
-          revealGeneratedInvite(data.tokenInfo.username, data.inviteUrl, data.token);
+          revealGeneratedInvite(data.tokenInfo.username, data.inviteUrl, data.token, data.fqdnConfigured);
           loadAdminAuthManagement();
         } else {
           showToast(data.error || 'Errore generazione chiave', true);
