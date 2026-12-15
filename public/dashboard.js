@@ -765,6 +765,13 @@
   }
 
   /**
+   * Returns true when a portfolio participates in aggregated totals, charts, and performance KPIs.
+   */
+  function isPortfolioIncludedInTotals(p) {
+    return Boolean(p && p.include_in_totals !== 0 && p.include_in_totals !== false);
+  }
+
+  /**
    * Merges holdings across portfolios that are included in global totals.
    */
   function getAggregatedHoldings(portfolios) {
@@ -772,7 +779,7 @@
     let totalNav = 0;
 
     for (const p of portfolios) {
-      if (!p.include_in_totals) continue;
+      if (!isPortfolioIncludedInTotals(p)) continue;
       totalNav += (p.metrics?.totalValue || 0);
       const holdings = p.metrics?.holdings || [];
 
@@ -844,7 +851,7 @@
   function getAggregatedClosedPositions(portfolios) {
     const list = [];
     for (const p of (portfolios || [])) {
-      if (p.include_in_totals === 0 || p.include_in_totals === false) continue;
+      if (!isPortfolioIncludedInTotals(p)) continue;
       const closed = p.closedPositions || p.metrics?.closedPositions || [];
       for (const cp of closed) {
         list.push(cp);
@@ -908,6 +915,51 @@
   /**
    * Produces the active view data given the raw API payload and selected portfolio.
    */
+  /**
+   * Builds normalized aggregate view data strictly excluding portfolios with include_in_totals = 0.
+   */
+  function buildAggregateViewData(raw) {
+    const allPortfolios = raw.portfolios || [];
+    const includedPortfolios = allPortfolios.filter(isPortfolioIncludedInTotals);
+    const aggHoldings = getAggregatedHoldings(allPortfolios);
+    const aggDayPnl = raw.totals?.dayPnl !== undefined
+      ? Number(raw.totals.dayPnl)
+      : aggHoldings.reduce((sum, h) => sum + (Number(h.dayPnlEur) || 0), 0);
+    const aggTotVal = raw.totals?.totalValue !== undefined
+      ? Number(raw.totals.totalValue)
+      : includedPortfolios.reduce((sum, item) => sum + (Number(item.metrics?.totalValue ?? item.totalValue) || 0), 0);
+    const aggNetVal = raw.totals?.netValue !== undefined
+      ? Number(raw.totals.netValue)
+      : includedPortfolios.reduce((sum, item) => sum + (Number(item.metrics?.netValue !== undefined ? item.metrics.netValue : (item.metrics?.totalValue ?? item.totalValue)) || 0), 0);
+    const aggEstTax = raw.totals?.totalEstimatedTax !== undefined
+      ? Number(raw.totals.totalEstimatedTax)
+      : includedPortfolios.reduce((sum, item) => sum + (Number(item.metrics?.estimatedTax) || 0), 0);
+    const aggPrevVal = aggTotVal - aggDayPnl;
+    const aggDayPct = raw.totals?.dayPnlPercent !== undefined
+      ? Number(raw.totals.dayPnlPercent)
+      : (aggPrevVal > 0 ? (aggDayPnl / aggPrevVal) * 100 : 0);
+
+    return {
+      success: true,
+      isAggregate: true,
+      selectedPortfolioId: 'all',
+      portfolios: includedPortfolios,
+      excludedPortfoliosCount: allPortfolios.length - includedPortfolios.length,
+      totals: {
+        ...raw.totals,
+        totalValue: aggTotVal,
+        netValue: aggNetVal,
+        totalEstimatedTax: aggEstTax,
+        estimatedTax: aggEstTax,
+        dayPnl: aggDayPnl,
+        dayPnlPercent: aggDayPct
+      },
+      activeHoldings: aggHoldings,
+      closedPositions: getAggregatedClosedPositions(allPortfolios),
+      performanceMetrics: currentPerformanceMetrics
+    };
+  }
+
   function getViewData(raw, pId) {
     if (!raw || !raw.success) {
       return {
@@ -921,78 +973,12 @@
     }
 
     if (!pId || pId === 'all') {
-      const aggHoldings = getAggregatedHoldings(raw.portfolios || []);
-      const aggDayPnl = raw.totals?.dayPnl !== undefined
-        ? Number(raw.totals.dayPnl)
-        : aggHoldings.reduce((sum, h) => sum + (Number(h.dayPnlEur) || 0), 0);
-      const aggTotVal = Number(raw.totals?.totalValue) || 0;
-      const aggNetVal = raw.totals?.netValue !== undefined
-        ? Number(raw.totals.netValue)
-        : (raw.portfolios || []).reduce((sum, p) => sum + (Number(p.metrics?.netValue !== undefined ? p.metrics.netValue : p.metrics?.totalValue) || 0), 0);
-      const aggEstTax = raw.totals?.totalEstimatedTax !== undefined
-        ? Number(raw.totals.totalEstimatedTax)
-        : (raw.portfolios || []).reduce((sum, p) => sum + (Number(p.metrics?.estimatedTax) || 0), 0);
-      const aggPrevVal = aggTotVal - aggDayPnl;
-      const aggDayPct = raw.totals?.dayPnlPercent !== undefined
-        ? Number(raw.totals.dayPnlPercent)
-        : (aggPrevVal > 0 ? (aggDayPnl / aggPrevVal) * 100 : 0);
-
-      return {
-        success: true,
-        isAggregate: true,
-        selectedPortfolioId: 'all',
-        portfolios: raw.portfolios || [],
-        totals: {
-          ...raw.totals,
-          totalValue: aggTotVal,
-          netValue: aggNetVal,
-          totalEstimatedTax: aggEstTax,
-          estimatedTax: aggEstTax,
-          dayPnl: aggDayPnl,
-          dayPnlPercent: aggDayPct
-        },
-        activeHoldings: aggHoldings,
-        closedPositions: getAggregatedClosedPositions(raw.portfolios || []),
-        performanceMetrics: currentPerformanceMetrics
-      };
+      return buildAggregateViewData(raw);
     }
 
     const p = (raw.portfolios || []).find(x => String(x.id) === String(pId));
     if (!p) {
-      const aggHoldings = getAggregatedHoldings(raw.portfolios || []);
-      const aggDayPnl = raw.totals?.dayPnl !== undefined
-        ? Number(raw.totals.dayPnl)
-        : aggHoldings.reduce((sum, h) => sum + (Number(h.dayPnlEur) || 0), 0);
-      const aggTotVal = Number(raw.totals?.totalValue) || 0;
-      const aggNetVal = raw.totals?.netValue !== undefined
-        ? Number(raw.totals.netValue)
-        : (raw.portfolios || []).reduce((sum, p) => sum + (Number(p.metrics?.netValue !== undefined ? p.metrics.netValue : p.metrics?.totalValue) || 0), 0);
-      const aggEstTax = raw.totals?.totalEstimatedTax !== undefined
-        ? Number(raw.totals.totalEstimatedTax)
-        : (raw.portfolios || []).reduce((sum, p) => sum + (Number(p.metrics?.estimatedTax) || 0), 0);
-      const aggPrevVal = aggTotVal - aggDayPnl;
-      const aggDayPct = raw.totals?.dayPnlPercent !== undefined
-        ? Number(raw.totals.dayPnlPercent)
-        : (aggPrevVal > 0 ? (aggDayPnl / aggPrevVal) * 100 : 0);
-
-      return {
-        success: true,
-        isAggregate: true,
-        selectedPortfolioId: 'all',
-        portfolios: raw.portfolios || [],
-        totals: {
-          ...raw.totals,
-          totalValue: aggTotVal,
-          netValue: aggNetVal,
-          totalEstimatedTax: aggEstTax,
-          estimatedTax: aggEstTax,
-          dayPnl: aggDayPnl,
-          dayPnlPercent: aggDayPct
-        },
-        activeHoldings: aggHoldings,
-        closedPositions: getAggregatedClosedPositions(raw.portfolios || []),
-        performanceMetrics: currentPerformanceMetrics
-      };
+      return buildAggregateViewData(raw);
     }
 
     const costBasis = (p.metrics?.totalValue || 0) - (p.metrics?.unrealizedPnl || 0) - (p.metrics?.currentCash || 0);
@@ -1016,6 +1002,7 @@
       isAggregate: false,
       selectedPortfolioId: String(p.id),
       selectedPortfolio: p,
+      isExcludedFromTotals: !isPortfolioIncludedInTotals(p),
       portfolios: [p],
       totals: {
         totalValue: portTotVal,
@@ -5483,6 +5470,94 @@
   }
 
   /**
+   * Builds highlighted `<option>` / `<optgroup>` HTML for the portfolio selector,
+   * distinguishing portfolios excluded from aggregate totals (`include_in_totals === 0`).
+   */
+  function buildPortfolioSelectOptionsHtml(portfolios, isCompact = false) {
+    const safeList = Array.isArray(portfolios) ? portfolios : [];
+    const included = safeList.filter(isPortfolioIncludedInTotals);
+    const excluded = safeList.filter(p => !isPortfolioIncludedInTotals(p));
+
+    const aggLabel = excluded.length > 0
+      ? (isCompact ? `🌐 Tutti (escl. ${excluded.length})` : `🌐 Tutti i Portafogli (Aggregato • escl. ${excluded.length})`)
+      : (isCompact ? '🌐 Tutti (Aggregato)' : '🌐 Tutti i Portafogli (Aggregato)');
+
+    const renderIncludedOption = (p) =>
+      `<option value="${p.id}">${p.name} (${p.currency})</option>`;
+    const renderExcludedOption = (p) =>
+      `<option value="${p.id}" data-excluded="true" class="bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-semibold">🚫 ${p.name} (${p.currency}) — Escluso dai totali</option>`;
+
+    if (excluded.length === 0) {
+      return `
+        <option value="all">${aggLabel}</option>
+        ${included.map(renderIncludedOption).join('')}
+      `;
+    }
+
+    const includedGroup = included.length > 0
+      ? `<optgroup label="✅ Inclusi nei Totali (${included.length})">${included.map(renderIncludedOption).join('')}</optgroup>`
+      : '';
+    const excludedGroup = `<optgroup label="🚫 Esclusi dai Totali (${excluded.length})">${excluded.map(renderExcludedOption).join('')}</optgroup>`;
+
+    return `
+      <option value="all">${aggLabel}</option>
+      ${includedGroup}
+      ${excludedGroup}
+    `;
+  }
+
+  /**
+   * Updates selector styling and exclusion status badge when viewing aggregate or an excluded portfolio.
+   */
+  function updatePortfolioSelectionExclusionUI(portfolios, activePortfolioId) {
+    const safeList = Array.isArray(portfolios) ? portfolios : [];
+    const excluded = safeList.filter(p => !isPortfolioIncludedInTotals(p));
+    const selectedPortfolio = activePortfolioId && activePortfolioId !== 'all'
+      ? safeList.find(p => String(p.id) === String(activePortfolioId))
+      : null;
+    const isSelectedExcluded = Boolean(selectedPortfolio && !isPortfolioIncludedInTotals(selectedPortfolio));
+
+    const desktopSel = document.getElementById('dashboardPortfolioSelect');
+    const mobileSel = document.getElementById('mDashboardPortfolioSelect');
+    [desktopSel, mobileSel].forEach(sel => {
+      if (!sel) return;
+      sel.classList.toggle('border-amber-400', isSelectedExcluded);
+      sel.classList.toggle('dark:border-amber-500/60', isSelectedExcluded);
+      sel.classList.toggle('bg-amber-50/80', isSelectedExcluded);
+      sel.classList.toggle('dark:bg-amber-950/30', isSelectedExcluded);
+      sel.classList.toggle('text-amber-800', isSelectedExcluded);
+      sel.classList.toggle('dark:text-amber-300', isSelectedExcluded);
+    });
+
+    const excludedNames = excluded.map(p => p.name).join(', ');
+    [
+      { id: 'perf-excluded-badge', compact: false },
+      { id: 'mPerfExcludedBadge', compact: true }
+    ].forEach(({ id, compact }) => {
+      const badge = document.getElementById(id);
+      if (!badge) return;
+      if (isSelectedExcluded) {
+        badge.textContent = '🚫 Escluso dai totali';
+        badge.title = `${selectedPortfolio.name} è escluso dai totali aggregati, grafici e KPI globali (visualizzazione individuale).`;
+        badge.classList.remove('hidden');
+        badge.classList.add('inline-flex');
+      } else if ((!activePortfolioId || activePortfolioId === 'all') && excluded.length > 0) {
+        badge.textContent = compact
+          ? `🚫 ${excluded.length} escl.`
+          : `🚫 ${excluded.length} ${excluded.length === 1 ? 'portafoglio escluso' : 'portafogli esclusi'} da grafici e KPI`;
+        badge.title = `Esclusi da grafici e KPI aggregati: ${excludedNames}`;
+        badge.classList.remove('hidden');
+        badge.classList.add('inline-flex');
+      } else {
+        badge.textContent = '';
+        badge.removeAttribute('title');
+        badge.classList.add('hidden');
+        badge.classList.remove('inline-flex');
+      }
+    });
+  }
+
+  /**
    * Synchronizes and populates both desktop and mobile portfolio select dropdowns
    */
   function syncPortfolioDropdowns() {
@@ -5490,19 +5565,21 @@
     const mobileSel = document.getElementById('mDashboardPortfolioSelect');
 
     const portfolios = rawPortfolioData?.portfolios || [];
-    const optionsHtml = `
-      <option value="all">🌐 Tutti i Portafogli (Aggregato)</option>
-      ${portfolios.map(p => `<option value="${p.id}">${p.name} (${p.currency})</option>`).join('')}
-    `;
+    const prevSelectedId = selectedPortfolioId;
+    let fellBackToAll = false;
 
-    [desktopSel, mobileSel].forEach(sel => {
+    [
+      { sel: desktopSel, compact: false },
+      { sel: mobileSel, compact: true }
+    ].forEach(({ sel, compact }) => {
       if (!sel) return;
-      sel.innerHTML = optionsHtml;
+      sel.innerHTML = buildPortfolioSelectOptionsHtml(portfolios, compact);
       if (portfolios.some(p => String(p.id) === String(selectedPortfolioId)) || selectedPortfolioId === 'all') {
         sel.value = selectedPortfolioId;
       } else {
         sel.value = 'all';
         selectedPortfolioId = 'all';
+        fellBackToAll = true;
       }
 
       sel.onchange = async (e) => {
@@ -5510,11 +5587,23 @@
         localStorage.setItem('foliotrack_selected_portfolio', selectedPortfolioId);
         if (desktopSel && desktopSel !== e.target) desktopSel.value = selectedPortfolioId;
         if (mobileSel && mobileSel !== e.target) mobileSel.value = selectedPortfolioId;
+        updatePortfolioSelectionExclusionUI(portfolios, selectedPortfolioId);
         await fetchPerformanceMetrics(selectedPortfolioId);
         const activeView = getViewData(rawPortfolioData, selectedPortfolioId);
         updateWidgetContents(activeView);
       };
     });
+
+    if (fellBackToAll && prevSelectedId !== 'all') {
+      try {
+        localStorage.setItem('foliotrack_selected_portfolio', 'all');
+      } catch {}
+      if (window.FolioTrackCumulativeDrawdown && typeof window.FolioTrackCumulativeDrawdown.refresh === 'function') {
+        window.FolioTrackCumulativeDrawdown.refresh();
+      }
+    }
+
+    updatePortfolioSelectionExclusionUI(portfolios, selectedPortfolioId);
   }
 
   /**

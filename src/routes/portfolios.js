@@ -318,7 +318,7 @@ router.get('/', (req, res) => {
     enriched.push(full);
 
     // Aggregate totals if included in totals
-    if (full.include_in_totals) {
+    if (full.include_in_totals !== 0 && full.include_in_totals !== false) {
       grandTotalValue += full.metrics.totalValue;
       grandNetValue += (full.metrics.netValue !== undefined ? full.metrics.netValue : full.metrics.totalValue);
       grandTotalEstimatedTax += (full.metrics.estimatedTax || 0.0);

@@ -214,12 +214,12 @@ router.get('/performance', async (req, res) => {
     } else {
       let portfoliosToCheck = [];
       if (userRole === 'admin') {
-        portfoliosToCheck = db.prepare('SELECT id FROM portfolios WHERE include_in_totals = 1').all();
+        portfoliosToCheck = db.prepare('SELECT id FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL)').all();
       } else {
         portfoliosToCheck = db.prepare(`
           SELECT p.id FROM portfolios p
           JOIN portfolio_users pu ON p.id = pu.portfolio_id
-          WHERE pu.user_id = ? AND p.include_in_totals = 1
+          WHERE pu.user_id = ? AND (p.include_in_totals = 1 OR p.include_in_totals IS NULL)
         `).all(userId);
       }
       for (const p of portfoliosToCheck) {
@@ -299,13 +299,13 @@ router.get('/performance', async (req, res) => {
     portfolioScopeParams.push(pId);
   } else if (userRole === 'admin') {
     portfolioScopeSql = `IN (
-      SELECT id FROM portfolios WHERE include_in_totals = 1 ${excludeLiquidity ? "AND type != 'Liquidità'" : ''}
+      SELECT id FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL) ${excludeLiquidity ? "AND type != 'Liquidità'" : ''}
     )`;
   } else {
     portfolioScopeSql = `IN (
       SELECT p.id FROM portfolios p
       JOIN portfolio_users pu ON p.id = pu.portfolio_id
-      WHERE pu.user_id = ? AND p.include_in_totals = 1 ${excludeLiquidity ? "AND p.type != 'Liquidità'" : ''}
+      WHERE pu.user_id = ? AND (p.include_in_totals = 1 OR p.include_in_totals IS NULL) ${excludeLiquidity ? "AND p.type != 'Liquidità'" : ''}
     )`;
     portfolioScopeParams.push(userId);
   }
@@ -687,12 +687,12 @@ router.get('/metrics', (req, res) => {
       const p = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(pId);
       if (p) portfolios.push(p);
     } else if (userRole === 'admin') {
-      portfolios = db.prepare('SELECT * FROM portfolios WHERE include_in_totals = 1').all();
+      portfolios = db.prepare('SELECT * FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL)').all();
     } else {
       portfolios = db.prepare(`
         SELECT p.* FROM portfolios p
         JOIN portfolio_users pu ON p.id = pu.portfolio_id
-        WHERE pu.user_id = ? AND p.include_in_totals = 1
+        WHERE pu.user_id = ? AND (p.include_in_totals = 1 OR p.include_in_totals IS NULL)
       `).all(userId);
     }
 
@@ -1023,12 +1023,12 @@ async function recalculateAndReconstructHistoricalPerformance(portfolioId = null
     if (!p) throw new Error(`Portafoglio con ID ${portfolioId} non trovato.`);
     portfolios.push(p);
   } else if (userRole === 'admin' || !userId) {
-    portfolios = db.prepare('SELECT * FROM portfolios WHERE include_in_totals = 1').all();
+    portfolios = db.prepare('SELECT * FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL)').all();
   } else {
     portfolios = db.prepare(`
       SELECT p.* FROM portfolios p
       JOIN portfolio_users pu ON p.id = pu.portfolio_id
-      WHERE pu.user_id = ? AND p.include_in_totals = 1
+      WHERE pu.user_id = ? AND (p.include_in_totals = 1 OR p.include_in_totals IS NULL)
     `).all(userId);
   }
 
