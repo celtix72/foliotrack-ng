@@ -972,7 +972,7 @@
             `;
           }
 
-          function renderPortfolioTwoSummarySections(p) {
+          function getPortfolioSummariesData(p) {
             const cur = p.currentAssetsSummary || {
               assetCount: p.assetCount || 0,
               costBasis: 0,
@@ -1000,14 +1000,15 @@
               netGain: p.netGain || 0,
               netGainPercent: p.netGainPercent || 0
             };
+            return { cur, hist };
+          }
 
+          function renderPortfolioOpenPositionsHeaderSection(p) {
+            const { cur } = getPortfolioSummariesData(p);
             const curGrossColor = cur.grossGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
             const curNetColor = cur.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
-            const histGrossColor = hist.totalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
-            const histNetColor = hist.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
-            const relColor = hist.realizedPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
 
-            let taxSubNote = 'Imposta latente su plusvalenze attuali';
+            let taxSubNote = 'Imposta latente su plusvalenze posizioni aperte';
             if (cur.isPensionTax) {
               taxSubNote = `Aliquota Fondo Pensione ${p.taxation?.taxRateFormatted || '15%'} su NAV`;
             } else if ((cur.compensatedFromLatent || 0) > 0 || (cur.compensatedFromZainetto || 0) > 0) {
@@ -1023,6 +1024,71 @@
               taxSubNote = `Compensate minusvalenze: -${formatMoney(cur.compensatedMinusvalenze, p.currency)}`;
             }
 
+            return `
+              <div class="border-b border-gray-100 dark:border-white/5 pb-4 space-y-3" data-portfolio-open-header="${p.id}">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div class="flex items-center space-x-3">
+                    <div class="w-10 h-10 rounded-xl bg-gray-100 dark:bg-white/5 flex items-center justify-center text-lg shrink-0">
+                      💼
+                    </div>
+                    <div>
+                      <div class="flex items-center space-x-2">
+                        <h3 class="text-base font-bold text-gray-900 dark:text-white">${p.name}</h3>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-500/10 text-emerald-600 font-semibold border border-emerald-500/20">
+                          ${p.type}
+                        </span>
+                      </div>
+                      <div class="text-xs font-mono text-gray-500 mt-0.5">
+                        Valuta: <strong>${p.currency}</strong> • Posizioni aperte: <strong>${cur.assetCount}</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="text-[10px] font-mono text-gray-500 dark:text-gray-400 sm:text-right">
+                    ${taxSubNote}
+                  </div>
+                </div>
+
+                <!-- Dati derivati esclusivamente dalle posizioni aperte -->
+                <div class="portfolio-summary-section p-3 rounded-xl bg-blue-500/[0.04] dark:bg-blue-500/[0.06] border border-blue-500/20 font-mono text-xs" data-section="current-assets-summary">
+                  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                      <span class="text-gray-400 text-[9px] uppercase block">Costo Posizioni Aperte</span>
+                      <strong class="text-gray-900 dark:text-white">${formatMoney(cur.costBasis, p.currency)}</strong>
+                    </div>
+                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                      <span class="text-gray-400 text-[9px] uppercase block">Valore Posizioni (Lordo)</span>
+                      <strong class="text-gray-900 dark:text-white">${formatMoney(cur.grossValue, p.currency)}</strong>
+                    </div>
+                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                      <span class="text-gray-400 text-[9px] uppercase block">Gain Posizioni (Lordo)</span>
+                      <strong class="${curGrossColor}">${cur.grossGain >= 0 ? '+' : ''}${formatMoney(cur.grossGain, p.currency)}</strong>
+                      <span class="block text-[9px] ${curGrossColor}">${formatPercent(cur.gainPercent)}</span>
+                    </div>
+                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-amber-500/20">
+                      <span class="text-gray-400 text-[9px] uppercase block">Imposta Stimata</span>
+                      <strong class="text-amber-600 dark:text-amber-400">-${formatMoney(cur.estimatedTax, p.currency)}</strong>
+                    </div>
+                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-indigo-500/20">
+                      <span class="text-gray-400 text-[9px] uppercase block">Valore Posizioni (Netto)</span>
+                      <strong class="text-indigo-600 dark:text-indigo-400">${formatMoney(cur.netValue, p.currency)}</strong>
+                    </div>
+                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-emerald-500/20">
+                      <span class="text-gray-400 text-[9px] uppercase block">Gain Posizioni (Netto)</span>
+                      <strong class="${curNetColor}">${cur.netGain >= 0 ? '+' : ''}${formatMoney(cur.netGain, p.currency)}</strong>
+                      <span class="block text-[9px] ${curNetColor}">${formatPercent(cur.netGainPercent)}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+          }
+
+          function renderPortfolioHistoricalFooterSection(p) {
+            const { hist } = getPortfolioSummariesData(p);
+            const histGrossColor = hist.totalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
+            const histNetColor = hist.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
+            const relColor = hist.realizedPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
+
             const otherDeltaHtml = Math.abs(hist.otherCostsAndFx || 0) >= 0.5
               ? `<div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
                   <span class="text-gray-400 text-[9px] uppercase block">Commissioni/FX/Altro</span>
@@ -1031,81 +1097,40 @@
               : '';
 
             return `
-              <div class="mt-4 space-y-3" data-portfolio-summaries="${p.id}">
-                <!-- Sezione 1: Stato, Gain & Tassazione Asset Attuali in Portafoglio -->
-                <div class="portfolio-summary-section p-3.5 rounded-xl bg-blue-500/[0.04] dark:bg-blue-500/[0.06] border border-blue-500/25 font-mono text-xs space-y-2.5" data-section="current-assets-summary">
-                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 border-b border-blue-500/15 pb-2">
-                    <div class="flex items-center space-x-2">
-                      <span class="text-blue-600 dark:text-blue-400 font-bold uppercase tracking-wider text-[11px]">📊 Stato, Gain & Tassazione Asset Attuali (${cur.assetCount})</span>
-                    </div>
-                    <span class="text-[10px] text-gray-500 dark:text-gray-400">${taxSubNote}</span>
-                  </div>
-                  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                      <span class="text-gray-400 text-[9px] uppercase block">Costo di Carico</span>
-                      <strong class="text-gray-900 dark:text-white">${formatMoney(cur.costBasis, p.currency)}</strong>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                      <span class="text-gray-400 text-[9px] uppercase block">Valore Attuale (Lordo)</span>
-                      <strong class="text-gray-900 dark:text-white">${formatMoney(cur.grossValue, p.currency)}</strong>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                      <span class="text-gray-400 text-[9px] uppercase block">Gain Asset (Lordo)</span>
-                      <strong class="${curGrossColor}">${cur.grossGain >= 0 ? '+' : ''}${formatMoney(cur.grossGain, p.currency)}</strong>
-                      <span class="block text-[9px] ${curGrossColor}">${formatPercent(cur.gainPercent)}</span>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-amber-500/20">
-                      <span class="text-gray-400 text-[9px] uppercase block">Tassazione Prevista</span>
-                      <strong class="text-amber-600 dark:text-amber-400">-${formatMoney(cur.estimatedTax, p.currency)}</strong>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-indigo-500/20">
-                      <span class="text-gray-400 text-[9px] uppercase block">Valore Asset Netto</span>
-                      <strong class="text-indigo-600 dark:text-indigo-400">${formatMoney(cur.netValue, p.currency)}</strong>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-emerald-500/20">
-                      <span class="text-gray-400 text-[9px] uppercase block">Gain Asset Netto</span>
-                      <strong class="${curNetColor}">${cur.netGain >= 0 ? '+' : ''}${formatMoney(cur.netGain, p.currency)}</strong>
-                      <span class="block text-[9px] ${curNetColor}">${formatPercent(cur.netGainPercent)}</span>
-                    </div>
-                  </div>
+              <div class="mt-4 portfolio-summary-section p-3.5 rounded-xl bg-gray-50/95 dark:bg-white/[0.03] border border-gray-200 dark:border-white/10 font-mono text-xs space-y-2.5" data-section="historical-portfolio-summary">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 border-b border-gray-200/80 dark:border-white/10 pb-2">
+                  <span class="text-gray-700 dark:text-gray-200 font-bold uppercase tracking-wider text-[11px]">🏛️ Posizione Complessiva & Totali Storici — ${p.name}</span>
+                  <span class="text-[10px] text-gray-500 dark:text-gray-400">Include liquidità, operazioni chiuse e dividendi/interessi dall'inizio</span>
                 </div>
-
-                <!-- Sezione 2: Totali Storici del Portafoglio -->
-                <div class="portfolio-summary-section p-3.5 rounded-xl bg-gray-50/95 dark:bg-white/[0.03] border border-gray-200 dark:border-white/10 font-mono text-xs space-y-2.5" data-section="historical-portfolio-summary">
-                  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 border-b border-gray-200/80 dark:border-white/10 pb-2">
-                    <span class="text-gray-700 dark:text-gray-200 font-bold uppercase tracking-wider text-[11px]">🏛️ Totali Storici del Portafoglio — ${p.name}</span>
-                    <span class="text-[10px] text-gray-500 dark:text-gray-400">Include liquidità, operazioni chiuse e dividendi/interessi dall'inizio</span>
+                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                    <span class="text-gray-400 text-[9px] uppercase block">Capitale Investito</span>
+                    <strong class="text-gray-900 dark:text-white">${formatMoney(hist.investedCapital, p.currency)}</strong>
                   </div>
-                  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                      <span class="text-gray-400 text-[9px] uppercase block">Capitale Investito</span>
-                      <strong class="text-gray-900 dark:text-white">${formatMoney(hist.investedCapital, p.currency)}</strong>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                      <span class="text-gray-400 text-[9px] uppercase block">Liquidità Cassa</span>
-                      <strong class="text-gray-700 dark:text-gray-300">${formatMoney(hist.currentCash, p.currency)}</strong>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                      <span class="text-gray-400 text-[9px] uppercase block">Realizzato / Dividendi</span>
-                      <strong class="${relColor}">${hist.realizedPnl >= 0 ? '+' : ''}${formatMoney(hist.realizedPnl, p.currency)}</strong>
-                      <span class="block text-[9px] text-emerald-600 dark:text-emerald-400">Div: +${formatMoney(hist.totalDividends, p.currency)}</span>
-                    </div>
-                    ${otherDeltaHtml}
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                      <span class="text-gray-400 text-[9px] uppercase block">Totale Lordo / Netto</span>
-                      <strong class="text-gray-900 dark:text-white">${formatMoney(hist.totalValue, p.currency)}</strong>
-                      <span class="block text-[9px] text-indigo-600 dark:text-indigo-400 font-bold">Netto: ${formatMoney(hist.netValue, p.currency)}</span>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
-                      <span class="text-gray-400 text-[9px] uppercase block">Gain Storico Lordo</span>
-                      <strong class="${histGrossColor}">${hist.totalGain >= 0 ? '+' : ''}${formatMoney(hist.totalGain, p.currency)}</strong>
-                      <span class="block text-[9px] ${histGrossColor}">${formatPercent(hist.gainPercent)}</span>
-                    </div>
-                    <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-emerald-500/20">
-                      <span class="text-gray-400 text-[9px] uppercase block">Gain Storico Netto</span>
-                      <strong class="${histNetColor}">${hist.netGain >= 0 ? '+' : ''}${formatMoney(hist.netGain, p.currency)}</strong>
-                      <span class="block text-[9px] ${histNetColor}">${formatPercent(hist.netGainPercent)}</span>
-                    </div>
+                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                    <span class="text-gray-400 text-[9px] uppercase block">Liquidità Cassa</span>
+                    <strong class="text-gray-700 dark:text-gray-300">${formatMoney(hist.currentCash, p.currency)}</strong>
+                  </div>
+                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                    <span class="text-gray-400 text-[9px] uppercase block">Realizzato / Dividendi</span>
+                    <strong class="${relColor}">${hist.realizedPnl >= 0 ? '+' : ''}${formatMoney(hist.realizedPnl, p.currency)}</strong>
+                    <span class="block text-[9px] text-emerald-600 dark:text-emerald-400">Div: +${formatMoney(hist.totalDividends, p.currency)}</span>
+                  </div>
+                  ${otherDeltaHtml}
+                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                    <span class="text-gray-400 text-[9px] uppercase block">Patrimonio Lordo / Netto</span>
+                    <strong class="text-gray-900 dark:text-white">${formatMoney(hist.totalValue, p.currency)}</strong>
+                    <span class="block text-[9px] text-indigo-600 dark:text-indigo-400 font-bold">Netto: ${formatMoney(hist.netValue, p.currency)}</span>
+                  </div>
+                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
+                    <span class="text-gray-400 text-[9px] uppercase block">Gain Storico Lordo</span>
+                    <strong class="${histGrossColor}">${hist.totalGain >= 0 ? '+' : ''}${formatMoney(hist.totalGain, p.currency)}</strong>
+                    <span class="block text-[9px] ${histGrossColor}">${formatPercent(hist.gainPercent)}</span>
+                  </div>
+                  <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-emerald-500/20">
+                    <span class="text-gray-400 text-[9px] uppercase block">Gain Storico Netto</span>
+                    <strong class="${histNetColor}">${hist.netGain >= 0 ? '+' : ''}${formatMoney(hist.netGain, p.currency)}</strong>
+                    <span class="block text-[9px] ${histNetColor}">${formatPercent(hist.netGainPercent)}</span>
                   </div>
                 </div>
               </div>
@@ -1116,21 +1141,25 @@
             const pCard = document.createElement('section');
             pCard.className = 'signature-card portfolio-report-card p-6 space-y-5';
 
-            const gainColor = p.totalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
-            const gainSign = p.totalGain >= 0 ? '+' : '';
-
             const mHoldings = p.marketHoldings || [];
-            const manHoldings = p.manualHoldings || [];
+            const cats = p.manualCategories || {};
+            const activeCats = [
+              cats.contiDeposito,
+              cats.buoniPostali,
+              cats.tfr,
+              cats.fondiPensione
+            ].filter(c => c && c.hasItems);
             const hasMkt = mHoldings.length > 0;
+            const hasMultipleSegments = hasMkt && activeCats.length > 0;
 
             let holdingsSectionsHtml = '';
 
             if (!p.holdings || p.holdings.length === 0) {
               holdingsSectionsHtml = `
                 <div class="text-center py-6 text-xs text-gray-400 font-mono">
-                  Nessuna posizione attiva in questo portafoglio (solo liquidità).
+                  Nessuna posizione aperta in questo portafoglio (solo liquidità).
                 </div>
-                ${renderPortfolioTwoSummarySections(p)}
+                ${renderPortfolioHistoricalFooterSection(p)}
               `;
             } else {
               const sectionsParts = [];
@@ -1138,6 +1167,31 @@
               // 1. Strumenti Quotati di Mercato (se presenti)
               if (hasMkt) {
                 const mktRows = mHoldings.map((h, i) => renderHoldingRowHtml(h, i)).join('');
+                const mktSubtotalHeader = hasMultipleSegments
+                  ? `<span class="text-gray-500 font-normal">Subtotale: <strong>${formatMoney(p.marketHoldingsTotalValue, p.currency)}</strong></span>`
+                  : '';
+                const mktSubtotalFooter = hasMultipleSegments
+                  ? `
+                    <tfoot class="bg-gray-50/70 dark:bg-white/[0.02] font-mono font-bold text-xs border-t border-gray-200 dark:border-white/10">
+                      <tr>
+                        <td colspan="2" class="py-1.5 px-3 text-gray-500 uppercase tracking-wider text-[10px]">
+                          Subtotale Mercato Quotato
+                        </td>
+                        <td class="py-1.5 px-3 text-right text-gray-700 dark:text-gray-300">
+                          ${formatMoney(p.marketHoldingsTotalCost || 0, p.currency)}
+                          <span class="text-[9px] block text-gray-400 font-normal">Costo tot.</span>
+                        </td>
+                        <td class="py-1.5 px-3 text-right text-gray-900 dark:text-white">
+                          ${formatMoney(p.marketHoldingsTotalValue, p.currency)}
+                          <span class="text-[10px] block text-gray-400 font-normal">${formatNumber(p.marketHoldingsWeight, 1)}%</span>
+                        </td>
+                        <td class="py-1.5 px-3 text-right ${p.marketHoldingsTotalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600'}">
+                          ${p.marketHoldingsTotalGain >= 0 ? '+' : ''}${formatMoney(p.marketHoldingsTotalGain, p.currency)}
+                        </td>
+                      </tr>
+                    </tfoot>`
+                  : '';
+
                 sectionsParts.push(`
                   <div class="space-y-2">
                     <div class="flex items-center justify-between text-xs font-bold font-mono text-gray-700 dark:text-gray-300 uppercase tracking-wider">
@@ -1145,7 +1199,7 @@
                         <span>📈</span>
                         <span>Strumenti Quotati di Mercato (${mHoldings.length})</span>
                       </span>
-                      <span class="text-gray-500 font-normal">Subtotale: <strong>${formatMoney(p.marketHoldingsTotalValue, p.currency)}</strong></span>
+                      ${mktSubtotalHeader}
                     </div>
                     <div class="overflow-x-auto rounded-lg border border-gray-100 dark:border-white/5">
                       <table class="w-full text-left table-fixed">
@@ -1161,24 +1215,7 @@
                         <tbody class="divide-y divide-gray-100/60 dark:divide-white/[0.03]">
                           ${mktRows}
                         </tbody>
-                        <tfoot class="bg-gray-50/70 dark:bg-white/[0.02] font-mono font-bold text-xs border-t border-gray-200 dark:border-white/10">
-                          <tr>
-                            <td colspan="2" class="py-1.5 px-3 text-gray-500 uppercase tracking-wider text-[10px]">
-                              Subtotale Mercato Quotato
-                            </td>
-                            <td class="py-1.5 px-3 text-right text-gray-700 dark:text-gray-300">
-                              ${formatMoney(p.marketHoldingsTotalCost || 0, p.currency)}
-                              <span class="text-[9px] block text-gray-400 font-normal">Costo tot.</span>
-                            </td>
-                            <td class="py-1.5 px-3 text-right text-gray-900 dark:text-white">
-                              ${formatMoney(p.marketHoldingsTotalValue, p.currency)}
-                              <span class="text-[10px] block text-gray-400 font-normal">${formatNumber(p.marketHoldingsWeight, 1)}%</span>
-                            </td>
-                            <td class="py-1.5 px-3 text-right ${p.marketHoldingsTotalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600'}">
-                              ${p.marketHoldingsTotalGain >= 0 ? '+' : ''}${formatMoney(p.marketHoldingsTotalGain, p.currency)}
-                            </td>
-                          </tr>
-                        </tfoot>
+                        ${mktSubtotalFooter}
                       </table>
                     </div>
                   </div>
@@ -1186,22 +1223,12 @@
               }
 
               // 2. Sezioni Separate per ciascuna Categoria Amministrata / Previdenziale
-              const cats = p.manualCategories || {};
-              const activeCats = [
-                cats.contiDeposito,
-                cats.buoniPostali,
-                cats.tfr,
-                cats.fondiPensione
-              ].filter(c => c && c.hasItems);
-
               activeCats.forEach(cat => {
                 sectionsParts.push(renderManualCategoryTable(cat, p.currency));
               });
 
-              // 3. Due Sezioni Finali Obbligatorie per ogni Portafoglio:
-              //    (a) Stato, Gain & Tassazione Asset Attuali
-              //    (b) Totali Storici del Portafoglio
-              sectionsParts.push(renderPortfolioTwoSummarySections(p));
+              // 3. Posizione Complessiva & Totali Storici alla fine della lista degli asset
+              sectionsParts.push(renderPortfolioHistoricalFooterSection(p));
 
               holdingsSectionsHtml = sectionsParts.join('\n');
             }
@@ -1292,51 +1319,7 @@
             }
 
             pCard.innerHTML = `
-              <div class="flex flex-col md:flex-row md:items-center md:justify-between border-b border-gray-100 dark:border-white/5 pb-4 gap-3">
-                <div class="flex items-center space-x-3">
-                  <div class="w-10 h-10 rounded-xl bg-gray-100 dark:bg-white/5 flex items-center justify-center text-lg">
-                    💼
-                  </div>
-                  <div>
-                    <div class="flex items-center space-x-2">
-                      <h3 class="text-base font-bold text-gray-900 dark:text-white">${p.name}</h3>
-                      <span class="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-500/10 text-emerald-600 font-semibold border border-emerald-500/20">
-                        ${p.type}
-                      </span>
-                    </div>
-                    <div class="text-xs font-mono text-gray-500 mt-0.5">
-                      Valuta: <strong>${p.currency}</strong> • Posizioni attive: <strong>${p.assetCount}</strong>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="flex flex-wrap items-center gap-2 font-mono text-xs">
-                  <div class="px-3 py-1.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
-                    <span class="text-gray-400 text-[10px] block">Valore Attuale</span>
-                    <strong class="text-gray-900 dark:text-white text-sm">${formatMoney(p.totalValue, p.currency)}</strong>
-                  </div>
-                  <div class="px-3 py-1.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
-                    <span class="text-gray-400 text-[10px] block">Capitale Investito</span>
-                    <strong class="text-gray-700 dark:text-gray-300 text-sm">${formatMoney(p.investedCapital, p.currency)}</strong>
-                  </div>
-                  <div class="px-3 py-1.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
-                    <span class="text-gray-400 text-[10px] block">Liquidità Cassa</span>
-                    <strong class="text-gray-700 dark:text-gray-300 text-sm">${formatMoney(p.currentCash, p.currency)}</strong>
-                  </div>
-                  <div class="px-3 py-1.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
-                    <span class="text-gray-400 text-[10px] block">Gain Lordo</span>
-                    <strong class="text-sm font-bold ${gainColor}">${gainSign}${formatMoney(p.totalGain, p.currency)}</strong>
-                  </div>
-                  <div class="px-3 py-1.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
-                    <span class="text-gray-400 text-[10px] block">Imposta Stimata</span>
-                    <strong class="text-blue-600 dark:text-blue-400 text-sm">${formatMoney(p.estimatedTax || 0, p.currency)}</strong>
-                  </div>
-                  <div class="px-3 py-1.5 rounded-xl bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-white/5">
-                    <span class="text-gray-400 text-[10px] block">Gain Netto</span>
-                    <strong class="text-sm font-bold ${(p.netGain || 0) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}">${(p.netGain || 0) >= 0 ? '+' : ''}${formatMoney(p.netGain || 0, p.currency)}</strong>
-                  </div>
-                </div>
-              </div>
+              ${renderPortfolioOpenPositionsHeaderSection(p)}
 
               <!-- Holdings Sections (Mercato e Sezione Speciale Depositi / Buoni / TFR / Fondi Pensione) -->
               <div class="space-y-4">

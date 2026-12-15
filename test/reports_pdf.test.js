@@ -744,12 +744,18 @@ describe('Reports & PDF Section under Strumenti (/reports & /api/reports)', () =
       assert.doesNotThrow(() => new vm.Script(s), 'Mobile reports inline JS must be syntactically valid');
     }
 
-    // Both Desktop and Mobile render the 2 dedicated summary sections and print-safe styles
+    // Both Desktop and Mobile render open-positions header before holdings and historical summary after holdings without duplication
     for (const [label, html] of [['Desktop', htmlDesk], ['Mobile', htmlMob]]) {
-      assert.ok(html.includes('data-section="current-assets-summary"'), `${label} must include current-assets-summary section`);
-      assert.ok(html.includes('data-section="historical-portfolio-summary"'), `${label} must include historical-portfolio-summary section`);
+      const openPosIdx = html.indexOf('data-section="current-assets-summary"');
+      const histIdx = html.indexOf('data-section="historical-portfolio-summary"');
+      assert.ok(openPosIdx >= 0, `${label} must include current-assets-summary section`);
+      assert.ok(histIdx >= 0, `${label} must include historical-portfolio-summary section`);
+      assert.strictEqual(html.match(/data-section="current-assets-summary"/g).length, 1, `${label} must render current-assets-summary once in header`);
+      assert.strictEqual(html.match(/data-section="historical-portfolio-summary"/g).length, 1, `${label} must render historical-portfolio-summary once at footer`);
       assert.ok(html.includes('.portfolio-summary-section'), `${label} must style .portfolio-summary-section for PDF printing`);
     }
+    assert.ok(htmlDesk.indexOf('${renderPortfolioOpenPositionsHeaderSection(p)}') < htmlDesk.indexOf('${holdingsSectionsHtml}'), 'Desktop places open-positions header before holdings');
+    assert.ok(htmlMob.indexOf('${renderMobileOpenPositionsHeaderSection(p)}') < htmlMob.indexOf('${holdingsRows}'), 'Mobile places open-positions header before holdings');
     assert.ok(pdfJs.includes('.portfolio-summary-section'), 'pdf_report.js must preserve .portfolio-summary-section across PDF pages');
   });
 
