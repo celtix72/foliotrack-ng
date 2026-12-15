@@ -73,6 +73,10 @@
             page-break-inside: auto !important;
             margin-bottom: 16px !important;
           }
+          .portfolio-summary-section {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+          }
           table {
             width: 100% !important;
             max-width: 100% !important;

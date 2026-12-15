@@ -13,6 +13,8 @@ const {
   calculatePortfolioUnrealizedTax,
   processPortfolioClosedPositionsTaxes
 } = require('../utils/taxEngine');
+const { getCurrencyRate } = require('../utils/finance');
+const { getCurrencyRatesMap } = require('../services/portfolioAggregationService');
 
 const router = express.Router();
 
@@ -146,6 +148,7 @@ router.get('/portfolio-data', (req, res) => {
   }
 
   const assetsMap = getAssetsMap();
+  const currencyRatesMap = getCurrencyRatesMap();
   const today = new Date();
   const currentYear = today.getFullYear();
   const todayMs = today.getTime();
@@ -157,6 +160,8 @@ router.get('/portfolio-data', (req, res) => {
   let grandTotalCash = 0.0;
   let grandUnrealizedPnl = 0.0;
   let grandRealizedPnl = 0.0;
+  let grandTotalDividends = 0.0;
+  let grandOtherCostsAndFx = 0.0;
   let grandTotalGain = 0.0;
   let grandMinusvalenze = 0.0;
   let grandMinusvalenzeExpiringThisYear = 0.0;
@@ -166,11 +171,18 @@ router.get('/portfolio-data', (req, res) => {
   let grandManualCount = 0;
   let grandMarketValue = 0.0;
   let grandMarketCount = 0;
+  let grandCurrentAssetsCostBasis = 0.0;
+  let grandCurrentAssetsGrossValue = 0.0;
+  let grandCurrentAssetsGrossGain = 0.0;
+  let grandCurrentAssetsCompensated = 0.0;
   const allManualHoldingsSummary = [];
 
   for (const p of portfolios) {
     const full = recalculatePortfolio(p.id, assetsMap);
     if (!full) continue;
+
+    const pCurrency = (p.currency || 'EUR').toUpperCase();
+    const fxToEur = getCurrencyRate(pCurrency, 'EUR', currencyRatesMap);
 
     const metrics = full.metrics || {};
     const holdings = metrics.holdings || [];
@@ -179,9 +191,11 @@ router.get('/portfolio-data', (req, res) => {
     const cash = Number(metrics.currentCash) || 0.0;
     const unPnl = Number(metrics.unrealizedPnl) || 0.0;
     const relPnl = Number(metrics.realizedPnl) || 0.0;
-    const totalGain = unPnl + relPnl;
-    const costBasis = totalVal - unPnl - cash;
-    const gainPct = costBasis > 0 ? (unPnl / costBasis) * 100.0 : (invCap > 0 ? (totalGain / invCap) * 100.0 : 0.0);
+    const dividends = Number(metrics.totalDividends) || 0.0;
+    const historicalTotalGain = totalVal - invCap;
+    const otherCostsAndFx = historicalTotalGain - (unPnl + relPnl + dividends);
+    const historicalGainPercent = invCap > 0 ? (historicalTotalGain / invCap) * 100.0 : 0.0;
+    const gainPct = historicalGainPercent;
 
     // Fetch tax losses (zainetto fiscale) for this portfolio
     const lossRows = db.prepare(`
@@ -271,7 +285,8 @@ router.get('/portfolio-data', (req, res) => {
         taxRate: taxInfo.taxRate,
         taxRatePercent: taxInfo.taxRatePercent,
         taxRateFormatted: taxInfo.taxRateFormatted,
-        currency: h.currency || p.currency || 'EUR',
+        currency: pCurrency,
+        nativeCurrency: h.currency || pCurrency,
         quantity: qta,
         pmc: pmc,
         currentPrice: curPrice,
@@ -297,61 +312,19 @@ router.get('/portfolio-data', (req, res) => {
     let manualHoldingsWeight = totalVal > 0 ? (manualHoldingsTotalVal / totalVal) * 100.0 : 0.0;
 
     let marketHoldingsTotalVal = marketHoldings.reduce((sum, h) => sum + h.currentValue, 0.0);
+    let marketHoldingsTotalCost = marketHoldings.reduce((sum, h) => sum + (Number(h.bookValue) || 0.0), 0.0);
     let marketHoldingsTotalGain = marketHoldings.reduce((sum, h) => sum + h.gain, 0.0);
     let marketHoldingsWeight = totalVal > 0 ? (marketHoldingsTotalVal / totalVal) * 100.0 : 0.0;
 
-    // Calculate portfolio taxation:
-    // If portfolio is Pensione, tax is applied directly to NAV based on p.taxRate (default 15%)
-    let portfolioTax;
-    let portfolioEstimatedTax = 0.0;
-
-    if (p.type === 'Pensione') {
-      const pTaxRate = p.taxRate !== undefined && p.taxRate !== null && !isNaN(Number(p.taxRate))
-        ? Number(p.taxRate)
-        : 15.0;
-      const rateFraction = pTaxRate > 1.0 ? pTaxRate / 100.0 : pTaxRate;
-      const ratePercent = pTaxRate > 1.0 ? pTaxRate : pTaxRate * 100.0;
-      portfolioEstimatedTax = totalVal * rateFraction;
-
-      portfolioTax = {
-        isPension: true,
-        taxRate: ratePercent,
-        taxRateFormatted: `${ratePercent.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`,
-        totalEstimatedTax: portfolioEstimatedTax,
-        grossValue: totalVal,
-        netValue: Math.max(0.0, totalVal - portfolioEstimatedTax),
-        equity: {
-          grossGain: 0,
-          availableMinusvalenze: 0,
-          compensatedAmount: 0,
-          taxableGain: 0,
-          taxRate: 0.26,
-          taxRateFormatted: '26%',
-          taxDue: 0,
-          netGain: 0
-        },
-        bond: {
-          grossGain: 0,
-          availableMinusvalenze: 0,
-          compensatedAmount: 0,
-          taxableGain: 0,
-          taxRate: 0.125,
-          taxRateFormatted: '12,5%',
-          taxDue: 0,
-          netGain: 0
-        },
-        totalGrossGain: 0,
-        totalCompensated: 0,
-        totalTaxable: 0,
-        potentialTaxSaving: 0
-      };
-    } else {
-      portfolioTax = calculatePortfolioUnrealizedTax(formattedHoldings, detailedLosses);
-      portfolioEstimatedTax = Number(portfolioTax.totalEstimatedTax) || 0.0;
-    }
-
     // Detect if portfolio itself represents an administered/pension category (e.g. POSTE_Emy, Poste_SN, Poste_Mauro, TFR, Pensione, IFIS)
     const portCat = detectPortfolioManualCategory(p);
+    const pTaxRateNum = p.taxRate !== undefined && p.taxRate !== null && !isNaN(Number(p.taxRate))
+      ? Number(p.taxRate)
+      : (p.type === 'Pensione' ? 15.0 : 20.0);
+    const pensionPortfolioRateFraction = pTaxRateNum > 1.0 ? pTaxRateNum / 100.0 : pTaxRateNum;
+    const pensionPortfolioRatePercent = pensionPortfolioRateFraction * 100.0;
+    const pensionDirectTax = p.type === 'Pensione' ? Math.round((totalVal * pensionPortfolioRateFraction) * 100) / 100 : 0.0;
+
     if (portCat) {
       const existingCatItems = manualHoldings.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === portCat);
       if (existingCatItems.length === 0 && (marketHoldings.length === 0 || p.type === 'Pensione') && totalVal > 0) {
@@ -370,12 +343,12 @@ router.get('/portfolio-data', (req, res) => {
             ? '12,5%'
             : (portCat === 'TFR'
               ? '17%'
-              : `${(synthRate * 100).toLocaleString('it-IT', { maximumFractionDigits: 1 })}%`));
+              : `${(synthRate * 100).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`));
 
-        const synthTax = (p.type === 'Pensione' || portCat === 'FONDO_PENSIONE')
-          ? portfolioEstimatedTax
-          : (totalGain > 0 ? Math.round(totalGain * synthRate * 100) / 100 : 0.0);
-        const synthNetGain = Math.round((totalGain - synthTax) * 100) / 100;
+        const synthTax = p.type === 'Pensione'
+          ? pensionDirectTax
+          : (historicalTotalGain > 0 ? Math.round(historicalTotalGain * synthRate * 100) / 100 : 0.0);
+        const synthNetGain = Math.round((historicalTotalGain - synthTax) * 100) / 100;
         const synthNetVal = Math.round(Math.max(0.0, totalVal - synthTax) * 100) / 100;
 
         const synthHolding = {
@@ -383,19 +356,21 @@ router.get('/portfolio-data', (req, res) => {
           name: p.name,
           type: portCat,
           isManualType: true,
+          isSynthetic: true,
           manualCategory: catLabel,
-          taxCategory: portCat === 'BUONO_POSTALE' ? 'BOND' : 'EQUITY',
+          taxCategory: portCat === 'BUONO_POSTALE' ? 'BOND' : (portCat === 'FONDO_PENSIONE' ? 'FONDO_PENSIONE' : (portCat === 'TFR' ? 'TFR' : 'DEPOSITO')),
           taxCategoryLabel: catLabel,
           taxRate: synthRate,
           taxRatePercent: synthRate * 100,
           taxRateFormatted: synthRateFormatted,
-          currency: p.currency || 'EUR',
+          currency: pCurrency,
+          nativeCurrency: pCurrency,
           quantity: 1,
           pmc: invCap > 0 ? invCap : totalVal,
           currentPrice: totalVal,
           currentValue: totalVal,
           bookValue: invCap > 0 ? invCap : totalVal,
-          gain: totalGain,
+          gain: historicalTotalGain,
           gainPercent: gainPct,
           estimatedTax: synthTax,
           netGain: synthNetGain,
@@ -427,7 +402,7 @@ router.get('/portfolio-data', (req, res) => {
       taxRateFormatted: '26%',
       taxDescription: "Ritenuta a titolo d'imposta 26% sugli interessi attivi (DPR 600/73 art. 26)",
       portfolioTotalVal: totalVal,
-      currency: p.currency || 'EUR'
+      currency: pCurrency
     });
 
     const portBuoniPostali = summarizeManualCategory(manualHoldings.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === 'BUONO_POSTALE'), {
@@ -440,7 +415,7 @@ router.get('/portfolio-data', (req, res) => {
       taxRateFormatted: '12,5%',
       taxDescription: 'Imposta agevolata 12,5% equiparata ai Titoli di Stato ed emessi da CDP (D.Lgs. 239/1996)',
       portfolioTotalVal: totalVal,
-      currency: p.currency || 'EUR'
+      currency: pCurrency
     });
 
     const portTfr = summarizeManualCategory(manualHoldings.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === 'TFR'), {
@@ -453,7 +428,7 @@ router.get('/portfolio-data', (req, res) => {
       taxRateFormatted: '17%',
       taxDescription: 'Imposta sostitutiva 17% sulle rivalutazioni annue maturate (D.Lgs. 47/2000)',
       portfolioTotalVal: totalVal,
-      currency: p.currency || 'EUR'
+      currency: pCurrency
     });
 
     const pensionRateFraction = p.taxRate !== undefined && p.taxRate !== null && !isNaN(Number(p.taxRate))
@@ -470,8 +445,102 @@ router.get('/portfolio-data', (req, res) => {
       taxRateFormatted: `${pensionRatePercent.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`,
       taxDescription: 'Imposta sostitutiva sui rendimenti della previdenza complementare (D.Lgs. 252/2005)',
       portfolioTotalVal: totalVal,
-      currency: p.currency || 'EUR'
+      currency: pCurrency
     });
+
+    // Calculate portfolio taxation on CURRENT holdings cleanly after synthetic holdings are included:
+    // If portfolio is Pensione, tax is applied directly to NAV based on p.taxRate (default 15%).
+    // Otherwise apply equity/bond tax with minusvalenze compensation + administered non-bond taxes (Conti Deposito, TFR, Fondi Pensione).
+    let portfolioTax;
+    let portfolioEstimatedTax = 0.0;
+
+    if (p.type === 'Pensione') {
+      portfolioEstimatedTax = pensionDirectTax;
+      portfolioTax = {
+        isPension: true,
+        taxRate: pensionPortfolioRatePercent,
+        taxRateFormatted: `${pensionPortfolioRatePercent.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`,
+        totalEstimatedTax: portfolioEstimatedTax,
+        grossValue: totalVal,
+        netValue: Math.max(0.0, totalVal - portfolioEstimatedTax),
+        equity: {
+          grossGain: 0,
+          availableMinusvalenze: 0,
+          compensatedAmount: 0,
+          taxableGain: 0,
+          taxRate: 0.26,
+          taxRateFormatted: '26%',
+          taxDue: 0,
+          netGain: 0
+        },
+        bond: {
+          grossGain: 0,
+          availableMinusvalenze: 0,
+          compensatedAmount: 0,
+          taxableGain: 0,
+          taxRate: 0.125,
+          taxRateFormatted: '12,5%',
+          taxDue: 0,
+          netGain: 0
+        },
+        totalGrossGain: 0,
+        totalCompensated: 0,
+        totalTaxable: 0,
+        potentialTaxSaving: 0
+      };
+    } else {
+      portfolioTax = calculatePortfolioUnrealizedTax(formattedHoldings, detailedLosses);
+      const manualNonBondTax = Math.round((portContiDeposito.estimatedTax + portTfr.estimatedTax + portFondiPensione.estimatedTax) * 100) / 100;
+      portfolioEstimatedTax = Math.round(((Number(portfolioTax.totalEstimatedTax) || 0.0) + manualNonBondTax) * 100) / 100;
+      portfolioTax.manualTaxDue = manualNonBondTax;
+      portfolioTax.totalEstimatedTax = portfolioEstimatedTax;
+    }
+
+    const currentCostBasis = Math.round(formattedHoldings.reduce((sum, h) => sum + (Number(h.bookValue) || 0.0), 0.0) * 100) / 100;
+    const currentGrossValue = Math.round(formattedHoldings.reduce((sum, h) => sum + (Number(h.currentValue) || 0.0), 0.0) * 100) / 100;
+    const currentGrossGain = Math.round(formattedHoldings.reduce((sum, h) => sum + (Number(h.gain) || 0.0), 0.0) * 100) / 100;
+    const currentGainPercent = currentCostBasis > 0 ? (currentGrossGain / currentCostBasis) * 100.0 : 0.0;
+    const currentGrossTaxBeforeComp = Math.round(formattedHoldings.reduce((sum, h) => sum + (Number(h.estimatedTax) || 0.0), 0.0) * 100) / 100;
+    const currentNetValue = Math.round(Math.max(0.0, currentGrossValue - portfolioEstimatedTax) * 100) / 100;
+    const currentNetGain = Math.round((currentGrossGain - portfolioEstimatedTax) * 100) / 100;
+    const currentNetGainPercent = currentCostBasis > 0 ? (currentNetGain / currentCostBasis) * 100.0 : 0.0;
+
+    const currentAssetsSummary = {
+      assetCount: formattedHoldings.length,
+      costBasis: currentCostBasis,
+      grossValue: currentGrossValue,
+      grossGain: currentGrossGain,
+      gainPercent: currentGainPercent,
+      compensatedMinusvalenze: Number(portfolioTax.totalCompensated || 0.0),
+      taxableGain: Number(portfolioTax.totalTaxable || 0.0),
+      grossTaxBeforeCompensation: currentGrossTaxBeforeComp,
+      estimatedTax: portfolioEstimatedTax,
+      netValue: currentNetValue,
+      netGain: currentNetGain,
+      netGainPercent: currentNetGainPercent,
+      isPensionTax: p.type === 'Pensione'
+    };
+
+    const historicalNetValue = Math.round(Math.max(0.0, totalVal - portfolioEstimatedTax) * 100) / 100;
+    const historicalNetGain = Math.round((historicalTotalGain - portfolioEstimatedTax) * 100) / 100;
+    const historicalNetGainPercent = invCap > 0 ? (historicalNetGain / invCap) * 100.0 : 0.0;
+
+    const historicalSummary = {
+      investedCapital: invCap,
+      currentCash: cash,
+      currentAssetsGrossValue: currentGrossValue,
+      totalValue: totalVal,
+      estimatedTax: portfolioEstimatedTax,
+      netValue: historicalNetValue,
+      unrealizedPnl: unPnl,
+      realizedPnl: relPnl,
+      totalDividends: dividends,
+      otherCostsAndFx: Math.round(otherCostsAndFx * 100) / 100,
+      totalGain: historicalTotalGain,
+      gainPercent: historicalGainPercent,
+      netGain: historicalNetGain,
+      netGainPercent: historicalNetGainPercent
+    };
 
     const portManualCategories = {
       contiDeposito: portContiDeposito,
@@ -485,16 +554,19 @@ router.get('/portfolio-data', (req, res) => {
       name: p.name,
       type: p.type || 'Investimento',
       taxRate: p.taxRate,
-      currency: p.currency || 'EUR',
+      currency: pCurrency,
+      fxToEur,
       includeInTotals: Boolean(p.include_in_totals),
       totalValue: totalVal,
-      netValue: Math.max(0.0, totalVal - portfolioEstimatedTax),
+      netValue: historicalNetValue,
       investedCapital: invCap,
       currentCash: cash,
       unrealizedPnl: unPnl,
       realizedPnl: relPnl,
-      totalGain: totalGain,
-      gainPercent: gainPct,
+      totalDividends: dividends,
+      otherCostsAndFx: Math.round(otherCostsAndFx * 100) / 100,
+      totalGain: historicalTotalGain,
+      gainPercent: historicalGainPercent,
       dayPnl: Number(metrics.dayPnl) || 0.0,
       dayPnlPercent: Number(metrics.dayPnlPercent) || 0.0,
       assetCount: formattedHoldings.length,
@@ -507,6 +579,7 @@ router.get('/portfolio-data', (req, res) => {
       manualHoldingsTotalGain: manualHoldingsTotalGain,
       manualHoldingsWeight,
       marketHoldingsTotalValue: marketHoldingsTotalVal,
+      marketHoldingsTotalCost,
       marketHoldingsTotalGain: marketHoldingsTotalGain,
       marketHoldingsWeight,
       manualCategories: portManualCategories,
@@ -516,7 +589,10 @@ router.get('/portfolio-data', (req, res) => {
       hasFondiPensione: portFondiPensione.hasItems,
       taxation: portfolioTax,
       estimatedTax: portfolioEstimatedTax,
-      netGain: totalGain - portfolioEstimatedTax,
+      netGain: historicalNetGain,
+      netGainPercent: historicalNetGainPercent,
+      currentAssetsSummary,
+      historicalSummary,
       minusvalenze: {
         totalResidual: pResidualLosses,
         potentialTaxSaving: pPotentialTaxSaving,
@@ -528,42 +604,60 @@ router.get('/portfolio-data', (req, res) => {
 
     enrichedPortfolios.push(portfolioReport);
 
-    // Sum consolidated grand totals across all portfolios (reports include and value all portfolios)
-    grandTotalValue += totalVal;
-    grandInvestedCapital += invCap;
-    grandTotalCash += cash;
-    grandUnrealizedPnl += unPnl;
-    grandRealizedPnl += relPnl;
-    grandTotalGain += totalGain;
-    grandMinusvalenze += pResidualLosses;
-    grandMinusvalenzeExpiringThisYear += pExpiringThisYear;
-    grandLatentLosses += portfolioLatentLosses;
-    grandManualValue += manualHoldingsTotalVal;
-    grandManualGain += manualHoldingsTotalGain;
+    // Sum consolidated grand totals across all portfolios (reports include and value all portfolios, converted to EUR)
+    grandTotalValue += totalVal * fxToEur;
+    grandInvestedCapital += invCap * fxToEur;
+    grandTotalCash += cash * fxToEur;
+    grandUnrealizedPnl += unPnl * fxToEur;
+    grandRealizedPnl += relPnl * fxToEur;
+    grandTotalDividends += dividends * fxToEur;
+    grandOtherCostsAndFx += otherCostsAndFx * fxToEur;
+    grandTotalGain += historicalTotalGain * fxToEur;
+    grandMinusvalenze += pResidualLosses * fxToEur;
+    grandMinusvalenzeExpiringThisYear += pExpiringThisYear * fxToEur;
+    grandLatentLosses += portfolioLatentLosses * fxToEur;
+    grandManualValue += manualHoldingsTotalVal * fxToEur;
+    grandManualGain += manualHoldingsTotalGain * fxToEur;
     grandManualCount += manualHoldings.length;
-    grandMarketValue += marketHoldingsTotalVal;
+    grandMarketValue += marketHoldingsTotalVal * fxToEur;
     grandMarketCount += marketHoldings.length;
+    grandCurrentAssetsCostBasis += currentCostBasis * fxToEur;
+    grandCurrentAssetsGrossValue += currentGrossValue * fxToEur;
+    grandCurrentAssetsGrossGain += currentGrossGain * fxToEur;
+    grandCurrentAssetsCompensated += (Number(portfolioTax.totalCompensated) || 0.0) * fxToEur;
 
     manualHoldings.forEach(mh => {
       allManualHoldingsSummary.push({
         portfolioId: p.id,
         portfolioName: p.name,
         portfolioType: p.type || 'Investimento',
-        ...mh
+        ...mh,
+        currentValue: (Number(mh.currentValue) || 0.0) * fxToEur,
+        bookValue: (Number(mh.bookValue) || 0.0) * fxToEur,
+        gain: (Number(mh.gain) || 0.0) * fxToEur,
+        estimatedTax: (Number(mh.estimatedTax) || 0.0) * fxToEur,
+        netGain: (Number(mh.netGain) || 0.0) * fxToEur,
+        netValue: (Number(mh.netValue) || 0.0) * fxToEur
       });
     });
   }
 
-  const grandCostBasis = grandTotalValue - grandUnrealizedPnl - grandTotalCash;
-  const grandGainPercent = grandCostBasis > 0 ? (grandUnrealizedPnl / grandCostBasis) * 100.0 : (grandInvestedCapital > 0 ? (grandTotalGain / grandInvestedCapital) * 100.0 : 0.0);
+  const grandGainPercent = grandInvestedCapital > 0 ? (grandTotalGain / grandInvestedCapital) * 100.0 : 0.0;
 
   // Consolidated grand taxation summary across all portfolios
-  const grandTotalEstimatedTax = enrichedPortfolios.reduce((sum, p) => sum + (p.estimatedTax || 0.0), 0.0);
-  const grandPotentialTaxSaving = enrichedPortfolios.reduce((sum, p) => sum + (p.minusvalenze?.potentialTaxSaving || 0.0), 0.0);
-  const grandEquityTaxable = enrichedPortfolios.reduce((sum, p) => sum + (p.taxation?.equity?.taxableGain || 0.0), 0.0);
-  const grandEquityTax = enrichedPortfolios.reduce((sum, p) => sum + (p.taxation?.equity?.taxDue || 0.0), 0.0);
-  const grandBondTaxable = enrichedPortfolios.reduce((sum, p) => sum + (p.taxation?.bond?.taxableGain || 0.0), 0.0);
-  const grandBondTax = enrichedPortfolios.reduce((sum, p) => sum + (p.taxation?.bond?.taxDue || 0.0), 0.0);
+  const grandTotalEstimatedTax = enrichedPortfolios.reduce((sum, p) => sum + ((p.estimatedTax || 0.0) * (p.fxToEur || 1.0)), 0.0);
+  const grandPotentialTaxSaving = enrichedPortfolios.reduce((sum, p) => sum + ((p.minusvalenze?.potentialTaxSaving || 0.0) * (p.fxToEur || 1.0)), 0.0);
+  const grandEquityTaxable = enrichedPortfolios.reduce((sum, p) => sum + ((p.taxation?.equity?.taxableGain || 0.0) * (p.fxToEur || 1.0)), 0.0);
+  const grandEquityTax = enrichedPortfolios.reduce((sum, p) => sum + ((p.taxation?.equity?.taxDue || 0.0) * (p.fxToEur || 1.0)), 0.0);
+  const grandBondTaxable = enrichedPortfolios.reduce((sum, p) => sum + ((p.taxation?.bond?.taxableGain || 0.0) * (p.fxToEur || 1.0)), 0.0);
+  const grandBondTax = enrichedPortfolios.reduce((sum, p) => sum + ((p.taxation?.bond?.taxDue || 0.0) * (p.fxToEur || 1.0)), 0.0);
+  const grandTotalNetGain = grandTotalGain - grandTotalEstimatedTax;
+  const grandNetGainPercent = grandInvestedCapital > 0 ? (grandTotalNetGain / grandInvestedCapital) * 100.0 : 0.0;
+  const grandTotalNetValue = Math.max(0.0, grandTotalValue - grandTotalEstimatedTax);
+  const grandCurrentAssetsGainPercent = grandCurrentAssetsCostBasis > 0 ? (grandCurrentAssetsGrossGain / grandCurrentAssetsCostBasis) * 100.0 : 0.0;
+  const grandCurrentAssetsNetValue = Math.max(0.0, grandCurrentAssetsGrossValue - grandTotalEstimatedTax);
+  const grandCurrentAssetsNetGain = grandCurrentAssetsGrossGain - grandTotalEstimatedTax;
+  const grandCurrentAssetsNetGainPercent = grandCurrentAssetsCostBasis > 0 ? (grandCurrentAssetsNetGain / grandCurrentAssetsCostBasis) * 100.0 : 0.0;
 
   const formattedDate = today.toLocaleDateString('it-IT', {
     day: '2-digit',
@@ -645,14 +739,30 @@ router.get('/portfolio-data', (req, res) => {
     formattedDateTime: `${formattedDate} alle ${formattedTime}`,
     totals: {
       totalValue: grandTotalValue,
+      netValue: grandTotalNetValue,
       investedCapital: grandInvestedCapital,
       currentCash: grandTotalCash,
       unrealizedPnl: grandUnrealizedPnl,
       realizedPnl: grandRealizedPnl,
+      totalDividends: grandTotalDividends,
+      otherCostsAndFx: Math.round(grandOtherCostsAndFx * 100) / 100,
       totalGain: grandTotalGain,
       gainPercent: grandGainPercent,
       totalEstimatedTax: grandTotalEstimatedTax,
-      totalNetGain: grandTotalGain - grandTotalEstimatedTax,
+      totalNetGain: grandTotalNetGain,
+      netGainPercent: grandNetGainPercent,
+      currentAssetsSummary: {
+        assetCount: enrichedPortfolios.reduce((sum, p) => sum + p.assetCount, 0),
+        costBasis: Math.round(grandCurrentAssetsCostBasis * 100) / 100,
+        grossValue: Math.round(grandCurrentAssetsGrossValue * 100) / 100,
+        grossGain: Math.round(grandCurrentAssetsGrossGain * 100) / 100,
+        gainPercent: grandCurrentAssetsGainPercent,
+        compensatedMinusvalenze: Math.round(grandCurrentAssetsCompensated * 100) / 100,
+        estimatedTax: grandTotalEstimatedTax,
+        netValue: Math.round(grandCurrentAssetsNetValue * 100) / 100,
+        netGain: Math.round(grandCurrentAssetsNetGain * 100) / 100,
+        netGainPercent: grandCurrentAssetsNetGainPercent
+      },
       totalMinusvalenze: grandMinusvalenze,
       potentialTaxSaving: grandPotentialTaxSaving,
       expiringThisYear: grandMinusvalenzeExpiringThisYear,
@@ -710,7 +820,7 @@ router.get('/portfolio-data', (req, res) => {
           taxRateFormatted: '20%'
         },
         totalTaxDue: grandTotalEstimatedTax,
-        netGain: grandTotalGain - grandTotalEstimatedTax
+        netGain: grandTotalNetGain
       }
     },
     manualAssetsSummary: allManualHoldingsSummary,

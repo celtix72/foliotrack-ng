@@ -4,6 +4,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
 
+const vm = require('vm');
+
 const TEST_DB = path.join(__dirname, 'test_reports_pdf.db');
 process.env.DB_PATH = TEST_DB;
 process.env.JWT_SECRET = 'test-jwt-secret-reports-pdf-section-2026';
@@ -559,6 +561,196 @@ describe('Reports & PDF Section under Strumenti (/reports & /api/reports)', () =
     assert.ok(htmlMob.includes('formatPrice(h.currentPrice'), 'Mobile holdings row must use formatPrice for currentPrice');
     assert.ok(htmlMob.includes('formatPrice(op.pmc'), 'Mobile closed row must use formatPrice for PMC');
     assert.ok(htmlMob.includes('formatPrice(op.sellPrice'), 'Mobile closed row must use formatPrice for sellPrice');
+  });
+
+  test('14. Current assets summary vs historical totals reconcile accurately including dividends, fees, administered taxes, and foreign holdings currency', async () => {
+    // Create dedicated EUR portfolio with BUY, partial SELL, DIVIDEND, FEE, and Conto Deposito holding
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Portafoglio Verifica Riconciliazione',
+        type: 'Investimento',
+        currency: 'EUR',
+        initialCash: 10000
+      })
+    });
+    assert.strictEqual(pRes.status, 201);
+    const pVerifyId = (await pRes.json()).portfolio.id;
+
+    // Register foreign USD asset and EUR Conto Deposito asset
+    await fetch(`${baseUrl}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        ticker: 'MSFT_USD_TEST',
+        name: 'Microsoft USD Test',
+        type: 'EQUITY',
+        currency: 'USD',
+        currentPrice: 120.00
+      })
+    });
+
+    await fetch(`${baseUrl}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        ticker: 'CD_TEST_26',
+        name: 'Conto Deposito Vincolato Test',
+        type: 'DEPOSITO_VINCOLATO',
+        currency: 'EUR',
+        currentPrice: 1100.00
+      })
+    });
+
+    // 1. BUY 10 shares of USD asset (cost EUR 1000) and BUY 1 Conto Deposito (cost EUR 1000 -> current value 1100, gain +100, tax 26)
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: pVerifyId,
+        type: 'BUY',
+        assetTicker: 'MSFT_USD_TEST',
+        date: '2025-01-10',
+        quantity: 10,
+        price: 100.00,
+        commission: 0
+      })
+    });
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: pVerifyId,
+        type: 'BUY',
+        assetTicker: 'CD_TEST_26',
+        date: '2025-01-12',
+        quantity: 1,
+        price: 1000.00,
+        commission: 0
+      })
+    });
+
+    // 2. Partial SELL 2 shares of MSFT_USD_TEST at 150 -> realized gain
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: pVerifyId,
+        type: 'SELL',
+        assetTicker: 'MSFT_USD_TEST',
+        date: '2025-02-15',
+        quantity: 2,
+        price: 150.00,
+        commission: 0
+      })
+    });
+
+    // 3. DIVIDEND +100 and FEE -20
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: pVerifyId,
+        type: 'DIVIDEND',
+        assetTicker: 'MSFT_USD_TEST',
+        date: '2025-03-01',
+        quantity: 1,
+        price: 100.00,
+        amount: 100.00
+      })
+    });
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: pVerifyId,
+        type: 'FEE',
+        date: '2025-03-10',
+        commission: 20.00,
+        amount: 20.00
+      })
+    });
+
+    const repRes = await fetch(`${baseUrl}/api/reports/portfolio-data?portfolioId=${pVerifyId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.strictEqual(repRes.status, 200);
+    const repData = await repRes.json();
+    const p = repData.portfolios[0];
+
+    // Holding currency must match portfolio currency (EUR), while preserving nativeCurrency (USD)
+    const msft = p.holdings.find(h => h.ticker === 'MSFT_USD_TEST');
+    assert.ok(msft);
+    assert.strictEqual(msft.currency, 'EUR');
+    assert.strictEqual(msft.nativeCurrency, 'USD');
+
+    // Section 1: Current assets summary (active holdings only, including Conto Deposito 26% tax)
+    const cur = p.currentAssetsSummary;
+    assert.ok(cur, 'currentAssetsSummary must be present');
+    assert.strictEqual(cur.assetCount, 2);
+    assert.ok(Math.abs((cur.grossValue - cur.costBasis) - cur.grossGain) < 0.02);
+    assert.ok(cur.estimatedTax >= 26.0, 'Conto Deposito 26 EUR tax must be included in portfolio estimatedTax');
+    assert.ok(Math.abs((cur.grossValue - cur.estimatedTax) - cur.netValue) < 0.02);
+    assert.ok(Math.abs((cur.grossGain - cur.estimatedTax) - cur.netGain) < 0.02);
+
+    // Section 2: Historical portfolio totals (cash + assets - investedCapital, including dividends & fees)
+    const hist = p.historicalSummary;
+    assert.ok(hist, 'historicalSummary must be present');
+    assert.strictEqual(hist.investedCapital, 10000);
+    assert.strictEqual(hist.totalDividends, 100);
+    assert.ok(Math.abs((cur.grossValue + hist.currentCash) - hist.totalValue) < 0.02);
+    assert.ok(Math.abs((hist.totalValue - hist.investedCapital) - hist.totalGain) < 0.02);
+    assert.ok(Math.abs((hist.totalGain - hist.estimatedTax) - hist.netGain) < 0.02);
+    assert.ok(Math.abs((hist.totalValue - hist.estimatedTax) - hist.netValue) < 0.02);
+    assert.ok(Math.abs(hist.gainPercent - ((hist.totalGain / hist.investedCapital) * 100)) < 0.01);
+
+    // Report totals match historical summary for single portfolio
+    assert.ok(Math.abs(repData.totals.totalGain - hist.totalGain) < 0.02);
+    assert.ok(Math.abs(repData.totals.totalEstimatedTax - hist.estimatedTax) < 0.02);
+    assert.ok(Math.abs(repData.totals.totalNetGain - hist.netGain) < 0.02);
+  });
+
+  test('15. Desktop, mobile views, and PdfReport include valid JS scripts and both summary sections for screen and PDF print', async () => {
+    const [resDesk, resMob, resPdfJs] = await Promise.all([
+      fetch(`${baseUrl}/reports`, { headers: { Cookie: `foliotrack_token=${authToken}` } }),
+      fetch(`${baseUrl}/reports?view=mobile`, { headers: { Cookie: `foliotrack_token=${authToken}` } }),
+      fetch(`${baseUrl}/pdf_report.js`, { headers: { Cookie: `foliotrack_token=${authToken}` } })
+    ]);
+
+    assert.strictEqual(resDesk.status, 200);
+    assert.strictEqual(resMob.status, 200);
+    assert.strictEqual(resPdfJs.status, 200);
+
+    const htmlDesk = await resDesk.text();
+    const htmlMob = await resMob.text();
+    const pdfJs = await resPdfJs.text();
+
+    // Validate inline JS scripts parse without syntax errors (catches mobile template JS regressions)
+    const extractInlineScripts = (html) => {
+      const scripts = [];
+      const re = /<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi;
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        if (m[1] && m[1].trim()) scripts.push(m[1]);
+      }
+      return scripts;
+    };
+
+    for (const s of extractInlineScripts(htmlDesk)) {
+      assert.doesNotThrow(() => new vm.Script(s), 'Desktop reports inline JS must be syntactically valid');
+    }
+    for (const s of extractInlineScripts(htmlMob)) {
+      assert.doesNotThrow(() => new vm.Script(s), 'Mobile reports inline JS must be syntactically valid');
+    }
+
+    // Both Desktop and Mobile render the 2 dedicated summary sections and print-safe styles
+    for (const [label, html] of [['Desktop', htmlDesk], ['Mobile', htmlMob]]) {
+      assert.ok(html.includes('data-section="current-assets-summary"'), `${label} must include current-assets-summary section`);
+      assert.ok(html.includes('data-section="historical-portfolio-summary"'), `${label} must include historical-portfolio-summary section`);
+      assert.ok(html.includes('.portfolio-summary-section'), `${label} must style .portfolio-summary-section for PDF printing`);
+    }
+    assert.ok(pdfJs.includes('.portfolio-summary-section'), 'pdf_report.js must preserve .portfolio-summary-section across PDF pages');
   });
 });
 
