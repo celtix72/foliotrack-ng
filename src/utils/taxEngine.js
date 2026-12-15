@@ -248,6 +248,9 @@ function resolveAssetTaxInfo(asset) {
 
 /**
  * Calculates capital gains taxation for a single portfolio with compensation on the same asset category.
+ * Negative positions currently in portfolio are treated as generating latent minusvalenze upon
+ * liquidation that offset positive unrealized gains of the same category, followed by any residual
+ * pre-existing zainetto minusvalenze.
  *
  * @param {Array<object>} holdings List of holdings with .gain or .unrealizedPnl
  * @param {Array<object>} portfolioLosses List of active unexpired minusvalenze for this portfolio
@@ -255,16 +258,25 @@ function resolveAssetTaxInfo(asset) {
  */
 function calculatePortfolioUnrealizedTax(holdings = [], portfolioLosses = []) {
   let equityGrossGain = 0.0;
+  let equityLatentLosses = 0.0;
   let bondGrossGain = 0.0;
+  let bondLatentLosses = 0.0;
 
   for (const h of holdings) {
     const gain = Number(h.gain !== undefined ? h.gain : h.unrealizedPnl) || 0.0;
+    const taxInfo = resolveAssetTaxInfo(h);
     if (gain > 0) {
-      const taxInfo = resolveAssetTaxInfo(h);
       if (taxInfo.taxCategory === 'BOND') {
         bondGrossGain += gain;
       } else if (taxInfo.taxCategory === 'EQUITY') {
         equityGrossGain += gain;
+      }
+    } else if (gain < 0) {
+      const lossAmt = Math.abs(gain);
+      if (taxInfo.taxCategory === 'BOND') {
+        bondLatentLosses += lossAmt;
+      } else if (taxInfo.taxCategory === 'EQUITY') {
+        equityLatentLosses += lossAmt;
       }
     }
   }
@@ -285,12 +297,19 @@ function calculatePortfolioUnrealizedTax(holdings = [], portfolioLosses = []) {
     }
   }
 
-  // Compensation strictly within same portfolio and same category
-  const equityCompensated = Math.min(equityGrossGain, equityLosses);
+  // Compensation strictly within same portfolio and same category:
+  // first compensate latent losses from negative positions, then pre-existing zainetto losses
+  const equityCompensatedFromLatent = Math.min(equityGrossGain, equityLatentLosses);
+  const equityAfterLatent = Math.max(0.0, equityGrossGain - equityCompensatedFromLatent);
+  const equityCompensatedFromZainetto = Math.min(equityAfterLatent, equityLosses);
+  const equityCompensated = equityCompensatedFromLatent + equityCompensatedFromZainetto;
   const equityTaxable = Math.max(0.0, equityGrossGain - equityCompensated);
   const equityTax = equityTaxable * 0.26;
 
-  const bondCompensated = Math.min(bondGrossGain, bondLosses);
+  const bondCompensatedFromLatent = Math.min(bondGrossGain, bondLatentLosses);
+  const bondAfterLatent = Math.max(0.0, bondGrossGain - bondCompensatedFromLatent);
+  const bondCompensatedFromZainetto = Math.min(bondAfterLatent, bondLosses);
+  const bondCompensated = bondCompensatedFromLatent + bondCompensatedFromZainetto;
   const bondTaxable = Math.max(0.0, bondGrossGain - bondCompensated);
   const bondTax = bondTaxable * 0.125;
 
@@ -300,25 +319,34 @@ function calculatePortfolioUnrealizedTax(holdings = [], portfolioLosses = []) {
   return {
     equity: {
       grossGain: equityGrossGain,
+      latentLosses: equityLatentLosses,
       availableMinusvalenze: equityLosses,
+      compensatedFromLatent: equityCompensatedFromLatent,
+      compensatedFromZainetto: equityCompensatedFromZainetto,
       compensatedAmount: equityCompensated,
       taxableGain: equityTaxable,
       taxRate: 0.26,
       taxRateFormatted: '26%',
       taxDue: equityTax,
-      netGain: equityGrossGain - equityTax
+      netGain: (equityGrossGain - equityLatentLosses) - equityTax
     },
     bond: {
       grossGain: bondGrossGain,
+      latentLosses: bondLatentLosses,
       availableMinusvalenze: bondLosses,
+      compensatedFromLatent: bondCompensatedFromLatent,
+      compensatedFromZainetto: bondCompensatedFromZainetto,
       compensatedAmount: bondCompensated,
       taxableGain: bondTaxable,
       taxRate: 0.125,
       taxRateFormatted: '12,5%',
       taxDue: bondTax,
-      netGain: bondGrossGain - bondTax
+      netGain: (bondGrossGain - bondLatentLosses) - bondTax
     },
     totalGrossGain: equityGrossGain + bondGrossGain,
+    totalLatentLosses: equityLatentLosses + bondLatentLosses,
+    totalCompensatedFromLatent: equityCompensatedFromLatent + bondCompensatedFromLatent,
+    totalCompensatedFromZainetto: equityCompensatedFromZainetto + bondCompensatedFromZainetto,
     totalCompensated: equityCompensated + bondCompensated,
     totalTaxable: equityTaxable + bondTaxable,
     totalEstimatedTax,

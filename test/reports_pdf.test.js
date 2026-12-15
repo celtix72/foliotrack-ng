@@ -752,5 +752,70 @@ describe('Reports & PDF Section under Strumenti (/reports & /api/reports)', () =
     }
     assert.ok(pdfJs.includes('.portfolio-summary-section'), 'pdf_report.js must preserve .portfolio-summary-section across PDF pages');
   });
+
+  test('16. Latent losses from negative holdings compensate positive gains in the same tax category to reduce estimated tax', async () => {
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Portafoglio Compensazione Posizioni Negative',
+        type: 'Investimento',
+        currency: 'EUR',
+        initialCash: 50000
+      })
+    });
+    assert.strictEqual(pRes.status, 201);
+    const portId = (await pRes.json()).portfolio.id;
+
+    // Seed:
+    // - EQUITY winner: +5000 EUR
+    // - EQUITY loser: -3000 EUR (same category: generates 3000 latent minusvalenza => taxable EQUITY = 2000 * 26% = 520)
+    // - BOND/Monetario winner: +2000 EUR (separate category: 2000 * 12.5% = 250)
+    await fetch(`${baseUrl}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ ticker: 'WIN_EQ_TEST', name: 'Winner Equity', type: 'EQUITY', currency: 'EUR', currentPrice: 150.0 })
+    });
+    await fetch(`${baseUrl}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ ticker: 'LOSE_EQ_TEST', name: 'Loser Equity', type: 'EQUITY', currency: 'EUR', currentPrice: 70.0 })
+    });
+    await fetch(`${baseUrl}/api/assets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ ticker: 'WIN_BOND_TEST', name: 'Winner Monetary ETF', type: 'ETF', sector: 'Money Market', currency: 'EUR', currentPrice: 120.0 })
+    });
+
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: portId, type: 'BUY', assetTicker: 'WIN_EQ_TEST', date: '2025-01-10', quantity: 100, price: 100.0, commission: 0 })
+    });
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: portId, type: 'BUY', assetTicker: 'LOSE_EQ_TEST', date: '2025-01-11', quantity: 100, price: 100.0, commission: 0 })
+    });
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: portId, type: 'BUY', assetTicker: 'WIN_BOND_TEST', date: '2025-01-12', quantity: 100, price: 100.0, commission: 0 })
+    });
+
+    const repRes = await fetch(`${baseUrl}/api/reports/portfolio-data?portfolioId=${portId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.strictEqual(repRes.status, 200);
+    const p = (await repRes.json()).portfolios[0];
+
+    // Before compensation: 5000*0.26 + 2000*0.125 = 1300 + 250 = 1550 EUR
+    // After compensating -3000 EQUITY loss against +5000 EQUITY gain: 2000*0.26 + 2000*0.125 = 520 + 250 = 770 EUR
+    assert.strictEqual(Math.round(p.estimatedTax * 100) / 100, 770.00);
+    assert.strictEqual(p.currentAssetsSummary.compensatedFromLatent, 3000.00);
+    assert.strictEqual(p.currentAssetsSummary.compensatedMinusvalenze, 3000.00);
+    assert.strictEqual(p.currentAssetsSummary.grossGain, 4000.00); // +5000 - 3000 + 2000
+    assert.strictEqual(p.currentAssetsSummary.netGain, 3230.00); // 4000 - 770
+  });
 });
 

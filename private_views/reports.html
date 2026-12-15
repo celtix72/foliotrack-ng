@@ -1007,11 +1007,21 @@
             const histNetColor = hist.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
             const relColor = hist.realizedPnl >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
 
-            const taxSubNote = cur.isPensionTax
-              ? `Aliquota Fondo Pensione ${p.taxation?.taxRateFormatted || '15%'} su NAV`
-              : (cur.compensatedMinusvalenze > 0
-                ? `Compensate minusvalenze: -${formatMoney(cur.compensatedMinusvalenze, p.currency)}`
-                : 'Imposta latente su plusvalenze attuali');
+            let taxSubNote = 'Imposta latente su plusvalenze attuali';
+            if (cur.isPensionTax) {
+              taxSubNote = `Aliquota Fondo Pensione ${p.taxation?.taxRateFormatted || '15%'} su NAV`;
+            } else if ((cur.compensatedFromLatent || 0) > 0 || (cur.compensatedFromZainetto || 0) > 0) {
+              const compParts = [];
+              if ((cur.compensatedFromLatent || 0) > 0) {
+                compParts.push(`-${formatMoney(cur.compensatedFromLatent, p.currency)} da posizioni negative`);
+              }
+              if ((cur.compensatedFromZainetto || 0) > 0) {
+                compParts.push(`-${formatMoney(cur.compensatedFromZainetto, p.currency)} da zainetto`);
+              }
+              taxSubNote = `Compensazioni ipotizzate: ${compParts.join(' • ')}`;
+            } else if (cur.compensatedMinusvalenze > 0) {
+              taxSubNote = `Compensate minusvalenze: -${formatMoney(cur.compensatedMinusvalenze, p.currency)}`;
+            }
 
             const otherDeltaHtml = Math.abs(hist.otherCostsAndFx || 0) >= 0.5
               ? `<div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-gray-200/70 dark:border-white/5">
