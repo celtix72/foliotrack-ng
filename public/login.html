@@ -72,6 +72,21 @@
         </div>
       </div>
 
+      <!-- Auth Method Switcher (Hidden when password login is disabled by Admin) -->
+      <div id="authMethodTabs" class="hidden grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-gray-100 dark:bg-black/30 border border-gray-200/70 dark:border-white/10 mb-6 text-xs font-mono">
+        <button type="button" id="tabPasswordBtn" class="py-2 px-3 rounded-lg font-bold transition bg-white dark:bg-[#1f1f23] text-gray-900 dark:text-white shadow-xs">
+          🔑 Credenziali
+        </button>
+        <button type="button" id="tabTokenBtn" class="py-2 px-3 rounded-lg font-medium transition text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white">
+          🎫 Chiave / Invito
+        </button>
+      </div>
+
+      <!-- Info Banner when Password Login is Disabled -->
+      <div id="passwordDisabledNotice" class="hidden mb-6 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-300 font-mono leading-relaxed">
+        🔒 L'accesso con username e password è disabilitato dall'amministratore. Utilizza un <strong>link d'invito</strong> oppure incolla la tua <strong>chiave di accesso personale</strong>.
+      </div>
+
       <form id="loginForm" class="space-y-6" novalidate>
         <div>
           <label for="username" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-300">
@@ -114,6 +129,35 @@
         </div>
       </form>
 
+      <!-- Token / Invite Key Authentication Form -->
+      <form id="tokenLoginForm" class="hidden space-y-6" novalidate>
+        <div>
+          <label for="inviteTokenInput" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-300">
+            Chiave di Accesso o Link d'Invito
+          </label>
+          <div class="mt-1.5 relative">
+            <input id="inviteTokenInput" name="inviteToken" type="password" autocomplete="off" spellcheck="false" required
+              class="block w-full px-4 py-3 pr-11 rounded-xl border border-gray-300 dark:border-white/10 bg-gray-50/50 dark:bg-[#141416] text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-transparent font-mono text-sm transition"
+              placeholder="ftk_... oppure incolla il link completo">
+            <button type="button" id="toggleTokenVisBtn" title="Mostra/Nascondi chiave"
+              class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 text-xs font-mono px-1">
+              👁️
+            </button>
+          </div>
+          <p class="mt-1.5 text-[11px] text-gray-400 font-mono">
+            Puoi incollare direttamente la chiave <code class="text-emerald-500">ftk_...</code> o l'intero link d'invito ricevuto dall'amministratore.
+          </p>
+        </div>
+
+        <div>
+          <button id="tokenSubmitBtn" type="submit"
+            class="btn-pill w-full py-3.5 px-4 text-white font-medium bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 shadow-lg shadow-emerald-600/20 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-emerald-500 transition-all flex items-center justify-center space-x-2">
+            <span id="tokenBtnSpinner" class="hidden animate-spin w-4 h-4 border-2 border-white border-t-transparent rounded-full mr-2"></span>
+            <span id="tokenBtnText">Accedi con Chiave / Invito</span>
+          </button>
+        </div>
+      </form>
+
       <div class="mt-6 pt-6 border-t border-gray-100 dark:border-white/5 text-center">
         <p class="text-xs text-gray-400 dark:text-gray-500">
           FolioTrack &bull; Accesso Riservato
@@ -124,12 +168,28 @@
 
   <script>
     const form = document.getElementById('loginForm');
+    const tokenForm = document.getElementById('tokenLoginForm');
+    const authMethodTabs = document.getElementById('authMethodTabs');
+    const tabPasswordBtn = document.getElementById('tabPasswordBtn');
+    const tabTokenBtn = document.getElementById('tabTokenBtn');
+    const passwordDisabledNotice = document.getElementById('passwordDisabledNotice');
     const alertBox = document.getElementById('alertBox');
     const alertIcon = document.getElementById('alertIcon');
     const alertMessage = document.getElementById('alertMessage');
     const submitBtn = document.getElementById('submitBtn');
     const btnSpinner = document.getElementById('btnSpinner');
     const btnText = document.getElementById('btnText');
+    const tokenSubmitBtn = document.getElementById('tokenSubmitBtn');
+    const tokenBtnSpinner = document.getElementById('tokenBtnSpinner');
+    const tokenBtnText = document.getElementById('tokenBtnText');
+    const inviteTokenInput = document.getElementById('inviteTokenInput');
+    const toggleTokenVisBtn = document.getElementById('toggleTokenVisBtn');
+
+    function getSafeRedirectTarget() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const rawRedirect = urlParams.get('redirect') || '/';
+      return (rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')) ? rawRedirect : '/';
+    }
 
     function showAlert(msg, isError = true) {
       alertBox.classList.remove('hidden', 'bg-red-50', 'text-red-800', 'border', 'border-red-200', 'dark:bg-red-950/40', 'dark:text-red-300', 'dark:border-red-800/40', 'bg-emerald-50', 'text-emerald-800', 'border-emerald-200', 'dark:bg-emerald-950/40', 'dark:text-emerald-300', 'dark:border-emerald-800/40');
@@ -142,6 +202,80 @@
         alertIcon.textContent = '✓';
       }
       alertMessage.textContent = msg;
+    }
+
+    function setAuthTab(mode) {
+      const activeCls = 'py-2 px-3 rounded-lg font-bold transition bg-white dark:bg-[#1f1f23] text-gray-900 dark:text-white shadow-xs';
+      const idleCls = 'py-2 px-3 rounded-lg font-medium transition text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white';
+      if (mode === 'token') {
+        form.classList.add('hidden');
+        tokenForm.classList.remove('hidden');
+        tabTokenBtn.className = activeCls;
+        tabPasswordBtn.className = idleCls;
+      } else {
+        tokenForm.classList.add('hidden');
+        form.classList.remove('hidden');
+        tabPasswordBtn.className = activeCls;
+        tabTokenBtn.className = idleCls;
+      }
+    }
+
+    tabPasswordBtn?.addEventListener('click', () => setAuthTab('password'));
+    tabTokenBtn?.addEventListener('click', () => setAuthTab('token'));
+
+    toggleTokenVisBtn?.addEventListener('click', () => {
+      if (!inviteTokenInput) return;
+      inviteTokenInput.type = inviteTokenInput.type === 'password' ? 'text' : 'password';
+    });
+
+    function completeAuthSuccess(data) {
+      showAlert('Autenticazione riuscita! Reindirizzamento...', false);
+      if (data.token) {
+        localStorage.setItem('foliotrack_jwt', data.token);
+      }
+      if (data.user) {
+        localStorage.setItem('foliotrack_user', JSON.stringify(data.user));
+      }
+      const redirectTarget = getSafeRedirectTarget();
+      setTimeout(() => {
+        window.location.href = redirectTarget;
+      }, 350);
+    }
+
+    async function redeemInviteToken(rawToken) {
+      const tokenVal = String(rawToken || '').trim();
+      if (!tokenVal) {
+        showAlert('Inserisci una chiave di accesso o un link di invito.', true);
+        return;
+      }
+
+      tokenSubmitBtn.disabled = true;
+      tokenBtnSpinner.classList.remove('hidden');
+      tokenBtnText.textContent = 'Verifica chiave in corso...';
+      alertBox.classList.add('hidden');
+
+      try {
+        const response = await fetch('/api/auth/token-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: tokenVal })
+        });
+        const data = await response.json();
+
+        if (response.ok && data.success) {
+          completeAuthSuccess(data);
+        } else {
+          showAlert(data.error || 'Chiave o link di invito non valido o scaduto.', true);
+          tokenSubmitBtn.disabled = false;
+          tokenBtnSpinner.classList.add('hidden');
+          tokenBtnText.textContent = 'Accedi con Chiave / Invito';
+        }
+      } catch (err) {
+        showAlert('Errore di connessione al server: ' + err.message, true);
+        tokenSubmitBtn.disabled = false;
+        tokenBtnSpinner.classList.add('hidden');
+        tokenBtnText.textContent = 'Accedi con Chiave / Invito';
+      }
     }
 
     form.addEventListener('submit', async (e) => {
@@ -170,23 +304,13 @@
         const data = await response.json();
 
         if (response.ok && data.success) {
-          showAlert('Autenticazione riuscita! Reindirizzamento...', false);
-          // Store token in localStorage for client-side API calls if needed
-          if (data.token) {
-            localStorage.setItem('foliotrack_jwt', data.token);
-          }
-          if (data.user) {
-            localStorage.setItem('foliotrack_user', JSON.stringify(data.user));
-          }
-
-          const urlParams = new URLSearchParams(window.location.search);
-          const rawRedirect = urlParams.get('redirect') || '/';
-          const redirectTarget = (rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')) ? rawRedirect : '/';
-
-          setTimeout(() => {
-            window.location.href = redirectTarget;
-          }, 400);
+          completeAuthSuccess(data);
         } else {
+          if (data.code === 'PASSWORD_LOGIN_DISABLED') {
+            passwordDisabledNotice.classList.remove('hidden');
+            authMethodTabs.classList.add('hidden');
+            setAuthTab('token');
+          }
           showAlert(data.error || 'Credenziali errate o account non trovato.', true);
           submitBtn.disabled = false;
           btnSpinner.classList.add('hidden');
@@ -199,6 +323,55 @@
         btnText.textContent = 'Accedi al Portafoglio';
       }
     });
+
+    tokenForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await redeemInviteToken(inviteTokenInput.value);
+    });
+
+    function extractInviteFromLocation() {
+      const hashStr = window.location.hash && window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+      const hashParams = new URLSearchParams(hashStr);
+      const queryParams = new URLSearchParams(window.location.search);
+      const token = hashParams.get('invite') || hashParams.get('token') || queryParams.get('invite') || queryParams.get('token');
+      if (token) {
+        // Immediately scrub invite token from address bar & history
+        queryParams.delete('invite');
+        queryParams.delete('token');
+        const cleanSearch = queryParams.toString();
+        const cleanUrl = '/login.html' + (cleanSearch ? `?${cleanSearch}` : '');
+        window.history.replaceState(null, '', cleanUrl);
+      }
+      return token ? token.trim() : null;
+    }
+
+    (async function initLoginPage() {
+      const inviteFromUrl = extractInviteFromLocation();
+
+      try {
+        const cfgRes = await fetch('/api/auth/config');
+        const cfg = await cfgRes.json();
+        const pwdEnabled = cfg && cfg.success ? cfg.passwordLoginEnabled !== false : true;
+
+        if (!pwdEnabled) {
+          passwordDisabledNotice.classList.remove('hidden');
+          authMethodTabs.classList.add('hidden');
+          setAuthTab('token');
+        } else {
+          passwordDisabledNotice.classList.add('hidden');
+          authMethodTabs.classList.remove('hidden');
+          setAuthTab(inviteFromUrl ? 'token' : 'password');
+        }
+      } catch {
+        authMethodTabs.classList.remove('hidden');
+        setAuthTab(inviteFromUrl ? 'token' : 'password');
+      }
+
+      if (inviteFromUrl && inviteTokenInput) {
+        inviteTokenInput.value = inviteFromUrl;
+        await redeemInviteToken(inviteFromUrl);
+      }
+    })();
   </script>
 </body>
 </html>

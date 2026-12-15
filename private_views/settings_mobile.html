@@ -929,6 +929,94 @@
         </div>
       </div>
 
+      <!-- Admin Only: Auth Policy & Invite Link Manager (Mobile) -->
+      <div id="admin-auth-section-m" class="hidden space-y-4">
+        <div class="signature-card p-4 space-y-3">
+          <div class="flex items-center justify-between border-b border-gray-100 dark:border-white/5 pb-2">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-gray-500">Controllo Accesso Admin</h3>
+            <span id="admin-pwd-mode-badge-m" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-500">...</span>
+          </div>
+          <label class="flex items-start space-x-2.5 text-xs font-mono">
+            <input type="checkbox" id="admin-password-login-toggle-m" checked class="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600">
+            <span class="text-gray-700 dark:text-gray-300 leading-snug">Consenti login con username e password (se spento: solo link/chiavi d'invito)</span>
+          </label>
+          <button type="button" id="btn-save-auth-mode-m" class="w-full btn-pill py-2 bg-emerald-600 text-white font-bold text-xs shadow-sm">
+            Salva Policy Accesso
+          </button>
+        </div>
+
+        <div id="admin-invite-reveal-box-m" class="hidden signature-card p-4 border-2 border-emerald-500/40 bg-emerald-500/5 space-y-2 text-xs font-mono">
+          <div class="flex items-center justify-between font-bold text-emerald-700 dark:text-emerald-300">
+            <span>🎫 Invito per <span id="admin-revealed-username-m"></span></span>
+            <button type="button" id="btn-close-invite-reveal-m" class="text-gray-400">✕</button>
+          </div>
+          <input type="text" id="admin-revealed-invite-url-m" readonly class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-black/40 border border-gray-200 dark:border-white/10 text-[10px]">
+          <div class="grid grid-cols-2 gap-2">
+            <button type="button" id="btn-copy-invite-url-m" class="btn-pill py-1.5 bg-emerald-600 text-white font-bold text-[11px]">Copia Link</button>
+            <button type="button" id="btn-copy-raw-token-m" class="btn-pill py-1.5 bg-sky-600 text-white font-bold text-[11px]">Copia Chiave</button>
+          </div>
+          <input type="text" id="admin-revealed-raw-token-m" readonly class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-black/40 border border-gray-200 dark:border-white/10 text-[10px]">
+        </div>
+
+        <div class="signature-card p-4 space-y-3">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-gray-500">Nuovo Utente & Link d'Invito</h3>
+          <form id="form-admin-create-user-m" class="space-y-2 text-xs font-mono">
+            <div class="grid grid-cols-2 gap-2">
+              <input type="text" id="admin-new-username-m" required minlength="3" maxlength="30" placeholder="Username *" class="w-full px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10">
+              <select id="admin-new-role-m" class="w-full px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10">
+                <option value="viewer">Viewer</option>
+                <option value="user">User</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
+            <input type="text" id="admin-new-token-label-m" placeholder="Etichetta chiave (es. iPhone)" class="w-full px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10">
+            <div class="grid grid-cols-2 gap-2">
+              <select id="admin-new-expires-m" class="w-full px-2 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 text-[11px]">
+                <option value="1">24 Ore</option>
+                <option value="7">7 Giorni</option>
+                <option value="30" selected>30 Giorni</option>
+                <option value="365">1 Anno</option>
+                <option value="">Senza Scadenza</option>
+              </select>
+              <select id="admin-new-max-uses-m" class="w-full px-2 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 text-[11px]">
+                <option value="">Illimitati</option>
+                <option value="1">Monouso (1x)</option>
+              </select>
+            </div>
+            <button type="submit" id="btn-admin-create-user-m" class="w-full btn-pill py-2 bg-emerald-600 text-white font-bold text-xs">Crea & Genera Link</button>
+          </form>
+        </div>
+
+        <div class="signature-card p-4 space-y-3">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-gray-500">Nuova Chiave Utente Esistente</h3>
+          <form id="form-admin-create-token-m" class="space-y-2 text-xs font-mono">
+            <select id="admin-token-user-select-m" required class="w-full px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10"></select>
+            <input type="text" id="admin-token-label-m" required placeholder="Descrizione chiave *" class="w-full px-2.5 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10">
+            <div class="grid grid-cols-2 gap-2">
+              <select id="admin-token-expires-m" class="w-full px-2 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 text-[11px]">
+                <option value="1">24 Ore</option>
+                <option value="7">7 Giorni</option>
+                <option value="30" selected>30 Giorni</option>
+                <option value="365">1 Anno</option>
+                <option value="">Senza Scadenza</option>
+              </select>
+              <select id="admin-token-max-uses-m" class="w-full px-2 py-1.5 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200 dark:border-white/10 text-[11px]">
+                <option value="">Illimitati</option>
+                <option value="1">Monouso (1x)</option>
+              </select>
+            </div>
+            <button type="submit" id="btn-admin-create-token-m" class="w-full btn-pill py-2 bg-sky-600 text-white font-bold text-xs">Genera Chiave / Link</button>
+          </form>
+        </div>
+
+        <div class="signature-card p-4 space-y-2">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-gray-500">Utenti & Chiavi Attive</h3>
+          <div id="admin-users-list-m" class="space-y-1.5 text-xs font-mono"></div>
+          <div class="border-t border-gray-100 dark:border-white/5 pt-2"></div>
+          <div id="admin-tokens-list-m" class="space-y-1.5 text-xs font-mono"></div>
+        </div>
+      </div>
+
     </div>
 
   </main>
@@ -1066,7 +1154,7 @@
   <!-- MOBILE_NAV_PARTIAL -->
 
   <script src="/push_client.js"></script>
-  <script src="/settings.js?v=20261118_01"></script>
+  <script src="/settings.js?v=20261215_01"></script>
   <script src="/header_indices.js"></script>
 </body>
 </html>

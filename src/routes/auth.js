@@ -2,15 +2,209 @@ const express = require('express');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { db } = require('../db');
+const { db, isPasswordLoginEnabled, setSystemSetting } = require('../db');
 const { hashToken } = require('../crypto');
-const { requireAuth, JWT_SECRET } = require('../middlewares/authMiddleware');
+const { requireAuth, requireRole, JWT_SECRET } = require('../middlewares/authMiddleware');
 const { strictLoginLimiter, credentialChangeLimiter, isRequestHttps } = require('../middlewares/securityMiddleware');
 
 const router = express.Router();
 
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d';
 const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const INVITE_TOKEN_PREFIX = 'ftk_';
+
+/**
+ * Generates a high-entropy 256-bit URL-safe invite/auth token.
+ * @returns {string}
+ */
+function generateRawInviteToken() {
+  return `${INVITE_TOKEN_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
+}
+
+/**
+ * Extracts a raw invite token from either a bare key or a pasted invite URL (#invite=..., ?invite=..., ?token=...).
+ * @param {string} input
+ * @returns {string}
+ */
+function extractRawInviteToken(input) {
+  const trimmed = String(input || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('#') || trimmed.includes('?')) {
+    try {
+      const normalized = trimmed.startsWith('http://') || trimmed.startsWith('https://')
+        ? trimmed
+        : `https://foliotrack.local/${trimmed.replace(/^\/+/, '')}`;
+      const u = new URL(normalized);
+      const hashStr = u.hash && u.hash.startsWith('#') ? u.hash.slice(1) : '';
+      const hashParams = new URLSearchParams(hashStr);
+      const fromHash = hashParams.get('invite') || hashParams.get('token');
+      if (fromHash) return fromHash.trim();
+      const fromQuery = u.searchParams.get('invite') || u.searchParams.get('token');
+      if (fromQuery) return fromQuery.trim();
+    } catch {
+      // Fallback regex if malformed partial URL
+      const m = trimmed.match(/(?:invite|token)=([A-Za-z0-9_-]{16,})/);
+      if (m && m[1]) return m[1];
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Evaluates current lifecycle state of a user_invite_tokens row.
+ * @param {object} row
+ * @param {number} [nowMs]
+ * @returns {{ active: boolean, status: 'ACTIVE'|'REVOKED'|'EXPIRED'|'EXHAUSTED' }}
+ */
+function getInviteTokenStatus(row, nowMs = Date.now()) {
+  if (!row || row.revoked_at) {
+    return { active: false, status: 'REVOKED' };
+  }
+  if (row.expires_at) {
+    const expMs = Date.parse(row.expires_at);
+    if (!Number.isNaN(expMs) && expMs <= nowMs) {
+      return { active: false, status: 'EXPIRED' };
+    }
+  }
+  if (row.allowed_uses !== null && row.allowed_uses !== undefined && Number(row.use_count) >= Number(row.allowed_uses)) {
+    return { active: false, status: 'EXHAUSTED' };
+  }
+  return { active: true, status: 'ACTIVE' };
+}
+
+/**
+ * Builds the invite URL using URL fragment (#invite=...) so the secret is never sent in HTTP Referer or server logs.
+ */
+function resolveInviteUrl(req, rawToken) {
+  const protocol = isRequestHttps(req) ? 'https' : (req.protocol || 'http');
+  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
+  return `${protocol}://${host}/login.html#invite=${encodeURIComponent(rawToken)}`;
+}
+
+/**
+ * Persists a new hashed invite token record and returns { rawToken, tokenInfo }.
+ */
+function createInviteTokenRecord({ userId, label, expiresInDays = 30, allowedUses = null, createdBy = null }) {
+  const rawToken = generateRawInviteToken();
+  const tokenHash = hashToken(rawToken);
+  const tokenPrefix = `${rawToken.slice(0, 12)}…`;
+  const id = crypto.randomUUID();
+  const cleanLabel = String(label || 'Accesso Personale').trim().slice(0, 80) || 'Accesso Personale';
+
+  let expiresAt = null;
+  if (expiresInDays !== null && expiresInDays !== undefined && expiresInDays !== '' && Number(expiresInDays) > 0) {
+    const ms = Number(expiresInDays) * 24 * 60 * 60 * 1000;
+    expiresAt = new Date(Date.now() + ms).toISOString();
+  }
+
+  let parsedAllowedUses = null;
+  if (allowedUses !== null && allowedUses !== undefined && allowedUses !== '') {
+    const n = parseInt(allowedUses, 10);
+    if (Number.isInteger(n) && n >= 1) {
+      parsedAllowedUses = n;
+    }
+  }
+
+  db.prepare(`
+    INSERT INTO user_invite_tokens (id, user_id, label, token_prefix, token_hash, allowed_uses, use_count, expires_at, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+  `).run(id, userId, cleanLabel, tokenPrefix, tokenHash, parsedAllowedUses, expiresAt, createdBy);
+
+  const row = db.prepare(`
+    SELECT t.id, t.user_id, t.label, t.token_prefix, t.allowed_uses, t.use_count, t.expires_at,
+           t.last_used_at, t.last_used_ip, t.revoked_at, t.created_at, u.username, u.role
+    FROM user_invite_tokens t
+    JOIN users u ON u.id = t.user_id
+    WHERE t.id = ?
+  `).get(id);
+
+  return {
+    rawToken,
+    tokenInfo: formatInviteTokenRow(row)
+  };
+}
+
+function formatInviteTokenRow(row) {
+  if (!row) return null;
+  const st = getInviteTokenStatus(row);
+  return {
+    id: row.id,
+    userId: row.user_id,
+    username: row.username,
+    role: row.role,
+    label: row.label,
+    tokenPrefix: row.token_prefix,
+    allowedUses: row.allowed_uses,
+    useCount: row.use_count,
+    expiresAt: row.expires_at,
+    lastUsedAt: row.last_used_at,
+    lastUsedIp: row.last_used_ip,
+    revokedAt: row.revoked_at,
+    createdAt: row.created_at,
+    status: st.status,
+    active: st.active
+  };
+}
+
+function countActiveAdminTokens() {
+  const rows = db.prepare(`
+    SELECT t.revoked_at, t.expires_at, t.allowed_uses, t.use_count
+    FROM user_invite_tokens t
+    JOIN users u ON u.id = t.user_id
+    WHERE u.role = 'admin'
+  `).all();
+  return rows.filter(r => getInviteTokenStatus(r).active).length;
+}
+
+/**
+ * Shared helper that issues a signed JWT, registers user_sessions, logs audit event, and sets httpOnly cookie.
+ */
+function issueUserSession(req, res, user, auditAction, auditDetails) {
+  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const userAgent = req.get('user-agent') || 'unknown';
+
+  const tokenPayload = {
+    id: user.id,
+    username: user.username,
+    role: user.role
+  };
+  const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+
+  const sessionId = crypto.randomUUID();
+  const tokenHash = hashToken(token);
+  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_MS).toISOString();
+
+  try {
+    db.prepare(`
+      INSERT INTO user_sessions (id, user_id, token_hash, ip_address, user_agent, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(sessionId, user.id, tokenHash, clientIp, userAgent, expiresAt);
+  } catch (err) {
+    console.error('[Auth] Error saving session to database:', err.message);
+  }
+
+  recordAuditLog(user.id, auditAction, auditDetails, clientIp);
+
+  const isHttps = isRequestHttps(req);
+  res.cookie('foliotrack_token', token, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: 'lax',
+    maxAge: SESSION_MAX_AGE_MS,
+    path: '/'
+  });
+
+  return {
+    token,
+    user: {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      createdAt: user.createdAt
+    }
+  };
+}
 
 /**
  * Helper to record failed login attempts.
@@ -37,13 +231,33 @@ function recordAuditLog(userId, action, details, ip) {
 }
 
 /**
+ * GET /api/auth/config
+ * Public authentication configuration so login UI knows which auth methods are enabled.
+ */
+router.get('/config', (req, res) => {
+  return res.json({
+    success: true,
+    passwordLoginEnabled: isPasswordLoginEnabled(),
+    tokenLoginEnabled: true
+  });
+});
+
+/**
  * POST /api/auth/login
- * Strict rate-limited login endpoint.
+ * Strict rate-limited username/password login endpoint.
  */
 router.post('/login', strictLoginLimiter, (req, res) => {
   const { username, password } = req.body || {};
   const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
-  const userAgent = req.get('user-agent') || 'unknown';
+
+  if (!isPasswordLoginEnabled()) {
+    recordAuditLog(null, 'PASSWORD_LOGIN_BLOCKED', `Tentativo di accesso password bloccato (metodo disabilitato) per "${username || 'unknown'}"`, clientIp);
+    return res.status(403).json({
+      success: false,
+      code: 'PASSWORD_LOGIN_DISABLED',
+      error: "L'autenticazione con username e password è stata disabilitata dall'amministratore. Usa un link di invito o la tua chiave di accesso."
+    });
+  }
 
   if (!username || !password) {
     recordFailedLogin(clientIp, username);
@@ -87,52 +301,113 @@ router.post('/login', strictLoginLimiter, (req, res) => {
     });
   }
 
-  // Sign JWT token
-  const tokenPayload = {
-    id: user.id,
-    username: user.username,
-    role: user.role
-  };
-  const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
-
-  // Generate session record
-  const sessionId = crypto.randomUUID();
-  const tokenHash = hashToken(token);
-  const expiresAt = new Date(Date.now() + SESSION_MAX_AGE_MS).toISOString();
-
-  try {
-    const insertSession = db.prepare(`
-      INSERT INTO user_sessions (id, user_id, token_hash, ip_address, user_agent, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    insertSession.run(sessionId, user.id, tokenHash, clientIp, userAgent, expiresAt);
-  } catch (err) {
-    console.error('[Auth] Error saving session to database:', err.message);
-  }
-
-  // Audit log
-  recordAuditLog(user.id, 'LOGIN', `User ${user.username} logged in successfully`, clientIp);
-
-  // Set httpOnly cookie
-  const isHttps = isRequestHttps(req);
-  res.cookie('foliotrack_token', token, {
-    httpOnly: true,
-    secure: isHttps,
-    sameSite: 'lax',
-    maxAge: SESSION_MAX_AGE_MS,
-    path: '/'
-  });
+  const sessionData = issueUserSession(req, res, user, 'LOGIN', `User ${user.username} logged in successfully`);
 
   return res.json({
     success: true,
-    token,
-    user: {
-      id: user.id,
-      username: user.username,
-      email: user.email,
-      role: user.role,
-      createdAt: user.createdAt
+    ...sessionData
+  });
+});
+
+/**
+ * POST /api/auth/token-login
+ * Authenticates a user using a robust user-specific invite/access token (or invite URL).
+ * Uses atomic usage accounting, constant-time hash comparison, expiration & revocation checks.
+ */
+router.post('/token-login', strictLoginLimiter, (req, res) => {
+  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const rawInput = req.body?.token ?? req.body?.inviteToken ?? req.body?.key ?? '';
+  const rawToken = extractRawInviteToken(rawInput);
+
+  if (!rawToken || rawToken.length < 24) {
+    recordFailedLogin(clientIp, '[TOKEN_AUTH]');
+    return res.status(401).json({
+      success: false,
+      error: 'Chiave o link di invito non valido.'
+    });
+  }
+
+  const candidateHash = hashToken(rawToken);
+  const candidateBuf = Buffer.from(candidateHash, 'hex');
+
+  const verifyAndConsume = db.transaction(() => {
+    const row = db.prepare(`
+      SELECT t.id, t.user_id, t.label, t.token_prefix, t.token_hash, t.allowed_uses, t.use_count,
+             t.expires_at, t.revoked_at,
+             u.id as u_id, u.username, u.email, u.role, u.createdAt
+      FROM user_invite_tokens t
+      JOIN users u ON u.id = t.user_id
+      WHERE t.token_hash = ?
+    `).get(candidateHash);
+
+    if (!row || !row.token_hash) {
+      return { ok: false, reason: 'NOT_FOUND', userId: null };
     }
+
+    const storedBuf = Buffer.from(row.token_hash, 'hex');
+    if (storedBuf.length !== candidateBuf.length || !crypto.timingSafeEqual(storedBuf, candidateBuf)) {
+      return { ok: false, reason: 'MISMATCH', userId: row.user_id };
+    }
+
+    const statusInfo = getInviteTokenStatus(row);
+    if (!statusInfo.active) {
+      return { ok: false, reason: statusInfo.status, userId: row.user_id, label: row.label, prefix: row.token_prefix };
+    }
+
+    const updateRes = db.prepare(`
+      UPDATE user_invite_tokens
+      SET use_count = use_count + 1,
+          last_used_at = datetime('now'),
+          last_used_ip = ?
+      WHERE id = ?
+        AND revoked_at IS NULL
+        AND (allowed_uses IS NULL OR use_count < allowed_uses)
+    `).run(clientIp, row.id);
+
+    if (updateRes.changes !== 1) {
+      return { ok: false, reason: 'CONCURRENT_EXHAUSTED', userId: row.user_id, label: row.label, prefix: row.token_prefix };
+    }
+
+    return {
+      ok: true,
+      tokenLabel: row.label,
+      tokenPrefix: row.token_prefix,
+      user: {
+        id: row.u_id,
+        username: row.username,
+        email: row.email,
+        role: row.role,
+        createdAt: row.createdAt
+      }
+    };
+  });
+
+  const outcome = verifyAndConsume();
+  if (!outcome.ok) {
+    recordFailedLogin(clientIp, '[TOKEN_AUTH]');
+    recordAuditLog(
+      outcome.userId,
+      'TOKEN_LOGIN_FAILED',
+      `Tentativo fallito con chiave (${outcome.reason}${outcome.prefix ? ` • ${outcome.prefix}` : ''})`,
+      clientIp
+    );
+    return res.status(401).json({
+      success: false,
+      error: 'Chiave o link di invito non valido, scaduto, esaurito o revocato.'
+    });
+  }
+
+  const sessionData = issueUserSession(
+    req,
+    res,
+    outcome.user,
+    'TOKEN_LOGIN',
+    `Accesso con chiave/invito "${outcome.tokenLabel}" (${outcome.tokenPrefix})`
+  );
+
+  return res.json({
+    success: true,
+    ...sessionData
   });
 });
 
@@ -432,6 +707,9 @@ router.get('/security-status', requireAuth, (req, res) => {
   const isHttps = isRequestHttps(req);
   const isProduction = process.env.NODE_ENV === 'production';
   const trustProxy = Boolean(req.app.get('trust proxy'));
+  const passwordLoginEnabled = isPasswordLoginEnabled();
+  const tokenRows = db.prepare('SELECT revoked_at, expires_at, allowed_uses, use_count FROM user_invite_tokens').all();
+  const activeInviteTokensCount = tokenRows.filter(r => getInviteTokenStatus(r).active).length;
 
   // Active sessions count
   const sessionRow = db.prepare(`
@@ -451,7 +729,7 @@ router.get('/security-status', requireAuth, (req, res) => {
   const recommendations = [];
   let score = 100;
 
-  if (isDefaultPassword) {
+  if (passwordLoginEnabled && isDefaultPassword) {
     score -= 40;
     recommendations.push({
       level: 'CRITICAL',
@@ -460,7 +738,7 @@ router.get('/security-status', requireAuth, (req, res) => {
     });
   }
 
-  if (isDefaultAdminUsername) {
+  if (passwordLoginEnabled && isDefaultAdminUsername) {
     score -= 20;
     recommendations.push({
       level: 'WARNING',
@@ -500,8 +778,10 @@ router.get('/security-status', requireAuth, (req, res) => {
     success: true,
     status: {
       score: Math.max(0, score),
-      isDefaultPassword,
-      isDefaultAdminUsername,
+      isDefaultPassword: passwordLoginEnabled ? isDefaultPassword : false,
+      isDefaultAdminUsername: passwordLoginEnabled ? isDefaultAdminUsername : false,
+      passwordLoginEnabled,
+      activeInviteTokensCount,
       isDefaultJwtSecret,
       isDefaultEncryptionKey,
       isHttps,
@@ -584,6 +864,387 @@ router.get('/audit-logs', requireAuth, (req, res) => {
   return res.json({
     success: true,
     logs
+  });
+});
+
+// ==========================================
+// ADMIN AUTHENTICATION SETTINGS & INVITE TOKENS
+// ==========================================
+
+/**
+ * GET /api/auth/admin/settings
+ * Returns global authentication configuration & summary counts (Admin only).
+ */
+router.get('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
+  const usersCountRow = db.prepare('SELECT COUNT(*) as count FROM users').get();
+  const allTokens = db.prepare('SELECT revoked_at, expires_at, allowed_uses, use_count FROM user_invite_tokens').all();
+  const activeTokensCount = allTokens.filter(r => getInviteTokenStatus(r).active).length;
+
+  return res.json({
+    success: true,
+    settings: {
+      passwordLoginEnabled: isPasswordLoginEnabled()
+    },
+    summary: {
+      usersCount: usersCountRow ? usersCountRow.count : 0,
+      activeTokensCount,
+      activeAdminTokensCount: countActiveAdminTokens()
+    }
+  });
+});
+
+/**
+ * PUT /api/auth/admin/settings
+ * Enables or disables username/password authentication globally (Admin only).
+ */
+router.put('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
+  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const { passwordLoginEnabled } = req.body || {};
+
+  if (typeof passwordLoginEnabled !== 'boolean') {
+    return res.status(400).json({
+      success: false,
+      error: 'Parametro passwordLoginEnabled (booleano) richiesto.'
+    });
+  }
+
+  if (!passwordLoginEnabled && countActiveAdminTokens() === 0) {
+    return res.status(400).json({
+      success: false,
+      code: 'ADMIN_TOKEN_REQUIRED',
+      error: "Per evitare di rimanere bloccato fuori dall'app, genera prima almeno una chiave/link d'invito attivo per un amministratore."
+    });
+  }
+
+  setSystemSetting('password_login_enabled', passwordLoginEnabled ? 'true' : 'false');
+  recordAuditLog(
+    req.user.id,
+    'ADMIN_AUTH_SETTINGS_UPDATED',
+    `Autenticazione username/password ${passwordLoginEnabled ? 'ABILITATA' : 'DISABILITATA'}`,
+    clientIp
+  );
+
+  return res.json({
+    success: true,
+    settings: {
+      passwordLoginEnabled
+    },
+    message: passwordLoginEnabled
+      ? 'Autenticazione con username e password abilitata.'
+      : 'Autenticazione con username e password disabilitata: accesso consentito solo tramite link o chiave token.'
+  });
+});
+
+/**
+ * GET /api/auth/admin/users
+ * Lists all registered users along with active token/session counts (Admin only).
+ */
+router.get('/admin/users', requireAuth, requireRole('admin'), (req, res) => {
+  const users = db.prepare(`
+    SELECT id, username, email, role, createdAt
+    FROM users
+    ORDER BY CASE WHEN role = 'admin' THEN 0 WHEN role = 'user' THEN 1 ELSE 2 END, id ASC
+  `).all();
+
+  const tokenRows = db.prepare('SELECT user_id, revoked_at, expires_at, allowed_uses, use_count FROM user_invite_tokens').all();
+  const sessionRows = db.prepare("SELECT user_id, COUNT(*) as count FROM user_sessions WHERE expires_at > datetime('now') GROUP BY user_id").all();
+
+  const sessionMap = new Map(sessionRows.map(s => [s.user_id, s.count]));
+  const activeTokenMap = new Map();
+  for (const t of tokenRows) {
+    if (getInviteTokenStatus(t).active) {
+      activeTokenMap.set(t.user_id, (activeTokenMap.get(t.user_id) || 0) + 1);
+    }
+  }
+
+  return res.json({
+    success: true,
+    users: users.map(u => ({
+      ...u,
+      activeTokensCount: activeTokenMap.get(u.id) || 0,
+      activeSessionsCount: sessionMap.get(u.id) || 0
+    }))
+  });
+});
+
+/**
+ * POST /api/auth/admin/users
+ * Creates a new user account and optionally issues their personal invite link & token (Admin only).
+ */
+router.post('/admin/users', requireAuth, requireRole('admin'), (req, res) => {
+  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const {
+    username,
+    email,
+    role = 'user',
+    password,
+    createInvite = true,
+    label,
+    expiresInDays = 30,
+    allowedUses = null,
+    grantPortfolioAccess = 'auto'
+  } = req.body || {};
+
+  const trimmedUsername = String(username || '').trim();
+  const usernameRegex = /^[a-zA-Z0-9_.-]{3,30}$/;
+  if (!usernameRegex.test(trimmedUsername)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Lo username deve avere tra 3 e 30 caratteri alfanumerici (lettere, numeri, _, -, .).'
+    });
+  }
+
+  if (!['admin', 'user', 'viewer'].includes(role)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Ruolo non valido. Valori ammessi: admin, user, viewer.'
+    });
+  }
+
+  let trimmedEmail = null;
+  if (email !== undefined && email !== null && String(email).trim() !== '') {
+    trimmedEmail = String(email).trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Formato indirizzo email non valido.'
+      });
+    }
+    const existingEmail = db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(trimmedEmail);
+    if (existingEmail) {
+      return res.status(409).json({
+        success: false,
+        error: 'Indirizzo email già registrato.'
+      });
+    }
+  }
+
+  const existingUser = db.prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE').get(trimmedUsername);
+  if (existingUser) {
+    return res.status(409).json({
+      success: false,
+      error: `Lo username "${trimmedUsername}" è già in uso.`
+    });
+  }
+
+  let rawPassword = password && String(password).length > 0 ? String(password) : null;
+  if (rawPassword && rawPassword.length < 8) {
+    return res.status(400).json({
+      success: false,
+      error: 'La password opzionale deve contenere almeno 8 caratteri.'
+    });
+  }
+  if (!rawPassword) {
+    // High-entropy random password for invite-only users so password hash column remains non-empty and unguessable
+    rawPassword = crypto.randomBytes(32).toString('hex');
+  }
+
+  const passwordHash = bcrypt.hashSync(rawPassword, bcrypt.genSaltSync(12));
+
+  let createdUserId;
+  let createdInvite = null;
+
+  db.transaction(() => {
+    const info = db.prepare(`
+      INSERT INTO users (username, email, password_hash, role)
+      VALUES (?, ?, ?, ?)
+    `).run(trimmedUsername, trimmedEmail, passwordHash, role);
+    createdUserId = Number(info.lastInsertRowid);
+
+    // Grant shared access to existing portfolios when creating non-admin users so their view is populated
+    if (role !== 'admin' && grantPortfolioAccess !== 'none') {
+      const puRole = (grantPortfolioAccess === 'all_owner' || (grantPortfolioAccess === 'auto' && role === 'user')) ? 'owner' : 'viewer';
+      const portfolios = db.prepare('SELECT id FROM portfolios').all();
+      const insertPu = db.prepare('INSERT OR IGNORE INTO portfolio_users (portfolio_id, user_id, role) VALUES (?, ?, ?)');
+      for (const p of portfolios) {
+        insertPu.run(p.id, createdUserId, puRole);
+      }
+    }
+
+    if (createInvite !== false) {
+      createdInvite = createInviteTokenRecord({
+        userId: createdUserId,
+        label: label || `Invito ${trimmedUsername}`,
+        expiresInDays,
+        allowedUses,
+        createdBy: req.user.id
+      });
+    }
+  })();
+
+  const user = db.prepare('SELECT id, username, email, role, createdAt FROM users WHERE id = ?').get(createdUserId);
+  recordAuditLog(req.user.id, 'ADMIN_USER_CREATED', `Creato utente "${trimmedUsername}" (ruolo: ${role})`, clientIp);
+
+  return res.status(201).json({
+    success: true,
+    user,
+    token: createdInvite ? createdInvite.rawToken : null,
+    inviteUrl: createdInvite ? resolveInviteUrl(req, createdInvite.rawToken) : null,
+    tokenInfo: createdInvite ? createdInvite.tokenInfo : null
+  });
+});
+
+/**
+ * DELETE /api/auth/admin/users/:userId
+ * Deletes a user account (cannot delete self or the last remaining admin).
+ */
+router.delete('/admin/users/:userId', requireAuth, requireRole('admin'), (req, res) => {
+  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const targetId = parseInt(req.params.userId, 10);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return res.status(400).json({ success: false, error: 'ID utente non valido.' });
+  }
+
+  if (targetId === req.user.id) {
+    return res.status(400).json({ success: false, error: 'Non puoi eliminare il tuo account attualmente connesso.' });
+  }
+
+  const target = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(targetId);
+  if (!target) {
+    return res.status(404).json({ success: false, error: 'Utente non trovato.' });
+  }
+
+  if (target.role === 'admin') {
+    const adminCount = db.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin'").get();
+    if (!adminCount || adminCount.count <= 1) {
+      return res.status(400).json({ success: false, error: 'Impossibile eliminare l\'ultimo amministratore del sistema.' });
+    }
+  }
+
+  db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+  recordAuditLog(req.user.id, 'ADMIN_USER_DELETED', `Eliminato utente "${target.username}" (ID ${targetId})`, clientIp);
+
+  return res.json({
+    success: true,
+    message: `Utente "${target.username}" eliminato con successo.`
+  });
+});
+
+/**
+ * POST /api/auth/admin/users/:userId/revoke-sessions
+ * Revokes all active sessions for a specific user (Admin only).
+ */
+router.post('/admin/users/:userId/revoke-sessions', requireAuth, requireRole('admin'), (req, res) => {
+  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const targetId = parseInt(req.params.userId, 10);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return res.status(400).json({ success: false, error: 'ID utente non valido.' });
+  }
+
+  const target = db.prepare('SELECT id, username FROM users WHERE id = ?').get(targetId);
+  if (!target) {
+    return res.status(404).json({ success: false, error: 'Utente non trovato.' });
+  }
+
+  const resDel = db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(targetId);
+  recordAuditLog(req.user.id, 'ADMIN_USER_SESSIONS_REVOKED', `Revocate ${resDel.changes} sessioni di "${target.username}"`, clientIp);
+
+  return res.json({
+    success: true,
+    revokedCount: resDel.changes,
+    message: `Sessioni di "${target.username}" revocate.`
+  });
+});
+
+/**
+ * GET /api/auth/admin/tokens
+ * Lists all user-specific invite/access tokens with computed status (Admin only).
+ */
+router.get('/admin/tokens', requireAuth, requireRole('admin'), (req, res) => {
+  const rows = db.prepare(`
+    SELECT t.id, t.user_id, t.label, t.token_prefix, t.allowed_uses, t.use_count,
+           t.expires_at, t.last_used_at, t.last_used_ip, t.revoked_at, t.created_at,
+           u.username, u.role
+    FROM user_invite_tokens t
+    JOIN users u ON u.id = t.user_id
+    ORDER BY t.created_at DESC
+  `).all();
+
+  return res.json({
+    success: true,
+    tokens: rows.map(formatInviteTokenRow)
+  });
+});
+
+/**
+ * POST /api/auth/admin/tokens
+ * Generates a new user-specific invite/access key and returns the raw secret & invite link once (Admin only).
+ */
+router.post('/admin/tokens', requireAuth, requireRole('admin'), (req, res) => {
+  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const { userId, label, expiresInDays = 30, allowedUses = null } = req.body || {};
+
+  const parsedUserId = parseInt(userId, 10);
+  if (!Number.isInteger(parsedUserId) || parsedUserId <= 0) {
+    return res.status(400).json({ success: false, error: 'Seleziona un utente valido.' });
+  }
+
+  const targetUser = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(parsedUserId);
+  if (!targetUser) {
+    return res.status(404).json({ success: false, error: 'Utente destinatario non trovato.' });
+  }
+
+  const created = createInviteTokenRecord({
+    userId: parsedUserId,
+    label: label || `Chiave ${targetUser.username}`,
+    expiresInDays,
+    allowedUses,
+    createdBy: req.user.id
+  });
+
+  recordAuditLog(
+    req.user.id,
+    'INVITE_TOKEN_CREATED',
+    `Creata chiave/link "${created.tokenInfo.label}" (${created.tokenInfo.tokenPrefix}) per utente "${targetUser.username}"`,
+    clientIp
+  );
+
+  return res.status(201).json({
+    success: true,
+    token: created.rawToken,
+    inviteUrl: resolveInviteUrl(req, created.rawToken),
+    tokenInfo: created.tokenInfo
+  });
+});
+
+/**
+ * DELETE /api/auth/admin/tokens/:tokenId
+ * Revokes an invite/access token immediately (Admin only).
+ */
+router.delete('/admin/tokens/:tokenId', requireAuth, requireRole('admin'), (req, res) => {
+  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const { tokenId } = req.params;
+
+  const existing = db.prepare(`
+    SELECT t.id, t.user_id, t.label, t.token_prefix, t.revoked_at, u.username, u.role
+    FROM user_invite_tokens t
+    JOIN users u ON u.id = t.user_id
+    WHERE t.id = ?
+  `).get(tokenId);
+
+  if (!existing) {
+    return res.status(404).json({ success: false, error: 'Chiave/token non trovata.' });
+  }
+
+  if (!existing.revoked_at) {
+    if (!isPasswordLoginEnabled() && existing.role === 'admin' && countActiveAdminTokens() <= 1) {
+      return res.status(400).json({
+        success: false,
+        error: "Impossibile revocare l'unica chiave admin attiva mentre l'accesso con password è disabilitato."
+      });
+    }
+    db.prepare("UPDATE user_invite_tokens SET revoked_at = datetime('now') WHERE id = ?").run(tokenId);
+    recordAuditLog(
+      req.user.id,
+      'INVITE_TOKEN_REVOKED',
+      `Revocata chiave "${existing.label}" (${existing.token_prefix}) per "${existing.username}"`,
+      clientIp
+    );
+  }
+
+  return res.json({
+    success: true,
+    message: `Chiave "${existing.label}" revocata con successo.`
   });
 });
 

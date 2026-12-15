@@ -2844,6 +2844,15 @@ async function loadSecurityDiagnostics() {
       if (uDisplay) uDisplay.value = meData.user.username;
       const uDisplayM = document.getElementById('sec-current-username-display-m');
       if (uDisplayM) uDisplayM.value = meData.user.username;
+
+      const isAdmin = meData.user.role === 'admin';
+      ['admin-auth-section', 'admin-auth-section-m'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('hidden', !isAdmin);
+      });
+      if (isAdmin) {
+        loadAdminAuthManagement(meData.user.id);
+      }
     }
 
     // 2. Fetch security diagnostic status
@@ -3220,4 +3229,352 @@ function initSecurityModule() {
 
   if (revokeBtn) revokeBtn.addEventListener('click', handleRevoke);
   if (revokeBtnM) revokeBtnM.addEventListener('click', handleRevoke);
+
+  // 6. Admin Auth Policy, Users & Invite Tokens (Desktop + Mobile via shared helper)
+  initAdminAuthHandlers('');
+  initAdminAuthHandlers('-m');
+}
+
+async function copyToClipboardWithFeedback(text, btn) {
+  if (!text) return;
+  const orig = btn ? btn.textContent : '';
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    if (btn) {
+      btn.textContent = '✓ Copiato';
+      setTimeout(() => { btn.textContent = orig; }, 1600);
+    }
+    showToast('✓ Copiato negli appunti');
+  } catch {
+    showToast('Impossibile copiare automaticamente, seleziona manualmente', true);
+  }
+}
+
+function revealGeneratedInvite(username, inviteUrl, rawToken) {
+  ['', '-m'].forEach(sfx => {
+    const box = document.getElementById(`admin-invite-reveal-box${sfx}`);
+    const uEl = document.getElementById(`admin-revealed-username${sfx}`);
+    const urlEl = document.getElementById(`admin-revealed-invite-url${sfx}`);
+    const tokEl = document.getElementById(`admin-revealed-raw-token${sfx}`);
+    if (box && urlEl && tokEl) {
+      if (uEl) uEl.textContent = username || '';
+      urlEl.value = inviteUrl || '';
+      tokEl.value = rawToken || '';
+      box.classList.remove('hidden');
+    }
+  });
+}
+
+let currentAdminUserId = null;
+
+async function loadAdminAuthManagement(loggedInUserId = null) {
+  if (loggedInUserId) currentAdminUserId = loggedInUserId;
+  try {
+    const [cfgRes, usersRes, tokensRes] = await Promise.all([
+      fetch('/api/auth/admin/settings').then(r => r.json()),
+      fetch('/api/auth/admin/users').then(r => r.json()),
+      fetch('/api/auth/admin/tokens').then(r => r.json())
+    ]);
+
+    if (cfgRes.success && cfgRes.settings) {
+      const enabled = Boolean(cfgRes.settings.passwordLoginEnabled);
+      ['', '-m'].forEach(sfx => {
+        const chk = document.getElementById(`admin-password-login-toggle${sfx}`);
+        const badge = document.getElementById(`admin-pwd-mode-badge${sfx}`);
+        if (chk) chk.checked = enabled;
+        if (badge) {
+          badge.textContent = enabled ? '✓ Password + Token Attivi' : '🔒 Solo Chiavi / Link Invito';
+          badge.className = enabled
+            ? 'inline-flex items-center px-3 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
+            : 'inline-flex items-center px-3 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20';
+        }
+      });
+    }
+
+    if (usersRes.success && Array.isArray(usersRes.users)) {
+      const optsHtml = usersRes.users.map(u => `<option value="${u.id}">${escapeHtml(u.username)} (${escapeHtml(u.role)})</option>`).join('');
+      ['', '-m'].forEach(sfx => {
+        const sel = document.getElementById(`admin-token-user-select${sfx}`);
+        if (sel) sel.innerHTML = optsHtml;
+      });
+
+      const tbody = document.getElementById('admin-users-tbody');
+      if (tbody) {
+        tbody.innerHTML = usersRes.users.map(u => {
+          const isSelf = currentAdminUserId && Number(u.id) === Number(currentAdminUserId);
+          return `
+            <tr>
+              <td class="py-2 font-bold text-gray-900 dark:text-white">${escapeHtml(u.username)}${isSelf ? ' <span class="text-[10px] text-emerald-500">(tu)</span>' : ''}</td>
+              <td class="py-2"><span class="px-2 py-0.5 rounded bg-gray-100 dark:bg-white/10 text-[10px]">${escapeHtml(u.role)}</span></td>
+              <td class="py-2">${u.activeTokensCount} attive</td>
+              <td class="py-2 text-right space-x-2">
+                <button type="button" data-admin-revoke-user-sessions="${u.id}" class="text-[11px] text-amber-500 hover:underline">Disconnetti</button>
+                ${isSelf ? '' : `<button type="button" data-admin-delete-user="${u.id}" data-admin-delete-username="${escapeHtml(u.username)}" class="text-[11px] text-rose-500 hover:underline">Elimina</button>`}
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      const listM = document.getElementById('admin-users-list-m');
+      if (listM) {
+        listM.innerHTML = usersRes.users.map(u => {
+          const isSelf = currentAdminUserId && Number(u.id) === Number(currentAdminUserId);
+          return `
+            <div class="p-2 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200/50 dark:border-white/5 flex items-center justify-between text-[11px]">
+              <div>
+                <span class="font-bold">${escapeHtml(u.username)}</span>
+                <span class="text-[10px] text-gray-400">(${escapeHtml(u.role)} • ${u.activeTokensCount} chiavi)</span>
+              </div>
+              <div class="space-x-2">
+                <button type="button" data-admin-revoke-user-sessions="${u.id}" class="text-amber-500 font-bold">Logout</button>
+                ${isSelf ? '' : `<button type="button" data-admin-delete-user="${u.id}" data-admin-delete-username="${escapeHtml(u.username)}" class="text-rose-500 font-bold">Elimina</button>`}
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    if (tokensRes.success && Array.isArray(tokensRes.tokens)) {
+      const statusBadge = (st) => {
+        if (st === 'ACTIVE') return '<span class="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/10 text-emerald-500 font-bold">Attiva</span>';
+        if (st === 'REVOKED') return '<span class="px-2 py-0.5 rounded-full text-[10px] bg-rose-500/10 text-rose-500 font-bold">Revocata</span>';
+        if (st === 'EXPIRED') return '<span class="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/10 text-amber-500 font-bold">Scaduta</span>';
+        return '<span class="px-2 py-0.5 rounded-full text-[10px] bg-gray-200 dark:bg-white/10 text-gray-500 font-bold">Esaurita</span>';
+      };
+
+      const tbody = document.getElementById('admin-tokens-tbody');
+      if (tbody) {
+        if (tokensRes.tokens.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="5" class="py-3 text-center text-gray-400">Nessuna chiave o link emesso</td></tr>';
+        } else {
+          tbody.innerHTML = tokensRes.tokens.map(t => {
+            const usesStr = `${t.useCount}/${t.allowedUses === null ? '∞' : t.allowedUses}`;
+            const expStr = t.expiresAt ? new Date(t.expiresAt).toLocaleDateString('it-IT') : 'Mai';
+            return `
+              <tr>
+                <td class="py-2"><div class="font-bold text-gray-900 dark:text-white">${escapeHtml(t.label)}</div><div class="text-[10px] text-gray-400">${escapeHtml(t.username)}</div></td>
+                <td class="py-2 text-gray-500">${escapeHtml(t.tokenPrefix)}</td>
+                <td class="py-2 text-[11px]">${usesStr} • ${expStr}</td>
+                <td class="py-2">${statusBadge(t.status)}</td>
+                <td class="py-2 text-right">
+                  ${t.active ? `<button type="button" data-admin-revoke-token="${escapeHtml(t.id)}" class="text-[11px] text-rose-500 hover:underline font-bold">Revoca</button>` : '<span class="text-gray-400">-</span>'}
+                </td>
+              </tr>
+            `;
+          }).join('');
+        }
+      }
+
+      const listM = document.getElementById('admin-tokens-list-m');
+      if (listM) {
+        if (tokensRes.tokens.length === 0) {
+          listM.innerHTML = '<div class="text-center text-gray-400 py-2 text-[11px]">Nessun link emesso</div>';
+        } else {
+          listM.innerHTML = tokensRes.tokens.map(t => {
+            const usesStr = `${t.useCount}/${t.allowedUses === null ? '∞' : t.allowedUses}`;
+            return `
+              <div class="p-2 rounded-lg bg-gray-50 dark:bg-black/20 border border-gray-200/50 dark:border-white/5 flex items-center justify-between text-[11px]">
+                <div class="min-w-0">
+                  <div class="font-bold truncate">${escapeHtml(t.label)} (${escapeHtml(t.username)})</div>
+                  <div class="text-[10px] text-gray-400">${escapeHtml(t.tokenPrefix)} • Usi: ${usesStr} • ${t.status}</div>
+                </div>
+                ${t.active ? `<button type="button" data-admin-revoke-token="${escapeHtml(t.id)}" class="text-rose-500 font-bold shrink-0 ml-2">Revoca</button>` : ''}
+              </div>
+            `;
+          }).join('');
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[Admin Auth Load Error]', err);
+  }
+}
+
+function initAdminAuthHandlers(sfx) {
+  const saveModeBtn = document.getElementById(`btn-save-auth-mode${sfx}`);
+  if (saveModeBtn) {
+    saveModeBtn.addEventListener('click', async () => {
+      const chk = document.getElementById(`admin-password-login-toggle${sfx}`);
+      const passwordLoginEnabled = Boolean(chk && chk.checked);
+      saveModeBtn.disabled = true;
+      try {
+        const res = await fetch('/api/auth/admin/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passwordLoginEnabled })
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast(data.message || 'Policy di accesso aggiornata');
+          loadAdminAuthManagement();
+          loadSecurityDiagnostics();
+        } else {
+          showToast(data.error || 'Errore aggiornamento policy', true);
+          loadAdminAuthManagement();
+        }
+      } catch {
+        showToast('Errore di connessione', true);
+      } finally {
+        saveModeBtn.disabled = false;
+      }
+    });
+  }
+
+  const createUserForm = document.getElementById(`form-admin-create-user${sfx}`);
+  if (createUserForm) {
+    createUserForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById(`btn-admin-create-user${sfx}`);
+      const username = document.getElementById(`admin-new-username${sfx}`)?.value.trim();
+      const role = document.getElementById(`admin-new-role${sfx}`)?.value || 'viewer';
+      const email = document.getElementById(`admin-new-email${sfx}`)?.value.trim() || null;
+      const label = document.getElementById(`admin-new-token-label${sfx}`)?.value.trim();
+      const expRaw = document.getElementById(`admin-new-expires${sfx}`)?.value;
+      const usesRaw = document.getElementById(`admin-new-max-uses${sfx}`)?.value;
+
+      if (!username) return;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/auth/admin/users', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username,
+            email,
+            role,
+            label: label || undefined,
+            expiresInDays: expRaw ? Number(expRaw) : null,
+            allowedUses: usesRaw ? Number(usesRaw) : null,
+            createInvite: true
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast(`✓ Utente "${data.user.username}" creato con link d'invito`);
+          createUserForm.reset();
+          revealGeneratedInvite(data.user.username, data.inviteUrl, data.token);
+          loadAdminAuthManagement();
+        } else {
+          showToast(data.error || 'Errore creazione utente', true);
+        }
+      } catch {
+        showToast('Errore di connessione', true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  const createTokenForm = document.getElementById(`form-admin-create-token${sfx}`);
+  if (createTokenForm) {
+    createTokenForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById(`btn-admin-create-token${sfx}`);
+      const userId = document.getElementById(`admin-token-user-select${sfx}`)?.value;
+      const label = document.getElementById(`admin-token-label${sfx}`)?.value.trim();
+      const expRaw = document.getElementById(`admin-token-expires${sfx}`)?.value;
+      const usesRaw = document.getElementById(`admin-token-max-uses${sfx}`)?.value;
+
+      if (!userId || !label) return;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/auth/admin/tokens', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: Number(userId),
+            label,
+            expiresInDays: expRaw ? Number(expRaw) : null,
+            allowedUses: usesRaw ? Number(usesRaw) : null
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast(`✓ Nuova chiave emessa per ${data.tokenInfo.username}`);
+          document.getElementById(`admin-token-label${sfx}`).value = '';
+          revealGeneratedInvite(data.tokenInfo.username, data.inviteUrl, data.token);
+          loadAdminAuthManagement();
+        } else {
+          showToast(data.error || 'Errore generazione chiave', true);
+        }
+      } catch {
+        showToast('Errore di connessione', true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
+
+  document.getElementById(`btn-copy-invite-url${sfx}`)?.addEventListener('click', (e) => {
+    const val = document.getElementById(`admin-revealed-invite-url${sfx}`)?.value;
+    copyToClipboardWithFeedback(val, e.currentTarget);
+  });
+  document.getElementById(`btn-copy-raw-token${sfx}`)?.addEventListener('click', (e) => {
+    const val = document.getElementById(`admin-revealed-raw-token${sfx}`)?.value;
+    copyToClipboardWithFeedback(val, e.currentTarget);
+  });
+  document.getElementById(`btn-close-invite-reveal${sfx}`)?.addEventListener('click', () => {
+    document.getElementById(`admin-invite-reveal-box${sfx}`)?.classList.add('hidden');
+  });
+
+  // Bind delegated token/user actions only once globally
+  if (sfx === '' && !window._ftAdminDelegatedBound) {
+    window._ftAdminDelegatedBound = true;
+    document.addEventListener('click', async (e) => {
+      const revokeTokBtn = e.target.closest('[data-admin-revoke-token]');
+      if (revokeTokBtn) {
+        const id = revokeTokBtn.getAttribute('data-admin-revoke-token');
+        if (!confirm('Revocare questa chiave/link d\'invito? Non sarà più utilizzabile per accedere.')) return;
+        const res = await fetch(`/api/auth/admin/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (data.success) {
+          showToast('✓ Chiave revocata');
+          loadAdminAuthManagement();
+        } else {
+          showToast(data.error || 'Errore revoca chiave', true);
+        }
+        return;
+      }
+
+      const revokeSessBtn = e.target.closest('[data-admin-revoke-user-sessions]');
+      if (revokeSessBtn) {
+        const uid = revokeSessBtn.getAttribute('data-admin-revoke-user-sessions');
+        const res = await fetch(`/api/auth/admin/users/${encodeURIComponent(uid)}/revoke-sessions`, { method: 'POST' });
+        const data = await res.json();
+        if (data.success) {
+          showToast(data.message || '✓ Sessioni utente revocate');
+          loadAdminAuthManagement();
+        } else {
+          showToast(data.error || 'Errore revoca sessioni', true);
+        }
+        return;
+      }
+
+      const delUserBtn = e.target.closest('[data-admin-delete-user]');
+      if (delUserBtn) {
+        const uid = delUserBtn.getAttribute('data-admin-delete-user');
+        const uname = delUserBtn.getAttribute('data-admin-delete-username') || uid;
+        if (!confirm(`Eliminare definitivamente l'utente "${uname}" e tutte le sue chiavi/sessioni?`)) return;
+        const res = await fetch(`/api/auth/admin/users/${encodeURIComponent(uid)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (data.success) {
+          showToast(data.message || '✓ Utente eliminato');
+          loadAdminAuthManagement();
+        } else {
+          showToast(data.error || 'Errore eliminazione utente', true);
+        }
+      }
+    });
+  }
 }

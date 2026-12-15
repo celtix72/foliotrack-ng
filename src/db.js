@@ -92,6 +92,32 @@ function createSchema(database) {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS system_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS user_invite_tokens (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      label TEXT NOT NULL,
+      token_prefix TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      allowed_uses INTEGER DEFAULT NULL,
+      use_count INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT DEFAULT NULL,
+      last_used_at TEXT DEFAULT NULL,
+      last_used_ip TEXT DEFAULT NULL,
+      revoked_at TEXT DEFAULT NULL,
+      created_by INTEGER DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_invite_tokens_user ON user_invite_tokens(user_id);
+    CREATE INDEX IF NOT EXISTS idx_user_invite_tokens_hash ON user_invite_tokens(token_hash);
+
     CREATE TABLE IF NOT EXISTS audit_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER,
@@ -646,6 +672,46 @@ function setSetting(userId, key, value, shouldEncrypt = false) {
 }
 
 /**
+ * Retrieves a global system setting by key.
+ * @param {string} key
+ * @param {string|null} [defaultValue=null]
+ * @returns {string|null}
+ */
+function getSystemSetting(key, defaultValue = null) {
+  const activeDb = getDb();
+  const row = activeDb.prepare('SELECT value FROM system_settings WHERE key = ?').get(key);
+  if (!row || row.value === null || row.value === undefined) {
+    return defaultValue;
+  }
+  return row.value;
+}
+
+/**
+ * Persists a global system setting key/value pair.
+ * @param {string} key
+ * @param {string|number|boolean} value
+ */
+function setSystemSetting(key, value) {
+  const activeDb = getDb();
+  const strVal = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  activeDb.prepare(`
+    INSERT INTO system_settings (key, value, updated_at)
+    VALUES (?, ?, datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')
+  `).run(key, strVal);
+}
+
+/**
+ * Returns whether username/password authentication is currently enabled system-wide.
+ * Enabled by default unless explicitly set to 'false' or '0'.
+ * @returns {boolean}
+ */
+function isPasswordLoginEnabled() {
+  const val = getSystemSetting('password_login_enabled', 'true');
+  return val !== 'false' && val !== '0';
+}
+
+/**
  * Safely closes the database connection.
  */
 function closeDb() {
@@ -780,5 +846,8 @@ module.exports = {
   decrypt,
   getSetting,
   setSetting,
+  getSystemSetting,
+  setSystemSetting,
+  isPasswordLoginEnabled,
   resetFinancialDatabase
 };

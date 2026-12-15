@@ -114,32 +114,48 @@ app.use('/api', (req, res) => {
   });
 });
 
+// Public invite alias serving login.html (supports /invite?token=... or /invite#invite=...)
+app.get('/invite', (req, res) => {
+  res.sendFile(path.join(__dirname, '..', 'public', 'login.html'));
+});
+
 /**
  * Middleware for server-side private HTML views:
- * Redirects to /login.html if unauthenticated.
+ * Redirects to /login.html if unauthenticated or if user/session has been revoked.
  */
 function requireViewAuth(req, res, next) {
   const token = req.cookies?.foliotrack_token || req.cookies?.token;
 
-  if (!token) {
-    if (req.query?.source === 'pwa') {
-      return res.status(200).sendFile(path.join(__dirname, '../public/login.html'));
-    }
-    return res.redirect(`/login.html?redirect=${encodeURIComponent(req.originalUrl)}`);
-  }
-
-  try {
-    const JWT_SECRET = process.env.JWT_SECRET || 'foliotrack-super-secret-jwt-key-change-in-production-min32chars';
-    const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded;
-    return next();
-  } catch (err) {
+  const rejectView = () => {
     res.clearCookie('foliotrack_token', { path: '/' });
     res.clearCookie('token', { path: '/' });
     if (req.query?.source === 'pwa') {
       return res.status(200).sendFile(path.join(__dirname, '../public/login.html'));
     }
     return res.redirect(`/login.html?redirect=${encodeURIComponent(req.originalUrl)}`);
+  };
+
+  if (!token) {
+    return rejectView();
+  }
+
+  try {
+    const JWT_SECRET = process.env.JWT_SECRET || 'foliotrack-super-secret-jwt-key-change-in-production-min32chars';
+    const decoded = jwt.verify(token, JWT_SECRET);
+    const user = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(decoded.id);
+    if (!user) return rejectView();
+
+    try {
+      const { hashToken } = require('./crypto');
+      const tokenHash = hashToken(token);
+      const session = db.prepare("SELECT id FROM user_sessions WHERE user_id = ? AND token_hash = ? AND expires_at > datetime('now')").get(decoded.id, tokenHash);
+      if (!session) return rejectView();
+    } catch {}
+
+    req.user = user;
+    return next();
+  } catch (err) {
+    return rejectView();
   }
 }
 
