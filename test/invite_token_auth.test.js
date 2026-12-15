@@ -11,6 +11,7 @@ process.env.ADMIN_PASSWORD = 'AdminStrongPassword2026!';
 process.env.ADMIN_USERNAME = 'admin';
 
 const { initDb, closeDb, getDb } = require('../src/db');
+const { isPrivateOrLoopbackIp, getRequestNetworkInfo } = require('../src/middlewares/securityMiddleware');
 const app = require('../src/app');
 
 let server;
@@ -48,13 +49,25 @@ describe('Admin Password Auth Toggle & User-Specific Invite Token Authentication
   let adminInviteRaw;
   let singleUseTokenRaw;
 
-  test('1. GET /api/auth/config defaults to passwordLoginEnabled=true and tokenLoginEnabled=true', async () => {
+  test('1. GET /api/auth/config defaults to passwordLoginEnabled=true, passwordLoginLanOnly=true, and tokenLoginEnabled=true', async () => {
     const res = await fetch(`${baseUrl}/api/auth/config`);
     assert.equal(res.status, 200);
     const data = await res.json();
     assert.equal(data.success, true);
     assert.equal(data.passwordLoginEnabled, true);
+    assert.equal(data.passwordLoginLanOnly, true);
+    assert.equal(data.isLocalNetwork, true);
+    assert.equal(data.passwordLoginAllowedForClient, true);
     assert.equal(data.tokenLoginEnabled, true);
+
+    // Simulated Internet client via reverse proxy headers sees passwordLoginAllowedForClient=false
+    const extRes = await fetch(`${baseUrl}/api/auth/config`, {
+      headers: { 'X-Forwarded-For': '203.0.113.50' }
+    });
+    const extData = await extRes.json();
+    assert.equal(extData.isLocalNetwork, false);
+    assert.equal(extData.passwordLoginAllowedForClient, false);
+    assert.equal(extData.tokenLoginEnabled, true);
   });
 
   test('2. Admin logs in with password and cannot disable password auth without an active admin token', async () => {
@@ -297,9 +310,87 @@ describe('Admin Password Auth Toggle & User-Specific Invite Token Authentication
     const settingsJs = fs.readFileSync(path.join(__dirname, '../public/settings.js'), 'utf8');
 
     assert.ok(loginHtml.includes('/api/auth/config') && loginHtml.includes('/api/auth/token-login'));
+    assert.ok(loginHtml.includes('PASSWORD_LOGIN_LAN_ONLY') && loginHtml.includes('passwordLoginAllowedForClient'));
     assert.ok(loginHtml.includes('tokenLoginForm') && loginHtml.includes('extractInviteFromLocation'));
-    assert.ok(settingsHtml.includes('admin-auth-section') && settingsHtml.includes('admin-password-login-toggle'));
-    assert.ok(settingsMobHtml.includes('admin-auth-section-m') && settingsMobHtml.includes('admin-password-login-toggle-m'));
-    assert.ok(settingsJs.includes('/api/auth/admin/settings') && settingsJs.includes('/api/auth/admin/tokens'));
+    assert.ok(settingsHtml.includes('admin-auth-section') && settingsHtml.includes('admin-password-login-toggle') && settingsHtml.includes('admin-password-lan-only-toggle'));
+    assert.ok(settingsMobHtml.includes('admin-auth-section-m') && settingsMobHtml.includes('admin-password-login-toggle-m') && settingsMobHtml.includes('admin-password-lan-only-toggle-m'));
+    assert.ok(settingsJs.includes('/api/auth/admin/settings') && settingsJs.includes('/api/auth/admin/tokens') && settingsJs.includes('passwordLoginLanOnly'));
+  });
+
+  test('9. LAN vs Internet detection prevents X-Forwarded-For spoofing and blocks Internet password login while allowing tokens', async () => {
+    // Unit verification of IP classification & anti-spoofing
+    assert.equal(isPrivateOrLoopbackIp('127.0.0.1'), true);
+    assert.equal(isPrivateOrLoopbackIp('::1'), true);
+    assert.equal(isPrivateOrLoopbackIp('::ffff:192.168.1.42'), true);
+    assert.equal(isPrivateOrLoopbackIp('10.20.30.40'), true);
+    assert.equal(isPrivateOrLoopbackIp('172.18.0.5'), true);
+    assert.equal(isPrivateOrLoopbackIp('192.168.0.10'), true);
+    assert.equal(isPrivateOrLoopbackIp('8.8.8.8'), false);
+    assert.equal(isPrivateOrLoopbackIp('172.32.0.1'), false);
+
+    // Direct public peer cannot spoof X-Forwarded-For=127.0.0.1
+    assert.equal(
+      getRequestNetworkInfo({ socket: { remoteAddress: '203.0.113.99' }, headers: { 'x-forwarded-for': '127.0.0.1' } }).isLocal,
+      false
+    );
+    // Reverse-proxied Internet request with spoofed leftmost IP + proxy-appended public IP is caught
+    assert.equal(
+      getRequestNetworkInfo({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': '127.0.0.1, 203.0.113.99' } }).isLocal,
+      false
+    );
+    // Reverse-proxied LAN client stays local
+    assert.equal(
+      getRequestNetworkInfo({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': '192.168.1.25' } }).isLocal,
+      true
+    );
+
+    // Internet password login blocked with 403 PASSWORD_LOGIN_LAN_ONLY even with valid password
+    const internetPwdRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': '127.0.0.1, 203.0.113.50'
+      },
+      body: JSON.stringify({ username: 'admin', password: 'AdminStrongPassword2026!' })
+    });
+    assert.equal(internetPwdRes.status, 403);
+    const internetPwdData = await internetPwdRes.json();
+    assert.equal(internetPwdData.code, 'PASSWORD_LOGIN_LAN_ONLY');
+
+    const blockedAudit = getDb().prepare("SELECT * FROM audit_logs WHERE action = 'PASSWORD_LOGIN_INTERNET_BLOCKED'").get();
+    assert.ok(blockedAudit, 'Audit log should record blocked Internet password login attempt');
+
+    // Invite token login from Internet succeeds smoothly
+    const internetTokRes = await fetch(`${baseUrl}/api/auth/token-login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.77'
+      },
+      body: JSON.stringify({ token: adminInviteRaw })
+    });
+    assert.equal(internetTokRes.status, 200);
+
+    // Admin can optionally allow password login from Internet and restore LAN-only restriction
+    const allowExtRes = await fetch(`${baseUrl}/api/auth/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ passwordLoginLanOnly: false })
+    });
+    assert.equal(allowExtRes.status, 200);
+
+    const extAllowedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.50' },
+      body: JSON.stringify({ username: 'admin', password: 'AdminStrongPassword2026!' })
+    });
+    assert.equal(extAllowedLogin.status, 200);
+
+    // Re-enable LAN-only
+    await fetch(`${baseUrl}/api/auth/admin/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ passwordLoginLanOnly: true })
+    });
   });
 });

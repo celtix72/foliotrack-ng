@@ -940,6 +940,10 @@
             <input type="checkbox" id="admin-password-login-toggle-m" checked class="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600">
             <span class="text-gray-700 dark:text-gray-300 leading-snug">Consenti login con username e password (se spento: solo link/chiavi d'invito)</span>
           </label>
+          <label class="flex items-start space-x-2.5 text-xs font-mono pt-1.5 border-t border-gray-100 dark:border-white/5">
+            <input type="checkbox" id="admin-password-lan-only-toggle-m" checked class="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600">
+            <span class="text-gray-700 dark:text-gray-300 leading-snug">Username/password SOLO da rete locale (LAN) — blocca password da Internet</span>
+          </label>
           <button type="button" id="btn-save-auth-mode-m" class="w-full btn-pill py-2 bg-emerald-600 text-white font-bold text-xs shadow-sm">
             Salva Policy Accesso
           </button>
@@ -1154,7 +1158,7 @@
   <!-- MOBILE_NAV_PARTIAL -->
 
   <script src="/push_client.js"></script>
-  <script src="/settings.js?v=20261215_01"></script>
+  <script src="/settings.js?v=20261215_02"></script>
   <script src="/header_indices.js"></script>
 </body>
 </html>

@@ -16,6 +16,125 @@ function isRequestHttps(req) {
 }
 
 /**
+ * Normalizes an IP string (strips whitespace, brackets, IPv6 zone IDs, and ::ffff: IPv4-mapped prefix).
+ * @param {string} rawIp
+ * @returns {string}
+ */
+function normalizeIp(rawIp) {
+  if (!rawIp || typeof rawIp !== 'string') return '';
+  let ip = rawIp.trim();
+  // Strip IPv6 brackets or port if formatted like [::1]:1234
+  if (ip.startsWith('[')) {
+    const closeIdx = ip.indexOf(']');
+    if (closeIdx > 0) ip = ip.slice(1, closeIdx);
+  }
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx > 0) ip = ip.slice(0, zoneIdx);
+  ip = ip.toLowerCase();
+  if (ip.startsWith('::ffff:')) {
+    ip = ip.slice(7);
+  }
+  // Strip IPv4 :port if accidentally included
+  if (/^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(ip)) {
+    ip = ip.split(':')[0];
+  }
+  return ip;
+}
+
+/**
+ * Returns true if the given IP belongs strictly to loopback, RFC1918 private LAN, link-local, or IPv6 ULA.
+ * @param {string} rawIp
+ * @returns {boolean}
+ */
+function isPrivateOrLoopbackIp(rawIp) {
+  const ip = normalizeIp(rawIp);
+  if (!ip) return false;
+
+  if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost') {
+    return true;
+  }
+
+  // IPv4 checks
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (ipv4Match) {
+    const [o1, o2, o3, o4] = ipv4Match.slice(1).map(Number);
+    if (o1 > 255 || o2 > 255 || o3 > 255 || o4 > 255) return false;
+    if (o1 === 127) return true; // 127.0.0.0/8 loopback
+    if (o1 === 10) return true; // 10.0.0.0/8 private
+    if (o1 === 172 && o2 >= 16 && o2 <= 31) return true; // 172.16.0.0/12 private
+    if (o1 === 192 && o2 === 168) return true; // 192.168.0.0/16 private
+    if (o1 === 169 && o2 === 254) return true; // 169.254.0.0/16 link-local
+    return false;
+  }
+
+  // IPv6 ULA (fc00::/7 -> fc.. or fd..) and Link-Local (fe80::/10 -> fe80..febf)
+  if (ip.includes(':')) {
+    const firstHextetHex = ip.split(':')[0];
+    if (firstHextetHex) {
+      const val = parseInt(firstHextetHex, 16);
+      if (!Number.isNaN(val)) {
+        if ((val & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+        if ((val & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Determines whether an HTTP request originates from the local network (LAN / localhost)
+ * vs external Internet, safely handling reverse proxies & Cloudflare headers without allowing
+ * X-Forwarded-For spoofing from public direct peers.
+ *
+ * @param {import('express').Request} req
+ * @returns {{ isLocal: boolean, clientIp: string }}
+ */
+function getRequestNetworkInfo(req) {
+  const headers = req?.headers || {};
+  const socketIp = normalizeIp(req?.socket?.remoteAddress || req?.connection?.remoteAddress || req?.ip || '');
+
+  // If the direct TCP peer is already a public IP, it is strictly external (never trust forwarded headers to claim LAN)
+  if (!isPrivateOrLoopbackIp(socketIp)) {
+    return { isLocal: false, clientIp: socketIp || 'unknown' };
+  }
+
+  // Direct peer is loopback or LAN (could be direct LAN client OR a local reverse proxy like NGINX/Caddy/Cloudflare).
+  // Inspect all proxy headers; any public IP anywhere in the chain marks the request as external Internet.
+  const cfConnectingIp = normalizeIp(typeof headers['cf-connecting-ip'] === 'string' ? headers['cf-connecting-ip'] : '');
+  if (cfConnectingIp && !isPrivateOrLoopbackIp(cfConnectingIp)) {
+    return { isLocal: false, clientIp: cfConnectingIp };
+  }
+
+  const xRealIp = normalizeIp(typeof headers['x-real-ip'] === 'string' ? headers['x-real-ip'] : '');
+  if (xRealIp && !isPrivateOrLoopbackIp(xRealIp)) {
+    return { isLocal: false, clientIp: xRealIp };
+  }
+
+  const xffRaw = typeof headers['x-forwarded-for'] === 'string' ? headers['x-forwarded-for'] : '';
+  if (xffRaw) {
+    const xffParts = xffRaw.split(',').map(s => normalizeIp(s)).filter(Boolean);
+    const firstPublic = xffParts.find(ip => !isPrivateOrLoopbackIp(ip));
+    if (firstPublic) {
+      return { isLocal: false, clientIp: firstPublic };
+    }
+    if (xffParts.length > 0) {
+      return { isLocal: true, clientIp: xffParts[xffParts.length - 1] };
+    }
+  }
+
+  const expressIp = normalizeIp(req?.ip || '');
+  if (expressIp && !isPrivateOrLoopbackIp(expressIp)) {
+    return { isLocal: false, clientIp: expressIp };
+  }
+
+  return {
+    isLocal: true,
+    clientIp: cfConnectingIp || xRealIp || expressIp || socketIp || '127.0.0.1'
+  };
+}
+
+/**
  * Helmet Content-Security-Policy & Security Headers Middleware.
  * Differentiates CSP behavior for HTTP vs HTTPS (disabling upgrade-insecure-requests on HTTP).
  */
@@ -265,6 +384,9 @@ module.exports = {
   apiNoCacheMiddleware,
   verifyOriginMiddleware,
   corsSecurity,
-  isRequestHttps
+  isRequestHttps,
+  normalizeIp,
+  isPrivateOrLoopbackIp,
+  getRequestNetworkInfo
 };
 

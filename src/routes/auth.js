@@ -2,10 +2,10 @@ const express = require('express');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { db, isPasswordLoginEnabled, setSystemSetting } = require('../db');
+const { db, isPasswordLoginEnabled, isPasswordLoginLanOnly, setSystemSetting } = require('../db');
 const { hashToken } = require('../crypto');
 const { requireAuth, requireRole, JWT_SECRET } = require('../middlewares/authMiddleware');
-const { strictLoginLimiter, credentialChangeLimiter, isRequestHttps } = require('../middlewares/securityMiddleware');
+const { strictLoginLimiter, credentialChangeLimiter, isRequestHttps, getRequestNetworkInfo } = require('../middlewares/securityMiddleware');
 
 const router = express.Router();
 
@@ -232,12 +232,20 @@ function recordAuditLog(userId, action, details, ip) {
 
 /**
  * GET /api/auth/config
- * Public authentication configuration so login UI knows which auth methods are enabled.
+ * Public authentication configuration so login UI knows which auth methods are enabled for this client.
  */
 router.get('/config', (req, res) => {
+  const passwordLoginEnabled = isPasswordLoginEnabled();
+  const passwordLoginLanOnly = isPasswordLoginLanOnly();
+  const netInfo = getRequestNetworkInfo(req);
+  const passwordLoginAllowedForClient = passwordLoginEnabled && (!passwordLoginLanOnly || netInfo.isLocal);
+
   return res.json({
     success: true,
-    passwordLoginEnabled: isPasswordLoginEnabled(),
+    passwordLoginEnabled,
+    passwordLoginLanOnly,
+    isLocalNetwork: netInfo.isLocal,
+    passwordLoginAllowedForClient,
     tokenLoginEnabled: true
   });
 });
@@ -245,10 +253,12 @@ router.get('/config', (req, res) => {
 /**
  * POST /api/auth/login
  * Strict rate-limited username/password login endpoint.
+ * Enforces both admin global password toggle and LAN-only origin policy.
  */
 router.post('/login', strictLoginLimiter, (req, res) => {
   const { username, password } = req.body || {};
-  const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
+  const netInfo = getRequestNetworkInfo(req);
+  const clientIp = netInfo.clientIp || req.ip || req.connection?.remoteAddress || '127.0.0.1';
 
   if (!isPasswordLoginEnabled()) {
     recordAuditLog(null, 'PASSWORD_LOGIN_BLOCKED', `Tentativo di accesso password bloccato (metodo disabilitato) per "${username || 'unknown'}"`, clientIp);
@@ -256,6 +266,16 @@ router.post('/login', strictLoginLimiter, (req, res) => {
       success: false,
       code: 'PASSWORD_LOGIN_DISABLED',
       error: "L'autenticazione con username e password è stata disabilitata dall'amministratore. Usa un link di invito o la tua chiave di accesso."
+    });
+  }
+
+  if (isPasswordLoginLanOnly() && !netInfo.isLocal) {
+    recordFailedLogin(clientIp, username);
+    recordAuditLog(null, 'PASSWORD_LOGIN_INTERNET_BLOCKED', `Tentativo di accesso username/password bloccato da rete Internet (${clientIp}) per "${username || 'unknown'}"`, clientIp);
+    return res.status(403).json({
+      success: false,
+      code: 'PASSWORD_LOGIN_LAN_ONLY',
+      error: "L'autenticazione con username e password è consentita solo dalla rete locale (LAN). Da Internet usa un link d'invito o la tua chiave personale."
     });
   }
 
@@ -708,6 +728,8 @@ router.get('/security-status', requireAuth, (req, res) => {
   const isProduction = process.env.NODE_ENV === 'production';
   const trustProxy = Boolean(req.app.get('trust proxy'));
   const passwordLoginEnabled = isPasswordLoginEnabled();
+  const passwordLoginLanOnly = isPasswordLoginLanOnly();
+  const netInfo = getRequestNetworkInfo(req);
   const tokenRows = db.prepare('SELECT revoked_at, expires_at, allowed_uses, use_count FROM user_invite_tokens').all();
   const activeInviteTokensCount = tokenRows.filter(r => getInviteTokenStatus(r).active).length;
 
@@ -781,6 +803,8 @@ router.get('/security-status', requireAuth, (req, res) => {
       isDefaultPassword: passwordLoginEnabled ? isDefaultPassword : false,
       isDefaultAdminUsername: passwordLoginEnabled ? isDefaultAdminUsername : false,
       passwordLoginEnabled,
+      passwordLoginLanOnly,
+      isLocalNetwork: netInfo.isLocal,
       activeInviteTokensCount,
       isDefaultJwtSecret,
       isDefaultEncryptionKey,
@@ -883,7 +907,8 @@ router.get('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
   return res.json({
     success: true,
     settings: {
-      passwordLoginEnabled: isPasswordLoginEnabled()
+      passwordLoginEnabled: isPasswordLoginEnabled(),
+      passwordLoginLanOnly: isPasswordLoginLanOnly()
     },
     summary: {
       usersCount: usersCountRow ? usersCountRow.count : 0,
@@ -895,20 +920,25 @@ router.get('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
 
 /**
  * PUT /api/auth/admin/settings
- * Enables or disables username/password authentication globally (Admin only).
+ * Enables or disables username/password authentication globally and/or restricts it strictly to LAN (Admin only).
  */
 router.put('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
   const clientIp = req.ip || req.connection?.remoteAddress || '127.0.0.1';
-  const { passwordLoginEnabled } = req.body || {};
+  const body = req.body || {};
+  const hasEnabled = typeof body.passwordLoginEnabled === 'boolean';
+  const hasLanOnly = typeof body.passwordLoginLanOnly === 'boolean';
 
-  if (typeof passwordLoginEnabled !== 'boolean') {
+  if (!hasEnabled && !hasLanOnly) {
     return res.status(400).json({
       success: false,
-      error: 'Parametro passwordLoginEnabled (booleano) richiesto.'
+      error: 'Specifica almeno passwordLoginEnabled o passwordLoginLanOnly (booleani).'
     });
   }
 
-  if (!passwordLoginEnabled && countActiveAdminTokens() === 0) {
+  const nextEnabled = hasEnabled ? body.passwordLoginEnabled : isPasswordLoginEnabled();
+  const nextLanOnly = hasLanOnly ? body.passwordLoginLanOnly : isPasswordLoginLanOnly();
+
+  if (!nextEnabled && countActiveAdminTokens() === 0) {
     return res.status(400).json({
       success: false,
       code: 'ADMIN_TOKEN_REQUIRED',
@@ -916,22 +946,36 @@ router.put('/admin/settings', requireAuth, requireRole('admin'), (req, res) => {
     });
   }
 
-  setSystemSetting('password_login_enabled', passwordLoginEnabled ? 'true' : 'false');
+  if (hasEnabled) {
+    setSystemSetting('password_login_enabled', nextEnabled ? 'true' : 'false');
+  }
+  if (hasLanOnly) {
+    setSystemSetting('password_login_lan_only', nextLanOnly ? 'true' : 'false');
+  }
+
   recordAuditLog(
     req.user.id,
     'ADMIN_AUTH_SETTINGS_UPDATED',
-    `Autenticazione username/password ${passwordLoginEnabled ? 'ABILITATA' : 'DISABILITATA'}`,
+    `Policy auth aggiornata: password=${nextEnabled ? 'ON' : 'OFF'}, soloLAN=${nextLanOnly ? 'ON' : 'OFF'}`,
     clientIp
   );
+
+  let msg = 'Policy di autenticazione aggiornata.';
+  if (!nextEnabled) {
+    msg = 'Accesso con username/password disabilitato: consentite solo chiavi o link d\'invito.';
+  } else if (nextLanOnly) {
+    msg = 'Accesso username/password limitato alla rete locale (LAN); da Internet consentiti solo link/chiavi d\'invito.';
+  } else {
+    msg = 'Accesso username/password consentito anche fuori dalla rete locale.';
+  }
 
   return res.json({
     success: true,
     settings: {
-      passwordLoginEnabled
+      passwordLoginEnabled: nextEnabled,
+      passwordLoginLanOnly: nextLanOnly
     },
-    message: passwordLoginEnabled
-      ? 'Autenticazione con username e password abilitata.'
-      : 'Autenticazione con username e password disabilitata: accesso consentito solo tramite link o chiave token.'
+    message: msg
   });
 });
 

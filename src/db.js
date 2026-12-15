@@ -712,6 +712,16 @@ function isPasswordLoginEnabled() {
 }
 
 /**
+ * Returns whether username/password authentication is restricted strictly to the local network (LAN/localhost).
+ * Secure default: enabled ('true') unless explicitly disabled ('false' / '0') by an administrator.
+ * @returns {boolean}
+ */
+function isPasswordLoginLanOnly() {
+  const val = getSystemSetting('password_login_lan_only', 'true');
+  return val !== 'false' && val !== '0';
+}
+
+/**
  * Safely closes the database connection.
  */
 function closeDb() {
@@ -849,5 +859,6 @@ module.exports = {
   getSystemSetting,
   setSystemSetting,
   isPasswordLoginEnabled,
+  isPasswordLoginLanOnly,
   resetFinancialDatabase
 };

@@ -3287,15 +3287,27 @@ async function loadAdminAuthManagement(loggedInUserId = null) {
 
     if (cfgRes.success && cfgRes.settings) {
       const enabled = Boolean(cfgRes.settings.passwordLoginEnabled);
+      const lanOnly = cfgRes.settings.passwordLoginLanOnly !== false;
       ['', '-m'].forEach(sfx => {
         const chk = document.getElementById(`admin-password-login-toggle${sfx}`);
+        const chkLan = document.getElementById(`admin-password-lan-only-toggle${sfx}`);
         const badge = document.getElementById(`admin-pwd-mode-badge${sfx}`);
         if (chk) chk.checked = enabled;
+        if (chkLan) {
+          chkLan.checked = lanOnly;
+          chkLan.disabled = !enabled;
+        }
         if (badge) {
-          badge.textContent = enabled ? '✓ Password + Token Attivi' : '🔒 Solo Chiavi / Link Invito';
-          badge.className = enabled
-            ? 'inline-flex items-center px-3 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20'
-            : 'inline-flex items-center px-3 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20';
+          if (!enabled) {
+            badge.textContent = '🔒 Solo Chiavi / Link Invito';
+            badge.className = 'inline-flex items-center px-3 py-1 rounded-full text-xs font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20';
+          } else if (lanOnly) {
+            badge.textContent = '🏠 Password solo LAN • 🎫 Token ovunque';
+            badge.className = 'inline-flex items-center px-3 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20';
+          } else {
+            badge.textContent = '✓ Password + Token (anche Internet)';
+            badge.className = 'inline-flex items-center px-3 py-1 rounded-full text-xs font-mono font-bold bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20';
+          }
         }
       });
     }
@@ -3403,16 +3415,23 @@ async function loadAdminAuthManagement(loggedInUserId = null) {
 
 function initAdminAuthHandlers(sfx) {
   const saveModeBtn = document.getElementById(`btn-save-auth-mode${sfx}`);
+  const pwdChk = document.getElementById(`admin-password-login-toggle${sfx}`);
+  const lanChk = document.getElementById(`admin-password-lan-only-toggle${sfx}`);
+  if (pwdChk && lanChk) {
+    pwdChk.addEventListener('change', () => {
+      lanChk.disabled = !pwdChk.checked;
+    });
+  }
   if (saveModeBtn) {
     saveModeBtn.addEventListener('click', async () => {
-      const chk = document.getElementById(`admin-password-login-toggle${sfx}`);
-      const passwordLoginEnabled = Boolean(chk && chk.checked);
+      const passwordLoginEnabled = Boolean(pwdChk && pwdChk.checked);
+      const passwordLoginLanOnly = lanChk ? Boolean(lanChk.checked) : true;
       saveModeBtn.disabled = true;
       try {
         const res = await fetch('/api/auth/admin/settings', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ passwordLoginEnabled })
+          body: JSON.stringify({ passwordLoginEnabled, passwordLoginLanOnly })
         });
         const data = await res.json();
         if (data.success) {

@@ -82,9 +82,9 @@
         </button>
       </div>
 
-      <!-- Info Banner when Password Login is Disabled -->
+      <!-- Info Banner when Password Login is Disabled or Blocked from Internet -->
       <div id="passwordDisabledNotice" class="hidden mb-6 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-800 dark:text-amber-300 font-mono leading-relaxed">
-        🔒 L'accesso con username e password è disabilitato dall'amministratore. Utilizza un <strong>link d'invito</strong> oppure incolla la tua <strong>chiave di accesso personale</strong>.
+        🔒 L'accesso con username e password non è disponibile da questa connessione. Utilizza un <strong>link d'invito</strong> oppure incolla la tua <strong>chiave di accesso personale</strong>.
       </div>
 
       <form id="loginForm" class="space-y-6" novalidate>
@@ -306,7 +306,10 @@
         if (response.ok && data.success) {
           completeAuthSuccess(data);
         } else {
-          if (data.code === 'PASSWORD_LOGIN_DISABLED') {
+          if (data.code === 'PASSWORD_LOGIN_DISABLED' || data.code === 'PASSWORD_LOGIN_LAN_ONLY') {
+            if (data.code === 'PASSWORD_LOGIN_LAN_ONLY') {
+              passwordDisabledNotice.innerHTML = '🌐 Connessione da rete esterna (Internet): l\'autenticazione con username e password è consentita <strong>solo dalla rete locale (LAN)</strong>. Usa un <strong>link d\'invito</strong> o la tua chiave personale.';
+            }
             passwordDisabledNotice.classList.remove('hidden');
             authMethodTabs.classList.add('hidden');
             setAuthTab('token');
@@ -351,9 +354,19 @@
       try {
         const cfgRes = await fetch('/api/auth/config');
         const cfg = await cfgRes.json();
-        const pwdEnabled = cfg && cfg.success ? cfg.passwordLoginEnabled !== false : true;
+        const pwdGlobalEnabled = cfg && cfg.success ? cfg.passwordLoginEnabled !== false : true;
+        const lanOnly = cfg && cfg.success ? cfg.passwordLoginLanOnly !== false : true;
+        const isLocal = cfg && cfg.success ? cfg.isLocalNetwork !== false : true;
+        const pwdAllowedHere = cfg && cfg.success && typeof cfg.passwordLoginAllowedForClient === 'boolean'
+          ? cfg.passwordLoginAllowedForClient
+          : (pwdGlobalEnabled && (!lanOnly || isLocal));
 
-        if (!pwdEnabled) {
+        if (!pwdAllowedHere) {
+          if (!pwdGlobalEnabled) {
+            passwordDisabledNotice.innerHTML = '🔒 L\'accesso con username e password è disabilitato dall\'amministratore. Utilizza un <strong>link d\'invito</strong> oppure incolla la tua <strong>chiave di accesso personale</strong>.';
+          } else {
+            passwordDisabledNotice.innerHTML = '🌐 Connessione da rete esterna (Internet): l\'accesso con username e password è consentito <strong>solo dalla rete locale (LAN)</strong>. Utilizza un <strong>link d\'invito</strong> o la tua <strong>chiave personale</strong>.';
+          }
           passwordDisabledNotice.classList.remove('hidden');
           authMethodTabs.classList.add('hidden');
           setAuthTab('token');

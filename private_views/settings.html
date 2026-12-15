@@ -1515,15 +1515,26 @@
             </div>
 
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-4 rounded-xl bg-gray-50/70 dark:bg-black/20 border border-gray-200/70 dark:border-white/10">
-              <label class="flex items-start space-x-3 cursor-pointer">
-                <input type="checkbox" id="admin-password-login-toggle" checked class="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500">
-                <div class="text-xs font-mono">
-                  <span class="font-bold text-gray-900 dark:text-white block">Consenti accesso con Username e Password</span>
-                  <span class="text-gray-500 dark:text-gray-400">
-                    Se disabilitato, nessun utente potrà accedere tramite username/password: l'accesso sarà consentito esclusivamente tramite chiavi o link d'invito validi. (Richiede almeno 1 chiave admin attiva.)
-                  </span>
-                </div>
-              </label>
+              <div class="space-y-3">
+                <label class="flex items-start space-x-3 cursor-pointer">
+                  <input type="checkbox" id="admin-password-login-toggle" checked class="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500">
+                  <div class="text-xs font-mono">
+                    <span class="font-bold text-gray-900 dark:text-white block">Consenti accesso con Username e Password</span>
+                    <span class="text-gray-500 dark:text-gray-400">
+                      Se disabilitato, nessun utente potrà accedere tramite username/password (solo chiavi o link d'invito validi; richiede almeno 1 chiave admin attiva).
+                    </span>
+                  </div>
+                </label>
+                <label class="flex items-start space-x-3 cursor-pointer pt-2 border-t border-gray-200/60 dark:border-white/10">
+                  <input type="checkbox" id="admin-password-lan-only-toggle" checked class="mt-0.5 h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500">
+                  <div class="text-xs font-mono">
+                    <span class="font-bold text-gray-900 dark:text-white block">Consenti Username e Password SOLO da Rete Locale (LAN)</span>
+                    <span class="text-gray-500 dark:text-gray-400">
+                      Blocca ogni tentativo di login con username/password proveniente da rete Internet; da remoto resta utilizzabile l'accesso tramite link d'invito / chiave token.
+                    </span>
+                  </div>
+                </label>
+              </div>
               <button type="button" id="btn-save-auth-mode" class="btn-pill px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs font-mono shrink-0 shadow-sm transition">
                 Salva Policy
               </button>
@@ -2087,7 +2098,7 @@
 
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/push_client.js"></script>
-  <script src="/settings.js?v=20261215_01"></script>
+  <script src="/settings.js?v=20261215_02"></script>
   <script src="/header_indices.js"></script>
 </body>
 </html>
