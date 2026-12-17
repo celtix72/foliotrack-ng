@@ -738,4 +738,51 @@ describe('Stock Analysis & Watchlist Section (Analisi, SL/TP & Fundamentals)', (
     assert.equal(body.success, true);
     assert.equal(body.fundamentals.ticker, 'SRG.MI');
   });
+
+  test('Analysis watchlist classifies and groups assets into ITALIANI, EUROPEI, and USA e Altri', async () => {
+    const yahooFinance = require('../src/services/yahooFinance');
+    assert.equal(yahooFinance.classifyEquityMarketArea('SRG.MI'), 'ITALY');
+    assert.equal(yahooFinance.classifyEquityMarketArea('ISP.MI', 'Italia', 'Europe'), 'ITALY');
+    assert.equal(yahooFinance.classifyEquityMarketArea('SAP.DE'), 'EUROPE');
+    assert.equal(yahooFinance.classifyEquityMarketArea('MC.PA', 'France', 'Europe'), 'EUROPE');
+    assert.equal(yahooFinance.classifyEquityMarketArea('ARM', 'United Kingdom', 'Europe'), 'EUROPE');
+    assert.equal(yahooFinance.classifyEquityMarketArea('AAPL', 'United States', 'Americas'), 'USA_OTHER');
+    assert.equal(yahooFinance.classifyEquityMarketArea('BABA', 'China', 'Emerging Markets'), 'USA_OTHER');
+
+    const db = getDb();
+    db.prepare(`
+      INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, currency, country, region)
+      VALUES ('SAP.DE', 'SAP SE', 'EQUITY', 220.0, 'EUR', 'Germania', 'Europe')
+    `).run();
+    db.prepare(`
+      INSERT OR REPLACE INTO analysis_watchlist (ticker, name, isMonitored, createdAt, updatedAt)
+      VALUES ('SAP.DE', 'SAP SE', 1, datetime('now'), datetime('now'))
+    `).run();
+
+    const res = await fetch(`${baseUrl}/api/analysis`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+
+    const isp = body.assets.find(a => a.ticker === 'ISP.MI');
+    const sap = body.assets.find(a => a.ticker === 'SAP.DE');
+    const aapl = body.assets.find(a => a.ticker === 'AAPL');
+
+    assert.equal(isp.marketArea, 'ITALY');
+    assert.equal(sap.marketArea, 'EUROPE');
+    assert.equal(aapl.marketArea, 'USA_OTHER');
+    assert.ok(body.stats.italyCount >= 1);
+    assert.ok(body.stats.europeCount >= 1);
+    assert.ok(body.stats.usaOtherCount >= 1);
+
+    const desktopHtml = fs.readFileSync(path.join(__dirname, '../private_views/analysis.html'), 'utf8');
+    const mobileHtml = fs.readFileSync(path.join(__dirname, '../private_views/analysis_mobile.html'), 'utf8');
+    const analysisJs = fs.readFileSync(path.join(__dirname, '../public/analysis.js'), 'utf8');
+
+    assert.ok(desktopHtml.includes('data-market="ITALY"') && desktopHtml.includes('data-market="EUROPE"') && desktopHtml.includes('data-market="USA_OTHER"'));
+    assert.ok(mobileHtml.includes('data-m-market="ITALY"') && mobileHtml.includes('data-m-market="EUROPE"') && mobileHtml.includes('data-m-market="USA_OTHER"'));
+    assert.ok(analysisJs.includes('Titoli Italiani') && analysisJs.includes('Titoli Europei') && analysisJs.includes('Titoli USA e Altri'));
+  });
 });

@@ -88,6 +88,8 @@ router.get('/', async (req, res) => {
         COALESCE(MAX(a.type), 'EQUITY') as type,
         COALESCE(MAX(a.currentPrice), 0.0) as currentPrice,
         COALESCE(MAX(a.currency), 'USD') as currency,
+        MAX(a.country) as country,
+        MAX(a.region) as region,
         MAX(a.previousClose) as previousClose,
         MAX(a.preMarketPrice) as preMarketPrice,
         MAX(a.preMarketChange) as preMarketChange,
@@ -140,6 +142,8 @@ router.get('/', async (req, res) => {
           COALESCE(a.type, 'EQUITY') as type,
           COALESCE(a.currentPrice, 0.0) as currentPrice,
           COALESCE(a.currency, 'EUR') as currency,
+          a.country,
+          a.region,
           a.previousClose,
           a.preMarketPrice,
           a.preMarketChange,
@@ -182,12 +186,18 @@ router.get('/', async (req, res) => {
       const isOpen = netQty > 1e-6;
       const origin = isOpen ? 'OPEN' : 'CLOSE';
 
+      const resolvedCountry = eq.country || (fund && fund.country && fund.country !== 'N/D' ? fund.country : '') || '';
+      const resolvedRegion = eq.region || '';
+
       itemsMap.set(sym, {
         ticker: sym,
         name: eq.name,
         type: eq.type || 'EQUITY',
         currentPrice: Number(eq.currentPrice) || 0.0,
         currency: eq.currency || 'USD',
+        country: resolvedCountry || null,
+        region: resolvedRegion || null,
+        marketArea: yahooFinance.classifyEquityMarketArea(sym, resolvedCountry, resolvedRegion),
         previousClose: Number(eq.previousClose) || Number(eq.currentPrice) || 0.0,
         preMarketPrice: (eq.preMarketPrice !== undefined && eq.preMarketPrice !== null) ? Number(eq.preMarketPrice) : null,
         preMarketChange: (eq.preMarketChange !== undefined && eq.preMarketChange !== null) ? Number(eq.preMarketChange) : null,
@@ -215,12 +225,18 @@ router.get('/', async (req, res) => {
       const sym = w.ticker.toUpperCase();
       if (!itemsMap.has(sym)) {
         const fund = fundamentalsCacheMap.get(sym);
+        const resolvedCountry = w.country || (fund && fund.country && fund.country !== 'N/D' ? fund.country : '') || '';
+        const resolvedRegion = w.region || '';
+
         itemsMap.set(sym, {
           ticker: sym,
           name: w.assetName || w.watchlistName || sym,
           type: w.type || 'EQUITY',
           currentPrice: Number(w.currentPrice) || 0.0,
           currency: w.currency || 'EUR',
+          country: resolvedCountry || null,
+          region: resolvedRegion || null,
+          marketArea: yahooFinance.classifyEquityMarketArea(sym, resolvedCountry, resolvedRegion),
           previousClose: Number(w.previousClose) || Number(w.currentPrice) || 0.0,
           preMarketPrice: (w.preMarketPrice !== undefined && w.preMarketPrice !== null) ? Number(w.preMarketPrice) : null,
           preMarketChange: (w.preMarketChange !== undefined && w.preMarketChange !== null) ? Number(w.preMarketChange) : null,
@@ -307,6 +323,9 @@ router.get('/', async (req, res) => {
       tpReachedCount: assets.filter(x => x.tpStatus === 'REACHED').length,
       watchlistAlertTriggeredCount: assets.filter(x => x.alertStatus === 'TRIGGERED').length,
       alertsActiveCount: assets.filter(x => x.slStatus !== 'NORMAL' || x.tpStatus !== 'NORMAL' || x.alertStatus !== 'NORMAL').length,
+      italyCount: assets.filter(x => x.marketArea === 'ITALY').length,
+      europeCount: assets.filter(x => x.marketArea === 'EUROPE').length,
+      usaOtherCount: assets.filter(x => x.marketArea === 'USA_OTHER').length,
       gainers1mCount: assets.filter(x => x.variations['1M'] !== null && x.variations['1M'] > 0).length,
       gainers1yCount: assets.filter(x => x.variations['1Y'] !== null && x.variations['1Y'] > 0).length
     };

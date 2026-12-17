@@ -753,6 +753,48 @@ function normalizeCountryAndRegion(rawCountry, symbol = '') {
   return { country: rawCountry || 'Stati Uniti', region: 'Americas' };
 }
 
+const ITALY_COUNTRIES = new Set(['ITALIA', 'ITALY', 'IT']);
+const EUROPE_COUNTRIES = new Set([
+  'GERMANIA', 'GERMANY', 'FRANCIA', 'FRANCE', 'PAESI BASSI', 'NETHERLANDS', 'HOLLAND',
+  'REGNO UNITO', 'UNITED KINGDOM', 'UK', 'SVIZZERA', 'SWITZERLAND', 'DANIMARCA', 'DENMARK',
+  'SPAGNA', 'SPAIN', 'IRLANDA', 'IRELAND', 'SVEZIA', 'SWEDEN', 'NORVEGIA', 'NORWAY',
+  'FINLANDIA', 'FINLAND', 'BELGIO', 'BELGIUM', 'AUSTRIA', 'PORTOGALLO', 'PORTUGAL',
+  'ROMANIA', 'POLONIA', 'POLAND', 'GRECIA', 'GREECE', 'LUSSEMBURGO', 'LUXEMBOURG',
+  'EUROPA', 'EUROPE', 'EUROZONA', 'EUROZONE'
+]);
+const EUROPE_EXCHANGE_SUFFIXES = [
+  '.MI', '.BIT', '.DE', '.F', '.PA', '.AS', '.L', '.SW', '.VX', '.MC', '.BR',
+  '.LS', '.VI', '.HE', '.ST', '.OL', '.CO', '.IR', '.WA', '.PR', '.AT',
+  '.BE', '.MU', '.DU', '.HM', '.HA', '.SG'
+];
+
+/**
+ * Classifies an equity ticker into one of 3 watchlist market groups:
+ * - 'ITALY': Italian equities (e.g. Borsa Italiana .MI / country Italy)
+ * - 'EUROPE': European equities (e.g. .DE, .PA, .AS, .L, .SW / country Europe)
+ * - 'USA_OTHER': US equities & remaining global markets
+ *
+ * @param {string} symbol
+ * @param {string} [rawCountry='']
+ * @param {string} [rawRegion='']
+ * @returns {'ITALY'|'EUROPE'|'USA_OTHER'}
+ */
+function classifyEquityMarketArea(symbol, rawCountry = '', rawRegion = '') {
+  const sym = String(symbol || '').trim().toUpperCase();
+  const c = String(rawCountry || '').trim().toUpperCase();
+  const r = String(rawRegion || '').trim().toUpperCase();
+
+  if (sym.endsWith('.MI') || sym.endsWith('.BIT') || ITALY_COUNTRIES.has(c)) {
+    return 'ITALY';
+  }
+
+  if (EUROPE_EXCHANGE_SUFFIXES.some(sfx => sym.endsWith(sfx)) || EUROPE_COUNTRIES.has(c) || r === 'EUROPE' || r === 'EUROPA') {
+    return 'EUROPE';
+  }
+
+  return 'USA_OTHER';
+}
+
 /**
  * Searches online (Yahoo Finance / heuristics) for the sector and geographical area of an equity ticker.
  * Updates SQLite database if db instance is available.
@@ -868,5 +910,6 @@ module.exports = {
   calculateSanitizedDividendYield,
   normalizeGicsSector,
   normalizeCountryAndRegion,
+  classifyEquityMarketArea,
   enrichEquityClassification
 };

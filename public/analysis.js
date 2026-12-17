@@ -9,7 +9,58 @@
 
   let allAssets = [];
   let activeFilter = 'all';
+  let activeMarketFilter = 'all';
+  const collapsedMarketGroups = new Set();
   let searchQuery = '';
+
+  const MARKET_GROUPS = [
+    {
+      key: 'ITALY',
+      flag: '🇮🇹',
+      title: 'Titoli Italiani',
+      subtitle: 'Borsa Italiana • Milano',
+      badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border-emerald-500/30',
+      rowBgClass: 'bg-emerald-50/70 dark:bg-emerald-950/25 border-y border-emerald-200/70 dark:border-emerald-500/20'
+    },
+    {
+      key: 'EUROPE',
+      flag: '🇪🇺',
+      title: 'Titoli Europei',
+      subtitle: 'Xetra / Euronext / LSE / Svizzera',
+      badgeClass: 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 border-blue-500/30',
+      rowBgClass: 'bg-blue-50/70 dark:bg-blue-950/25 border-y border-blue-200/70 dark:border-blue-500/20'
+    },
+    {
+      key: 'USA_OTHER',
+      flag: '🇺🇸',
+      title: 'Titoli USA e Altri',
+      subtitle: 'NASDAQ / NYSE / Mercati Globali',
+      badgeClass: 'bg-purple-100 text-purple-800 dark:bg-purple-950/70 dark:text-purple-300 border-purple-500/30',
+      rowBgClass: 'bg-slate-100/80 dark:bg-white/[0.04] border-y border-gray-200/80 dark:border-white/10'
+    }
+  ];
+
+  function getAssetMarketArea(item) {
+    if (item && (item.marketArea === 'ITALY' || item.marketArea === 'EUROPE' || item.marketArea === 'USA_OTHER')) {
+      return item.marketArea;
+    }
+    const sym = String(item?.ticker || '').trim().toUpperCase();
+    if (sym.endsWith('.MI') || sym.endsWith('.BIT')) return 'ITALY';
+    const euSuffixes = ['.DE', '.F', '.PA', '.AS', '.L', '.SW', '.VX', '.MC', '.BR', '.LS', '.VI', '.HE', '.ST', '.OL', '.CO', '.IR', '.WA', '.PR', '.AT'];
+    if (euSuffixes.some(sfx => sym.endsWith(sfx))) return 'EUROPE';
+    return 'USA_OTHER';
+  }
+
+  function groupAssetsByMarketArea(items) {
+    const byGroup = new Map(MARKET_GROUPS.map(g => [g.key, []]));
+    for (const item of items) {
+      const area = getAssetMarketArea(item);
+      (byGroup.get(area) || byGroup.get('USA_OTHER')).push(item);
+    }
+    return MARKET_GROUPS
+      .map(g => ({ ...g, items: byGroup.get(g.key) || [] }))
+      .filter(g => g.items.length > 0);
+  }
   let currentTargetTicker = null;
   let currentNoteTicker = null;
   let currentFundamentalsTicker = null;
@@ -483,6 +534,11 @@
         if (item.slStatus === 'NORMAL' && item.tpStatus === 'NORMAL' && !hasPriceAlert) return false;
       }
 
+      // 1b. Market area filter (ITALY / EUROPE / USA_OTHER)
+      if (activeMarketFilter !== 'all' && getAssetMarketArea(item) !== activeMarketFilter) {
+        return false;
+      }
+
       // 2. Search query
       if (searchQuery) {
         const q = searchQuery.toLowerCase();
@@ -545,6 +601,17 @@
       const alertCount = allAssets.filter(x => x.slStatus !== 'NORMAL' || x.tpStatus !== 'NORMAL' || (x.alertStatus && x.alertStatus !== 'NORMAL')).length;
       if (document.getElementById('countAlerts')) document.getElementById('countAlerts').textContent = alertCount;
       if (document.getElementById('mCountAlerts')) document.getElementById('mCountAlerts').textContent = alertCount;
+
+      const italyCount = stats.italyCount !== undefined ? stats.italyCount : allAssets.filter(x => getAssetMarketArea(x) === 'ITALY').length;
+      const europeCount = stats.europeCount !== undefined ? stats.europeCount : allAssets.filter(x => getAssetMarketArea(x) === 'EUROPE').length;
+      const usaOtherCount = stats.usaOtherCount !== undefined ? stats.usaOtherCount : allAssets.filter(x => getAssetMarketArea(x) === 'USA_OTHER').length;
+      if (document.getElementById('countMarketItaly')) document.getElementById('countMarketItaly').textContent = italyCount;
+      if (document.getElementById('countMarketEurope')) document.getElementById('countMarketEurope').textContent = europeCount;
+      if (document.getElementById('countMarketUsaOther')) document.getElementById('countMarketUsaOther').textContent = usaOtherCount;
+      if (document.getElementById('mCountMarketItaly')) document.getElementById('mCountMarketItaly').textContent = italyCount;
+      if (document.getElementById('mCountMarketEurope')) document.getElementById('mCountMarketEurope').textContent = europeCount;
+      if (document.getElementById('mCountMarketUsaOther')) document.getElementById('mCountMarketUsaOther').textContent = usaOtherCount;
+
       if (mTotalCount) mTotalCount.textContent = `${allAssets.length} titoli (${openCount} open, ${closeCount} close)`;
 
       // Render view
@@ -560,6 +627,96 @@
     } finally {
       if (iconRefresh) iconRefresh.classList.remove('animate-spin');
     }
+  }
+
+  function renderDesktopAssetRow(a) {
+    const vars = a.variations || {};
+    const cur = a.currency || 'EUR';
+    const originBadge = renderOriginBadge(a.origin);
+
+    let slHtml = '<span class="text-gray-400 font-mono text-xs">-</span>';
+    if (a.stopLoss !== null && a.stopLoss > 0) {
+      if (a.slStatus === 'TRIGGERED') {
+        slHtml = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white animate-pulse" title="Prezzo attuale (${fmtPrice(a.currentPrice, cur)}) sotto il livello di Stop Loss">🚨 SL: ${fmtPrice(a.stopLoss, cur)}</span>`;
+      } else if (a.slStatus === 'NEAR') {
+        slHtml = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500 text-white" title="Prezzo vicino allo Stop Loss">⚠️ SL: ${fmtPrice(a.stopLoss, cur)}</span>`;
+      } else {
+        slHtml = `<span class="font-mono text-xs text-gray-700 dark:text-gray-300">${fmtPrice(a.stopLoss, cur)}</span>`;
+      }
+    }
+
+    let tpHtml = '<span class="text-gray-400 font-mono text-xs">-</span>';
+    if (a.takeProfit !== null && a.takeProfit > 0) {
+      if (a.tpStatus === 'REACHED') {
+        tpHtml = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white" title="Target raggiunto o superato">🎯 TP: ${fmtPrice(a.takeProfit, cur)}</span>`;
+      } else if (a.tpStatus === 'NEAR') {
+        tpHtml = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/80 text-white" title="Prezzo vicino al Take Profit">🎯 TP: ${fmtPrice(a.takeProfit, cur)}</span>`;
+      } else {
+        tpHtml = `<span class="font-mono text-xs text-gray-700 dark:text-gray-300">${fmtPrice(a.takeProfit, cur)}</span>`;
+      }
+    }
+
+    const alertHtml = renderWatchlistAlertBadge(a, false);
+    const pegHtml = renderPegTableBadge(a.pegRatio);
+
+    return `
+      <tr data-ticker="${a.ticker}" class="hover:bg-gray-50/80 dark:hover:bg-white/5 transition group cursor-pointer ${!a.isMonitored ? 'opacity-80' : ''}">
+        <td class="px-2.5 py-1.5 whitespace-nowrap">
+          <div class="flex items-center space-x-2">
+            <span class="font-bold text-xs text-gray-900 dark:text-white font-mono group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">${a.ticker}</span>
+            ${renderNoteIcon(a.notes, a.ticker, true)}
+            ${renderAnalysisUrlLink(a.analysisUrl, true)}
+            <span class="text-gray-400 text-[11px] truncate max-w-[150px] font-sans" title="${a.name}">${a.name}</span>
+            ${!a.isMonitored ? '<span class="text-[8px] font-mono px-1 py-0.2 rounded bg-gray-100 dark:bg-white/10 text-gray-400 font-bold uppercase" title="Notifiche disabilitate per questo asset">OFF</span>' : ''}
+          </div>
+        </td>
+        <td class="px-2 py-1.5 whitespace-nowrap text-center" onclick="event.stopPropagation()">
+          ${renderEyeIcon(a.isMonitored, a.ticker)}
+        </td>
+        <td class="px-2.5 py-1.5 whitespace-nowrap">${originBadge}</td>
+        <td class="px-2.5 py-1.5 whitespace-nowrap text-right font-bold text-xs text-gray-900 dark:text-white font-mono">
+          <div>${fmtPrice(a.currentPrice, cur)}</div>
+          ${(a.preMarketPrice && Number(a.preMarketPrice) > 0) ? `
+            <div class="text-[9px] font-bold text-amber-600 dark:text-amber-400 flex items-center justify-end space-x-1 mt-0.5" title="Pre-Market Live: ${fmtPrice(a.preMarketPrice, cur)}">
+              <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+              <span>PRE: ${fmtPrice(a.preMarketPrice, cur)}</span>
+            </div>
+          ` : ''}
+        </td>
+        <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['1W'])}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['1M'])}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['3M'])}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['1Y'])}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['3Y'])}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap text-right font-mono">${pegHtml}</td>
+        <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${slHtml}</td>
+        <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${tpHtml}</td>
+        <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${alertHtml}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap text-center" onclick="event.stopPropagation()">
+          <div class="inline-flex items-center space-x-1 opacity-75 group-hover:opacity-100 transition leading-none">
+            ${renderAnalysisUrlLink(a.analysisUrl, false)}
+            ${renderNoteIcon(a.notes, a.ticker)}
+            <button data-action="targets" data-ticker="${a.ticker}" title="Imposta / Modifica Alert BUY/SELL, SL e TP" class="p-1 text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded hover:bg-gray-100 dark:hover:bg-white/10 transition">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+              </svg>
+            </button>
+            <button data-action="fundamentals" data-ticker="${a.ticker}" title="Analisi Fondamentale Yahoo Finance" class="p-1 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded hover:bg-gray-100 dark:hover:bg-white/10 transition">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </button>
+            ${a.origin === 'WATCHLIST' ? `
+              <button data-action="delete" data-ticker="${a.ticker}" title="Rimuovi da watchlist" class="p-1 text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 rounded hover:bg-gray-100 dark:hover:bg-white/10 transition">
+                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+              </button>
+            ` : ''}
+          </div>
+        </td>
+      </tr>
+    `;
   }
 
   // Render Desktop Table
@@ -582,102 +739,39 @@
       return;
     }
 
-    tbody.innerHTML = items.map(a => {
-      const vars = a.variations || {};
-      const cur = a.currency || 'EUR';
-
-      // Origin badge (OPEN / CLOSE / WATCHLIST)
-      const originBadge = renderOriginBadge(a.origin);
-
-      // SL rendering
-      let slHtml = '<span class="text-gray-400 font-mono text-xs">-</span>';
-      if (a.stopLoss !== null && a.stopLoss > 0) {
-        if (a.slStatus === 'TRIGGERED') {
-          slHtml = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white animate-pulse" title="Prezzo attuale (${fmtPrice(a.currentPrice, cur)}) sotto il livello di Stop Loss">🚨 SL: ${fmtPrice(a.stopLoss, cur)}</span>`;
-        } else if (a.slStatus === 'NEAR') {
-          slHtml = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500 text-white" title="Prezzo vicino allo Stop Loss">⚠️ SL: ${fmtPrice(a.stopLoss, cur)}</span>`;
-        } else {
-          slHtml = `<span class="font-mono text-xs text-gray-700 dark:text-gray-300">${fmtPrice(a.stopLoss, cur)}</span>`;
-        }
-      }
-
-      // TP rendering
-      let tpHtml = '<span class="text-gray-400 font-mono text-xs">-</span>';
-      if (a.takeProfit !== null && a.takeProfit > 0) {
-        if (a.tpStatus === 'REACHED') {
-          tpHtml = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white" title="Target raggiunto o superato">🎯 TP: ${fmtPrice(a.takeProfit, cur)}</span>`;
-        } else if (a.tpStatus === 'NEAR') {
-          tpHtml = `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/80 text-white" title="Prezzo vicino al Take Profit">🎯 TP: ${fmtPrice(a.takeProfit, cur)}</span>`;
-        } else {
-          tpHtml = `<span class="font-mono text-xs text-gray-700 dark:text-gray-300">${fmtPrice(a.takeProfit, cur)}</span>`;
-        }
-      }
-
-      // BUY/SELL Alert rendering
-      const alertHtml = renderWatchlistAlertBadge(a, false);
-
-      // PEG Ratio rendering (Highlighted)
-      const pegHtml = renderPegTableBadge(a.pegRatio);
-
-      return `
-        <tr data-ticker="${a.ticker}" class="hover:bg-gray-50/80 dark:hover:bg-white/5 transition group cursor-pointer ${!a.isMonitored ? 'opacity-80' : ''}">
-          <td class="px-2.5 py-1.5 whitespace-nowrap">
-            <div class="flex items-center space-x-2">
-              <span class="font-bold text-xs text-gray-900 dark:text-white font-mono group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">${a.ticker}</span>
-              ${renderNoteIcon(a.notes, a.ticker, true)}
-              ${renderAnalysisUrlLink(a.analysisUrl, true)}
-              <span class="text-gray-400 text-[11px] truncate max-w-[150px] font-sans" title="${a.name}">${a.name}</span>
-              ${!a.isMonitored ? '<span class="text-[8px] font-mono px-1 py-0.2 rounded bg-gray-100 dark:bg-white/10 text-gray-400 font-bold uppercase" title="Notifiche disabilitate per questo asset">OFF</span>' : ''}
-            </div>
-          </td>
-          <td class="px-2 py-1.5 whitespace-nowrap text-center" onclick="event.stopPropagation()">
-            ${renderEyeIcon(a.isMonitored, a.ticker)}
-          </td>
-          <td class="px-2.5 py-1.5 whitespace-nowrap">${originBadge}</td>
-          <td class="px-2.5 py-1.5 whitespace-nowrap text-right font-bold text-xs text-gray-900 dark:text-white font-mono">
-            <div>${fmtPrice(a.currentPrice, cur)}</div>
-            ${(a.preMarketPrice && Number(a.preMarketPrice) > 0) ? `
-              <div class="text-[9px] font-bold text-amber-600 dark:text-amber-400 flex items-center justify-end space-x-1 mt-0.5" title="Pre-Market Live: ${fmtPrice(a.preMarketPrice, cur)}">
-                <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                <span>PRE: ${fmtPrice(a.preMarketPrice, cur)}</span>
+    const grouped = groupAssetsByMarketArea(items);
+    tbody.innerHTML = grouped.map(group => {
+      const isCollapsed = collapsedMarketGroups.has(group.key);
+      const countText = `${group.items.length} titol${group.items.length === 1 ? 'o' : 'i'}`;
+      const headerRow = `
+        <tr data-market-group="${group.key}" class="${group.rowBgClass} cursor-pointer select-none transition">
+          <td colspan="14" class="px-3 py-1.5">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center space-x-2">
+                <span class="text-sm leading-none">${group.flag}</span>
+                <span class="text-[11px] font-bold uppercase tracking-wider text-gray-900 dark:text-white">${group.title}</span>
+                <span class="text-[10px] font-sans text-gray-500 dark:text-gray-400 hidden sm:inline">• ${group.subtitle}</span>
+                <span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${group.badgeClass}">${countText}</span>
               </div>
-            ` : ''}
-          </td>
-          <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['1W'])}</td>
-          <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['1M'])}</td>
-          <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['3M'])}</td>
-          <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['1Y'])}</td>
-          <td class="px-2 py-1.5 whitespace-nowrap text-right">${renderVariationBadge(vars['3Y'])}</td>
-          <td class="px-2 py-1.5 whitespace-nowrap text-right font-mono">${pegHtml}</td>
-          <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${slHtml}</td>
-          <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${tpHtml}</td>
-          <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${alertHtml}</td>
-          <td class="px-2 py-1.5 whitespace-nowrap text-center" onclick="event.stopPropagation()">
-            <div class="inline-flex items-center space-x-1 opacity-75 group-hover:opacity-100 transition leading-none">
-              ${renderAnalysisUrlLink(a.analysisUrl, false)}
-              ${renderNoteIcon(a.notes, a.ticker)}
-              <button data-action="targets" data-ticker="${a.ticker}" title="Imposta / Modifica Alert BUY/SELL, SL e TP" class="p-1 text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded hover:bg-gray-100 dark:hover:bg-white/10 transition">
-                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                </svg>
-              </button>
-              <button data-action="fundamentals" data-ticker="${a.ticker}" title="Analisi Fondamentale Yahoo Finance" class="p-1 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded hover:bg-gray-100 dark:hover:bg-white/10 transition">
-                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-              </button>
-              ${a.origin === 'WATCHLIST' ? `
-                <button data-action="delete" data-ticker="${a.ticker}" title="Rimuovi da watchlist" class="p-1 text-gray-400 hover:text-rose-600 dark:hover:text-rose-400 rounded hover:bg-gray-100 dark:hover:bg-white/10 transition">
-                  <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                  </svg>
-                </button>
-              ` : ''}
+              <span class="text-[11px] font-mono font-bold text-gray-500 dark:text-gray-400">${isCollapsed ? '▸ Mostra' : '▾ Nascondi'}</span>
             </div>
           </td>
         </tr>
       `;
+      const rowsHtml = isCollapsed ? '' : group.items.map(renderDesktopAssetRow).join('');
+      return headerRow + rowsHtml;
     }).join('');
+
+    // Bind market group collapse toggles
+    tbody.querySelectorAll('tr[data-market-group]').forEach(header => {
+      header.addEventListener('click', () => {
+        const key = header.getAttribute('data-market-group');
+        if (!key) return;
+        if (collapsedMarketGroups.has(key)) collapsedMarketGroups.delete(key);
+        else collapsedMarketGroups.add(key);
+        renderDesktopTable();
+      });
+    });
 
     // Bind row click for fundamentals
     tbody.querySelectorAll('tr[data-ticker]').forEach(row => {
@@ -703,6 +797,99 @@
     });
   }
 
+  function renderMobileAssetCard(a) {
+    const vars = a.variations || {};
+    const cur = a.currency || 'EUR';
+    const originBadge = renderOriginBadgeMobile(a.origin);
+
+    let slStatusBadge = '';
+    if (a.stopLoss !== null && a.stopLoss > 0) {
+      if (a.slStatus === 'TRIGGERED') {
+        slStatusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-600 text-white animate-pulse">SL: ${fmtPrice(a.stopLoss, cur)}</span>`;
+      } else {
+        slStatusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-mono text-gray-400">SL: ${fmtPrice(a.stopLoss, cur)}</span>`;
+      }
+    }
+
+    let tpStatusBadge = '';
+    if (a.takeProfit !== null && a.takeProfit > 0) {
+      if (a.tpStatus === 'REACHED') {
+        tpStatusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-600 text-white">TP: ${fmtPrice(a.takeProfit, cur)}</span>`;
+      } else {
+        tpStatusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-mono text-gray-400">TP: ${fmtPrice(a.takeProfit, cur)}</span>`;
+      }
+    }
+
+    const alertStatusBadge = renderWatchlistAlertBadge(a, true);
+
+    return `
+      <div data-ticker="${a.ticker}" class="signature-card p-2 flex flex-col justify-between gap-1 hover:bg-gray-50/50 dark:hover:bg-white/[0.02] transition cursor-pointer ${!a.isMonitored ? 'opacity-80' : ''}">
+        <!-- Line 1: Eye + Ticker + Badge + Name (Left) | Price (Right) -->
+        <div class="flex items-center justify-between min-w-0">
+          <div class="flex items-center space-x-1.5 min-w-0 overflow-hidden">
+            ${renderEyeIcon(a.isMonitored, a.ticker)}
+            <span class="font-bold text-xs font-mono text-gray-900 dark:text-white">${a.ticker}</span>
+            ${renderNoteIcon(a.notes, a.ticker, true)}
+            ${renderAnalysisUrlLink(a.analysisUrl, true)}
+            ${originBadge}
+            <span class="text-[10px] text-gray-400 truncate max-w-[120px] font-sans">${a.name}</span>
+            ${!a.isMonitored ? '<span class="text-[8px] font-mono px-1 py-0.2 rounded bg-gray-100 dark:bg-white/10 text-gray-400 font-bold uppercase" title="Notifiche disabilitate">OFF</span>' : ''}
+          </div>
+          <div class="flex items-center space-x-1 tabular-nums flex-shrink-0 ml-1">
+            ${a.pegRatio !== null && a.pegRatio !== undefined ? renderPegTableBadge(a.pegRatio) : ''}
+            <div class="text-right">
+              <span class="font-bold font-mono text-xs text-gray-900 dark:text-white">${fmtPrice(a.currentPrice, cur)}</span>
+              ${(a.preMarketPrice && Number(a.preMarketPrice) > 0) ? `
+                <div class="text-[8px] font-bold text-amber-600 dark:text-amber-400 flex items-center justify-end space-x-0.5">
+                  <span class="w-1 h-1 rounded-full bg-amber-500 animate-pulse"></span>
+                  <span>PRE: ${fmtPrice(a.preMarketPrice, cur)}</span>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+
+        <!-- Line 2: 1W, 1M, 3M, 1Y, 3Y Multi-Period Performance Pills -->
+        <div class="flex items-center justify-between text-[9px] font-mono gap-1 pt-0.5">
+          <div class="flex items-center space-x-1 overflow-x-auto">
+            <span class="text-gray-400">1W: ${renderVariationBadge(vars['1W'])}</span>
+            <span class="text-gray-400">1M: ${renderVariationBadge(vars['1M'])}</span>
+            <span class="text-gray-400">3M: ${renderVariationBadge(vars['3M'])}</span>
+            <span class="text-gray-400">1Y: ${renderVariationBadge(vars['1Y'])}</span>
+            <span class="text-gray-400">3Y: ${renderVariationBadge(vars['3Y'])}</span>
+          </div>
+        </div>
+
+        <!-- Line 3: SL & TP & Alert Levels & Action Buttons -->
+        <div class="flex items-center justify-between pt-0.5 text-[10px] font-mono border-t border-gray-100 dark:border-white/5 gap-1" onclick="event.stopPropagation()">
+          <div class="flex items-center flex-wrap gap-1">
+            ${alertStatusBadge}
+            ${slStatusBadge || '<span class="text-gray-500 text-[9px]">SL: -</span>'}
+            ${tpStatusBadge || '<span class="text-gray-500 text-[9px]">TP: -</span>'}
+          </div>
+          <div class="flex items-center space-x-1.5 shrink-0">
+            ${renderNoteIcon(a.notes, a.ticker)}
+            <button data-action="targets" data-ticker="${a.ticker}" title="Imposta / Modifica Alert BUY/SELL, SL e TP" class="p-0.5 text-gray-400 hover:text-emerald-500">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+              </svg>
+            </button>
+            <button data-action="fundamentals" data-ticker="${a.ticker}" title="Analisi Fondamentale" class="text-[10px] text-blue-500 font-bold px-1 py-0.2 rounded hover:bg-blue-50 dark:hover:bg-white/5">
+              Analisi &rarr;
+            </button>
+            ${a.origin === 'WATCHLIST' ? `
+              <button data-action="delete" data-ticker="${a.ticker}" title="Rimuovi da watchlist" class="p-0.5 text-rose-500 hover:text-rose-600">
+                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+              </button>
+            ` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   // Render Mobile Cards List
   function renderMobileList() {
     const container = document.getElementById('mAnalysisListContainer');
@@ -719,99 +906,35 @@
       return;
     }
 
-    container.innerHTML = items.map(a => {
-      const vars = a.variations || {};
-      const cur = a.currency || 'EUR';
-
-      const originBadge = renderOriginBadgeMobile(a.origin);
-
-      let slStatusBadge = '';
-      if (a.stopLoss !== null && a.stopLoss > 0) {
-        if (a.slStatus === 'TRIGGERED') {
-          slStatusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-rose-600 text-white animate-pulse">SL: ${fmtPrice(a.stopLoss, cur)}</span>`;
-        } else {
-          slStatusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-mono text-gray-400">SL: ${fmtPrice(a.stopLoss, cur)}</span>`;
-        }
-      }
-
-      let tpStatusBadge = '';
-      if (a.takeProfit !== null && a.takeProfit > 0) {
-        if (a.tpStatus === 'REACHED') {
-          tpStatusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-600 text-white">TP: ${fmtPrice(a.takeProfit, cur)}</span>`;
-        } else {
-          tpStatusBadge = `<span class="px-1.5 py-0.2 rounded text-[9px] font-mono text-gray-400">TP: ${fmtPrice(a.takeProfit, cur)}</span>`;
-        }
-      }
-
-      const alertStatusBadge = renderWatchlistAlertBadge(a, true);
-
+    const grouped = groupAssetsByMarketArea(items);
+    container.innerHTML = grouped.map(group => {
+      const isCollapsed = collapsedMarketGroups.has(group.key);
+      const countText = `${group.items.length} titol${group.items.length === 1 ? 'o' : 'i'}`;
       return `
-        <div data-ticker="${a.ticker}" class="signature-card p-2 flex flex-col justify-between gap-1 hover:bg-gray-50/50 dark:hover:bg-white/[0.02] transition cursor-pointer ${!a.isMonitored ? 'opacity-80' : ''}">
-          <!-- Line 1: Eye + Ticker + Badge + Name (Left) | Price (Right) -->
-          <div class="flex items-center justify-between min-w-0">
-            <div class="flex items-center space-x-1.5 min-w-0 overflow-hidden">
-              ${renderEyeIcon(a.isMonitored, a.ticker)}
-              <span class="font-bold text-xs font-mono text-gray-900 dark:text-white">${a.ticker}</span>
-              ${renderNoteIcon(a.notes, a.ticker, true)}
-              ${renderAnalysisUrlLink(a.analysisUrl, true)}
-              ${originBadge}
-              <span class="text-[10px] text-gray-400 truncate max-w-[120px] font-sans">${a.name}</span>
-              ${!a.isMonitored ? '<span class="text-[8px] font-mono px-1 py-0.2 rounded bg-gray-100 dark:bg-white/10 text-gray-400 font-bold uppercase" title="Notifiche disabilitate">OFF</span>' : ''}
+        <section class="space-y-1">
+          <div data-market-group="${group.key}" class="px-2.5 py-1.5 rounded-lg flex items-center justify-between cursor-pointer select-none ${group.rowBgClass}">
+            <div class="flex items-center space-x-1.5 min-w-0">
+              <span class="text-xs leading-none">${group.flag}</span>
+              <span class="text-[11px] font-mono font-bold uppercase tracking-wider text-gray-900 dark:text-white truncate">${group.title}</span>
+              <span class="px-1.5 py-0.2 rounded-full text-[9px] font-mono font-bold border ${group.badgeClass} shrink-0">${countText}</span>
             </div>
-            <div class="flex items-center space-x-1 tabular-nums flex-shrink-0 ml-1">
-              ${a.pegRatio !== null && a.pegRatio !== undefined ? renderPegTableBadge(a.pegRatio) : ''}
-              <div class="text-right">
-                <span class="font-bold font-mono text-xs text-gray-900 dark:text-white">${fmtPrice(a.currentPrice, cur)}</span>
-                ${(a.preMarketPrice && Number(a.preMarketPrice) > 0) ? `
-                  <div class="text-[8px] font-bold text-amber-600 dark:text-amber-400 flex items-center justify-end space-x-0.5">
-                    <span class="w-1 h-1 rounded-full bg-amber-500 animate-pulse"></span>
-                    <span>PRE: ${fmtPrice(a.preMarketPrice, cur)}</span>
-                  </div>
-                ` : ''}
-              </div>
-            </div>
+            <span class="text-[10px] font-mono font-bold text-gray-500 dark:text-gray-400 shrink-0 ml-2">${isCollapsed ? '▸' : '▾'}</span>
           </div>
-
-          <!-- Line 2: 1W, 1M, 3M, 1Y, 3Y Multi-Period Performance Pills -->
-          <div class="flex items-center justify-between text-[9px] font-mono gap-1 pt-0.5">
-            <div class="flex items-center space-x-1 overflow-x-auto">
-              <span class="text-gray-400">1W: ${renderVariationBadge(vars['1W'])}</span>
-              <span class="text-gray-400">1M: ${renderVariationBadge(vars['1M'])}</span>
-              <span class="text-gray-400">3M: ${renderVariationBadge(vars['3M'])}</span>
-              <span class="text-gray-400">1Y: ${renderVariationBadge(vars['1Y'])}</span>
-              <span class="text-gray-400">3Y: ${renderVariationBadge(vars['3Y'])}</span>
-            </div>
-          </div>
-
-          <!-- Line 3: SL & TP & Alert Levels & Action Buttons -->
-          <div class="flex items-center justify-between pt-0.5 text-[10px] font-mono border-t border-gray-100 dark:border-white/5 gap-1" onclick="event.stopPropagation()">
-            <div class="flex items-center flex-wrap gap-1">
-              ${alertStatusBadge}
-              ${slStatusBadge || '<span class="text-gray-500 text-[9px]">SL: -</span>'}
-              ${tpStatusBadge || '<span class="text-gray-500 text-[9px]">TP: -</span>'}
-            </div>
-            <div class="flex items-center space-x-1.5 shrink-0">
-              ${renderNoteIcon(a.notes, a.ticker)}
-              <button data-action="targets" data-ticker="${a.ticker}" title="Imposta / Modifica Alert BUY/SELL, SL e TP" class="p-0.5 text-gray-400 hover:text-emerald-500">
-                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                </svg>
-              </button>
-              <button data-action="fundamentals" data-ticker="${a.ticker}" title="Analisi Fondamentale" class="text-[10px] text-blue-500 font-bold px-1 py-0.2 rounded hover:bg-blue-50 dark:hover:bg-white/5">
-                Analisi &rarr;
-              </button>
-              ${a.origin === 'WATCHLIST' ? `
-                <button data-action="delete" data-ticker="${a.ticker}" title="Rimuovi da watchlist" class="p-0.5 text-rose-500 hover:text-rose-600">
-                  <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                  </svg>
-                </button>
-              ` : ''}
-            </div>
-          </div>
-        </div>
+          ${isCollapsed ? '' : `<div class="space-y-1">${group.items.map(renderMobileAssetCard).join('')}</div>`}
+        </section>
       `;
     }).join('');
+
+    // Bind mobile market group toggles
+    container.querySelectorAll('div[data-market-group]').forEach(header => {
+      header.addEventListener('click', () => {
+        const key = header.getAttribute('data-market-group');
+        if (!key) return;
+        if (collapsedMarketGroups.has(key)) collapsedMarketGroups.delete(key);
+        else collapsedMarketGroups.add(key);
+        renderMobileList();
+      });
+    });
 
     // Bind card clicks
     container.querySelectorAll('div[data-ticker]').forEach(card => {
@@ -2488,6 +2611,36 @@
             b.className = 'm-filter-btn px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white';
           } else {
             b.className = 'm-filter-btn px-2 py-0.5 rounded text-[10px] font-bold bg-gray-200 dark:bg-white/10 text-gray-700 dark:text-gray-300';
+          }
+        });
+        renderMobileList();
+      });
+    });
+
+    // Market Area Filter Buttons (Desktop)
+    document.querySelectorAll('.analysis-market-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeMarketFilter = btn.getAttribute('data-market') || 'all';
+        document.querySelectorAll('.analysis-market-btn').forEach(b => {
+          if (b === btn) {
+            b.className = 'analysis-market-btn px-2 py-1 rounded-lg bg-slate-700 text-white font-semibold text-[11px] transition';
+          } else {
+            b.className = 'analysis-market-btn px-2 py-1 rounded-lg bg-gray-200/70 dark:bg-white/5 hover:bg-gray-300 dark:hover:bg-white/10 text-gray-700 dark:text-gray-300 font-semibold text-[11px] transition';
+          }
+        });
+        renderDesktopTable();
+      });
+    });
+
+    // Market Area Filter Buttons (Mobile)
+    document.querySelectorAll('.m-market-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeMarketFilter = btn.getAttribute('data-m-market') || 'all';
+        document.querySelectorAll('.m-market-btn').forEach(b => {
+          if (b === btn) {
+            b.className = 'm-market-btn px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-white';
+          } else {
+            b.className = 'm-market-btn px-2 py-0.5 rounded text-[10px] font-bold bg-gray-200 dark:bg-white/10 text-gray-700 dark:text-gray-300';
           }
         });
         renderMobileList();
