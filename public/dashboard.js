@@ -16,6 +16,17 @@
   let cachedAlerts = null;
   let isAlertsLoading = false;
 
+  // HTML escaping helper (shared across widget renderers and alert banners)
+  function escapeHtml(str) {
+    if (!str) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
   // 24 Official FolioTrack & Wealthfolio Widgets default grid definition
   const WIDGET_DEFINITIONS = [
     { id: 'alerts', name: 'Avvisi & Eventi (Trimestrali / Dividendi)', category: 'Avvisi', w: 12, h: 2, minW: 3, minH: 1 },
@@ -1441,18 +1452,8 @@
 
   // Widget HTML Renderers for each of the widgets
   const WIDGET_RENDERERS = {
-    // 0. Avvisi & Eventi (Trimestrali e Stacchi Dividendi - Auto-collapsing)
+    // 0. Avvisi & Eventi (Trimestrali, Dividendi & Alert Watchlist - Auto-collapsing)
     alerts: () => {
-      const escapeHtml = (str) => {
-        if (!str) return '';
-        return String(str)
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#039;');
-      };
-
       const alerts = cachedAlerts || [];
       if (alerts.length === 0) {
         if (isCustomizing) {

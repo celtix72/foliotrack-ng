@@ -440,4 +440,81 @@ describe('Watchlist BUY/SELL Price Alerts, External Analysis Links, Dashboard & 
     assert.ok(dDesk.includes('id="watchlist-alert-banner"'));
     assert.ok(dMob.includes('id="watchlist-alert-banner"'));
   });
+
+  test('dashboard.js executes loadAlerts, WATCHLIST_BUY/SELL banner, and WIDGET_RENDERERS.alerts without ReferenceError', async () => {
+    const vm = require('vm');
+    const dashboardCode = fs.readFileSync(path.join(__dirname, '../public/dashboard.js'), 'utf8');
+
+    const bannerEl = {
+      innerHTML: '',
+      _hidden: true,
+      classList: {
+        add(cls) { if (cls === 'hidden') bannerEl._hidden = true; },
+        remove(cls) { if (cls === 'hidden') bannerEl._hidden = false; }
+      }
+    };
+
+    const sampleAlerts = [
+      {
+        id: 101,
+        ticker: 'IT0005583486',
+        type: 'DIVIDEND',
+        event_date: '2026-12-17',
+        title: 'Stacco Cedola',
+        message: 'Cedola semestrale',
+        details: {}
+      },
+      {
+        id: 102,
+        ticker: 'MSFT',
+        type: 'WATCHLIST_BUY',
+        event_date: '2026-12-17',
+        title: '🟢 ALERT BUY Watchlist: MSFT',
+        message: 'Prezzo target raggiunto',
+        details: { analysisUrl: 'https://example.com/msft', notes: 'Supporto toccato' }
+      }
+    ];
+
+    const sandbox = {
+      window: { location: { pathname: '/', search: '' }, innerWidth: 1280 },
+      document: {
+        documentElement: { classList: { contains: () => false } },
+        addEventListener: () => {},
+        getElementById: (id) => (id === 'watchlist-alert-banner' ? bannerEl : null),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      },
+      localStorage: { getItem: () => null, setItem: () => {} },
+      fetch: async (url) => {
+        if (url === '/api/alerts') {
+          return { ok: true, json: async () => ({ success: true, alerts: sampleAlerts }) };
+        }
+        return { ok: false, json: async () => ({}) };
+      },
+      URL,
+      URLSearchParams,
+      console,
+      setTimeout,
+      clearTimeout
+    };
+    sandbox.window.window = sandbox.window;
+    sandbox.window.document = sandbox.document;
+    sandbox.self = sandbox.window;
+
+    vm.runInNewContext(dashboardCode, sandbox);
+    assert.ok(sandbox.window.FolioTrackDashboard);
+
+    const loaded = await sandbox.window.FolioTrackDashboard.loadAlerts(true);
+    assert.equal(loaded.length, 2);
+
+    const widgetHtml = sandbox.window.FolioTrackDashboard.WIDGET_RENDERERS.alerts();
+    assert.ok(widgetHtml.includes('IT0005583486'));
+    assert.ok(widgetHtml.includes('ALERT BUY RAGGIUNTO'));
+    assert.ok(widgetHtml.includes('https://example.com/msft'));
+
+    assert.equal(bannerEl._hidden, false);
+    assert.ok(bannerEl.innerHTML.includes('MSFT'));
+    assert.ok(bannerEl.innerHTML.includes('Supporto toccato'));
+    assert.ok(bannerEl.innerHTML.includes('https://example.com/msft'));
+  });
 });
