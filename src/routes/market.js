@@ -589,6 +589,11 @@ router.post('/update-all', requireAuth, async (req, res) => {
     const delayMs = req.body && req.body.delayMs !== undefined ? Number(req.body.delayMs) : 150;
     const updateResult = await marketService.updateAllAssetPrices({ delayMs });
 
+    try {
+      const { checkWatchlistPriceAlerts } = require('../services/notificationService');
+      await checkWatchlistPriceAlerts(req.user?.id || 1);
+    } catch {}
+
     return res.json({
       success: true,
       message: `Aggiornamento completato: ${updateResult.updated}/${updateResult.total} titoli aggiornati.`,

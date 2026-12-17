@@ -471,6 +471,10 @@ function createSchema(database) {
         name TEXT,
         stopLoss REAL DEFAULT NULL,
         takeProfit REAL DEFAULT NULL,
+        alertType TEXT DEFAULT NULL,
+        alertPrice REAL DEFAULT NULL,
+        alertBaselinePrice REAL DEFAULT NULL,
+        analysisUrl TEXT DEFAULT NULL,
         notes TEXT DEFAULT NULL,
         isMonitored INTEGER DEFAULT 1,
         createdAt TEXT NOT NULL DEFAULT (datetime('now')),
@@ -486,7 +490,7 @@ function createSchema(database) {
         user_id INTEGER NOT NULL DEFAULT 1,
         portfolio_id INTEGER DEFAULT NULL,
         ticker TEXT NOT NULL COLLATE NOCASE,
-        type TEXT NOT NULL CHECK(type IN ('EARNINGS', 'DIVIDEND')),
+        type TEXT NOT NULL CHECK(type IN ('EARNINGS', 'DIVIDEND', 'WATCHLIST_BUY', 'WATCHLIST_SELL')),
         event_date TEXT NOT NULL,
         title TEXT NOT NULL,
         message TEXT NOT NULL,
@@ -500,6 +504,43 @@ function createSchema(database) {
       CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_ticker ON dashboard_alerts(ticker);
       CREATE INDEX IF NOT EXISTS idx_analysis_watchlist_ticker ON analysis_watchlist(ticker);
     `);
+  } catch {}
+
+  try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN alertType TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN alertPrice REAL DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN alertBaselinePrice REAL DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN analysisUrl TEXT DEFAULT NULL"); } catch {}
+
+  // Safe migration for existing DBs where dashboard_alerts had strict CHECK(type IN ('EARNINGS', 'DIVIDEND'))
+  try {
+    const schemaRow = database.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='dashboard_alerts'").get();
+    if (schemaRow && schemaRow.sql && !schemaRow.sql.includes('WATCHLIST_BUY')) {
+      database.exec(`
+        BEGIN TRANSACTION;
+        ALTER TABLE dashboard_alerts RENAME TO dashboard_alerts_old;
+        CREATE TABLE dashboard_alerts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL DEFAULT 1,
+          portfolio_id INTEGER DEFAULT NULL,
+          ticker TEXT NOT NULL COLLATE NOCASE,
+          type TEXT NOT NULL CHECK(type IN ('EARNINGS', 'DIVIDEND', 'WATCHLIST_BUY', 'WATCHLIST_SELL')),
+          event_date TEXT NOT NULL,
+          title TEXT NOT NULL,
+          message TEXT NOT NULL,
+          details TEXT,
+          is_acknowledged INTEGER NOT NULL DEFAULT 0,
+          acknowledged_at TEXT DEFAULT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(user_id, ticker, type, event_date)
+        );
+        INSERT INTO dashboard_alerts (id, user_id, portfolio_id, ticker, type, event_date, title, message, details, is_acknowledged, acknowledged_at, created_at)
+        SELECT id, user_id, portfolio_id, ticker, type, event_date, title, message, details, is_acknowledged, acknowledged_at, created_at FROM dashboard_alerts_old;
+        DROP TABLE dashboard_alerts_old;
+        CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_user_ack ON dashboard_alerts(user_id, is_acknowledged, event_date);
+        CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_ticker ON dashboard_alerts(ticker);
+        COMMIT;
+      `);
+    }
   } catch {}
 
   // Safe migration: fix manual non-equity instruments (Conto Deposito, Buono Postale, TFR, Fondo Pensione)

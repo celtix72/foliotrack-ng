@@ -8,6 +8,7 @@ const {
   isFinancialMarketOpen,
   checkMarketOpenNotification,
   checkAssetChangeNotifications,
+  checkWatchlistPriceAlerts,
   checkPortfolioChangeNotification
 } = require('./notificationService');
 const { scrapePortfolioNews } = require('./newsService');
@@ -176,6 +177,7 @@ async function runScheduledTick() {
         const users = db.prepare('SELECT id FROM users').all();
         for (const u of users) {
           await checkAssetChangeNotifications(u.id, now);
+          await checkWatchlistPriceAlerts(u.id, now);
           await checkPortfolioChangeNotification(u.id);
         }
       } catch (err) {
@@ -195,8 +197,16 @@ async function runScheduledTick() {
     console.warn('[Scheduler] Errore verifica notifica apertura mercati:', err.message);
   }
 
-  // 1. Asset Price Alerts check
+  // 1. Asset Price Alerts check (Telegram + Watchlist BUY/SELL Push & Dashboard)
   try {
+    const db = getDb();
+    const users = db.prepare('SELECT id FROM users').all();
+    for (const u of users) {
+      const wlRes = await checkWatchlistPriceAlerts(u.id, now);
+      if (wlRes.triggered && wlRes.triggered.length > 0) {
+        console.log(`[Scheduler] Watchlist BUY/SELL alerts triggered for user ${u.id}: ${wlRes.triggered.length}`);
+      }
+    }
     const alertResult = await checkAndSendAssetAlerts(null, { notify: true });
     if (alertResult.triggered && alertResult.triggered.length > 0) {
       console.log(`[Scheduler] Price alerts triggered: ${alertResult.triggered.length}`);

@@ -296,6 +296,79 @@
     `;
   }
 
+  function sanitizeSafeHttpUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      return parsed.href;
+    } catch {
+      return null;
+    }
+  }
+
+  function renderAnalysisUrlLink(analysisUrl, isCompact = false) {
+    const safeUrl = sanitizeSafeHttpUrl(analysisUrl);
+    if (!safeUrl) return '';
+    if (isCompact) {
+      return `
+        <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer"
+          title="Apri link analisi esterno: ${escapeHtml(safeUrl)}"
+          aria-label="Apri analisi esterna"
+          onclick="event.stopPropagation()"
+          class="inline-flex items-center px-1 py-0.2 rounded text-[10px] text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 bg-sky-50 dark:bg-sky-950/50 border border-sky-400/40 hover:scale-105 transition flex-shrink-0"
+        >🔗</a>
+      `;
+    }
+    return `
+      <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer"
+        title="Apri analisi esterna: ${escapeHtml(safeUrl)}"
+        aria-label="Apri analisi esterna"
+        onclick="event.stopPropagation()"
+        class="p-1 rounded-md transition inline-flex items-center justify-center text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/50 border border-sky-400/40 shadow-2xs flex-shrink-0"
+      >
+        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+        </svg>
+      </a>
+    `;
+  }
+
+  function renderWatchlistAlertBadge(asset, isMobile = false) {
+    const alertType = asset?.alertType;
+    const alertPrice = Number(asset?.alertPrice);
+    if (!alertType || !Number.isFinite(alertPrice) || alertPrice <= 0) {
+      return isMobile ? '' : '<span class="text-gray-400 font-mono text-xs">-</span>';
+    }
+
+    const cur = asset.currency || 'EUR';
+    const isBuy = alertType === 'BUY';
+    const status = asset.alertStatus || 'NORMAL';
+    const dirLabel = (asset.alertDirection === 'GE' || (!asset.alertDirection && !isBuy)) ? '≥' : '≤';
+    const baseSize = isMobile ? 'px-1.5 py-0.2 rounded text-[9px]' : 'inline-flex items-center px-1.5 py-0.5 rounded text-[10px]';
+    const priceLabel = fmtPrice(alertPrice, cur);
+
+    if (status === 'TRIGGERED') {
+      const cls = isBuy
+        ? 'bg-emerald-600 text-white animate-pulse shadow-sm ring-1 ring-emerald-400/60'
+        : 'bg-rose-600 text-white animate-pulse shadow-sm ring-1 ring-rose-400/60';
+      return `<span class="${baseSize} font-bold ${cls}" title="ALERT ${alertType} RAGGIUNTO! Target ${dirLabel} ${priceLabel} (Attuale: ${fmtPrice(asset.currentPrice, cur)})">🚨 ${alertType} ${priceLabel}</span>`;
+    }
+    if (status === 'NEAR') {
+      const cls = isBuy
+        ? 'bg-emerald-500/85 text-white font-bold'
+        : 'bg-amber-500 text-white font-bold';
+      return `<span class="${baseSize} ${cls}" title="Prezzo vicino ad Alert ${alertType} (${dirLabel} ${priceLabel})">⚡ ${alertType} ${priceLabel}</span>`;
+    }
+
+    const neutralCls = isBuy
+      ? 'font-mono font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/25'
+      : 'font-mono font-semibold text-rose-700 dark:text-rose-300 bg-rose-500/10 border border-rose-500/25';
+    return `<span class="${baseSize} ${neutralCls}" title="Alert ${alertType} (${dirLabel} ${priceLabel})">${alertType} ${dirLabel} ${priceLabel}</span>`;
+  }
+
   function renderNoteIcon(notes, ticker, isCompact = false) {
     const hasNote = Boolean(notes && String(notes).trim().length > 0);
     const cleanNotes = hasNote ? String(notes).trim() : '';
@@ -406,7 +479,8 @@
       } else if (activeFilter === 'watchlist' || activeFilter === 'monitored') {
         if (item.origin !== 'WATCHLIST') return false;
       } else if (activeFilter === 'alerts') {
-        if (item.slStatus === 'NORMAL' && item.tpStatus === 'NORMAL') return false;
+        const hasPriceAlert = item.alertStatus && item.alertStatus !== 'NORMAL';
+        if (item.slStatus === 'NORMAL' && item.tpStatus === 'NORMAL' && !hasPriceAlert) return false;
       }
 
       // 2. Search query
@@ -468,7 +542,7 @@
       if (document.getElementById('countWatchlist')) document.getElementById('countWatchlist').textContent = watchlistCount;
       if (document.getElementById('mCountWatchlist')) document.getElementById('mCountWatchlist').textContent = watchlistCount;
 
-      const alertCount = allAssets.filter(x => x.slStatus !== 'NORMAL' || x.tpStatus !== 'NORMAL').length;
+      const alertCount = allAssets.filter(x => x.slStatus !== 'NORMAL' || x.tpStatus !== 'NORMAL' || (x.alertStatus && x.alertStatus !== 'NORMAL')).length;
       if (document.getElementById('countAlerts')) document.getElementById('countAlerts').textContent = alertCount;
       if (document.getElementById('mCountAlerts')) document.getElementById('mCountAlerts').textContent = alertCount;
       if (mTotalCount) mTotalCount.textContent = `${allAssets.length} titoli (${openCount} open, ${closeCount} close)`;
@@ -500,7 +574,7 @@
     if (items.length === 0) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="13" class="px-6 py-10 text-center text-gray-400 font-mono text-xs">
+          <td colspan="14" class="px-6 py-10 text-center text-gray-400 font-mono text-xs">
             Nessun titolo azionario trovato per i filtri selezionati.
           </td>
         </tr>
@@ -539,6 +613,9 @@
         }
       }
 
+      // BUY/SELL Alert rendering
+      const alertHtml = renderWatchlistAlertBadge(a, false);
+
       // PEG Ratio rendering (Highlighted)
       const pegHtml = renderPegTableBadge(a.pegRatio);
 
@@ -548,6 +625,7 @@
             <div class="flex items-center space-x-2">
               <span class="font-bold text-xs text-gray-900 dark:text-white font-mono group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">${a.ticker}</span>
               ${renderNoteIcon(a.notes, a.ticker, true)}
+              ${renderAnalysisUrlLink(a.analysisUrl, true)}
               <span class="text-gray-400 text-[11px] truncate max-w-[150px] font-sans" title="${a.name}">${a.name}</span>
               ${!a.isMonitored ? '<span class="text-[8px] font-mono px-1 py-0.2 rounded bg-gray-100 dark:bg-white/10 text-gray-400 font-bold uppercase" title="Notifiche disabilitate per questo asset">OFF</span>' : ''}
             </div>
@@ -573,10 +651,12 @@
           <td class="px-2 py-1.5 whitespace-nowrap text-right font-mono">${pegHtml}</td>
           <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${slHtml}</td>
           <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${tpHtml}</td>
+          <td class="px-2.5 py-1.5 whitespace-nowrap text-right">${alertHtml}</td>
           <td class="px-2 py-1.5 whitespace-nowrap text-center" onclick="event.stopPropagation()">
             <div class="inline-flex items-center space-x-1 opacity-75 group-hover:opacity-100 transition leading-none">
+              ${renderAnalysisUrlLink(a.analysisUrl, false)}
               ${renderNoteIcon(a.notes, a.ticker)}
-              <button data-action="targets" data-ticker="${a.ticker}" title="Imposta / Modifica SL e TP" class="p-1 text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded hover:bg-gray-100 dark:hover:bg-white/10 transition">
+              <button data-action="targets" data-ticker="${a.ticker}" title="Imposta / Modifica Alert BUY/SELL, SL e TP" class="p-1 text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-400 rounded hover:bg-gray-100 dark:hover:bg-white/10 transition">
                 <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
                 </svg>
@@ -663,6 +743,8 @@
         }
       }
 
+      const alertStatusBadge = renderWatchlistAlertBadge(a, true);
+
       return `
         <div data-ticker="${a.ticker}" class="signature-card p-2 flex flex-col justify-between gap-1 hover:bg-gray-50/50 dark:hover:bg-white/[0.02] transition cursor-pointer ${!a.isMonitored ? 'opacity-80' : ''}">
           <!-- Line 1: Eye + Ticker + Badge + Name (Left) | Price (Right) -->
@@ -671,6 +753,7 @@
               ${renderEyeIcon(a.isMonitored, a.ticker)}
               <span class="font-bold text-xs font-mono text-gray-900 dark:text-white">${a.ticker}</span>
               ${renderNoteIcon(a.notes, a.ticker, true)}
+              ${renderAnalysisUrlLink(a.analysisUrl, true)}
               ${originBadge}
               <span class="text-[10px] text-gray-400 truncate max-w-[120px] font-sans">${a.name}</span>
               ${!a.isMonitored ? '<span class="text-[8px] font-mono px-1 py-0.2 rounded bg-gray-100 dark:bg-white/10 text-gray-400 font-bold uppercase" title="Notifiche disabilitate">OFF</span>' : ''}
@@ -700,15 +783,16 @@
             </div>
           </div>
 
-          <!-- Line 3: SL & TP Levels & Action Buttons -->
-          <div class="flex items-center justify-between pt-0.5 text-[10px] font-mono border-t border-gray-100 dark:border-white/5" onclick="event.stopPropagation()">
-            <div class="flex items-center space-x-1.5">
+          <!-- Line 3: SL & TP & Alert Levels & Action Buttons -->
+          <div class="flex items-center justify-between pt-0.5 text-[10px] font-mono border-t border-gray-100 dark:border-white/5 gap-1" onclick="event.stopPropagation()">
+            <div class="flex items-center flex-wrap gap-1">
+              ${alertStatusBadge}
               ${slStatusBadge || '<span class="text-gray-500 text-[9px]">SL: -</span>'}
               ${tpStatusBadge || '<span class="text-gray-500 text-[9px]">TP: -</span>'}
             </div>
-            <div class="flex items-center space-x-1.5">
+            <div class="flex items-center space-x-1.5 shrink-0">
               ${renderNoteIcon(a.notes, a.ticker)}
-              <button data-action="targets" data-ticker="${a.ticker}" title="Imposta / Modifica SL e TP" class="p-0.5 text-gray-400 hover:text-emerald-500">
+              <button data-action="targets" data-ticker="${a.ticker}" title="Imposta / Modifica Alert BUY/SELL, SL e TP" class="p-0.5 text-gray-400 hover:text-emerald-500">
                 <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
                 </svg>
@@ -1816,12 +1900,18 @@
     const priceEl = document.getElementById('targetModalPrice');
     const slInput = document.getElementById('editSlInput');
     const tpInput = document.getElementById('editTpInput');
+    const alertTypeInput = document.getElementById('editAlertTypeInput');
+    const alertPriceInput = document.getElementById('editAlertPriceInput');
+    const analysisUrlInput = document.getElementById('editAnalysisUrlInput');
     const notesInput = document.getElementById('editNotesInput');
 
     if (tickerEl) tickerEl.textContent = ticker;
     if (priceEl) priceEl.textContent = asset ? fmtPrice(asset.currentPrice, asset.currency) : '--';
     if (slInput) slInput.value = asset && asset.stopLoss !== null ? asset.stopLoss : '';
     if (tpInput) tpInput.value = asset && asset.takeProfit !== null ? asset.takeProfit : '';
+    if (alertTypeInput) alertTypeInput.value = asset && asset.alertType ? asset.alertType : '';
+    if (alertPriceInput) alertPriceInput.value = asset && asset.alertPrice !== null && asset.alertPrice !== undefined ? asset.alertPrice : '';
+    if (analysisUrlInput) analysisUrlInput.value = asset && asset.analysisUrl ? asset.analysisUrl : '';
     if (notesInput) notesInput.value = asset && asset.notes ? asset.notes : '';
 
     modal.showModal();
@@ -1837,6 +1927,7 @@
 
     const tickerEl = document.getElementById('noteModalTicker');
     const nameEl = document.getElementById('noteModalName');
+    const urlInput = document.getElementById('noteModalUrl');
     const textArea = document.getElementById('noteModalText');
     const charCount = document.getElementById('noteModalCharCount');
     const deleteBtn = document.getElementById('noteModalDeleteBtn');
@@ -1845,6 +1936,10 @@
     if (nameEl) nameEl.textContent = asset?.name || ticker;
 
     const currentNotes = (asset && asset.notes) ? String(asset.notes) : '';
+    const currentUrl = (asset && asset.analysisUrl) ? String(asset.analysisUrl) : '';
+    if (urlInput) {
+      urlInput.value = currentUrl;
+    }
     if (textArea) {
       textArea.value = currentNotes;
     }
@@ -1852,7 +1947,7 @@
       charCount.textContent = `${currentNotes.length} caratteri`;
     }
     if (deleteBtn) {
-      deleteBtn.classList.toggle('hidden', !currentNotes);
+      deleteBtn.classList.toggle('hidden', !currentNotes && !currentUrl);
     }
 
     modal.showModal();
@@ -2159,6 +2254,24 @@
 
   // Setup event listeners
   document.addEventListener('DOMContentLoaded', () => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const requestedFilter = urlParams.get('filter');
+    if (requestedFilter && ['all', 'open', 'close', 'watchlist', 'alerts'].includes(requestedFilter)) {
+      activeFilter = requestedFilter;
+      document.querySelectorAll('.analysis-filter-btn').forEach(b => {
+        const isMatch = b.getAttribute('data-filter') === activeFilter;
+        b.className = isMatch
+          ? 'analysis-filter-btn px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold text-[11px] transition'
+          : 'analysis-filter-btn px-2.5 py-1 rounded-lg bg-gray-200/70 dark:bg-white/5 hover:bg-gray-300 dark:hover:bg-white/10 text-gray-700 dark:text-gray-300 font-semibold text-[11px] transition';
+      });
+      document.querySelectorAll('.m-filter-btn').forEach(b => {
+        const isMatch = b.getAttribute('data-m-filter') === activeFilter;
+        b.className = isMatch
+          ? 'm-filter-btn px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-600 text-white'
+          : 'm-filter-btn px-2 py-0.5 rounded text-[10px] font-bold bg-gray-200 dark:bg-white/10 text-gray-700 dark:text-gray-300';
+      });
+    }
+
     loadAnalysisData();
     setupTickerAutocomplete();
 
@@ -2191,6 +2304,9 @@
         const name = document.getElementById('addNameInput')?.value.trim();
         const stopLoss = document.getElementById('addSlInput')?.value;
         const takeProfit = document.getElementById('addTpInput')?.value;
+        const alertType = document.getElementById('addAlertTypeInput')?.value || null;
+        const alertPrice = document.getElementById('addAlertPriceInput')?.value || null;
+        const analysisUrl = document.getElementById('addAnalysisUrlInput')?.value.trim() || null;
         const notes = document.getElementById('addNotesInput')?.value.trim();
 
         if (!ticker) return;
@@ -2202,11 +2318,11 @@
           const res = await fetch('/api/analysis/watchlist', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ticker, name, stopLoss, takeProfit, notes })
+            body: JSON.stringify({ ticker, name, stopLoss, takeProfit, alertType, alertPrice, analysisUrl, notes })
           });
           const data = await res.json();
 
-          if (data.success) {
+          if (res.ok && data.success) {
             document.getElementById('addAssetModal')?.close();
             document.getElementById('addTickerDropdown')?.classList.add('hidden');
             const hint = document.getElementById('addAssetQuoteHint');
@@ -2232,17 +2348,20 @@
 
         const stopLoss = document.getElementById('editSlInput')?.value;
         const takeProfit = document.getElementById('editTpInput')?.value;
+        const alertType = document.getElementById('editAlertTypeInput')?.value || null;
+        const alertPrice = document.getElementById('editAlertPriceInput')?.value || null;
+        const analysisUrl = document.getElementById('editAnalysisUrlInput')?.value.trim() || null;
         const notes = document.getElementById('editNotesInput')?.value.trim();
 
         try {
           const res = await fetch(`/api/analysis/${encodeURIComponent(currentTargetTicker)}/targets`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ stopLoss, takeProfit, notes })
+            body: JSON.stringify({ stopLoss, takeProfit, alertType, alertPrice, analysisUrl, notes })
           });
           const data = await res.json();
 
-          if (data.success) {
+          if (res.ok && data.success) {
             document.getElementById('editTargetsModal')?.close();
             await loadAnalysisData();
           } else {
@@ -2275,26 +2394,28 @@
         const saveBtn = document.getElementById('noteModalSaveBtn');
         if (saveBtn) saveBtn.disabled = true;
 
+        const urlVal = document.getElementById('noteModalUrl')?.value.trim();
         const textVal = document.getElementById('noteModalText')?.value.trim();
 
         try {
           const res = await fetch(`/api/analysis/${encodeURIComponent(currentNoteTicker)}/notes`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ notes: textVal || null })
+            body: JSON.stringify({ notes: textVal || null, analysisUrl: urlVal || null })
           });
           const data = await res.json();
 
-          if (data.success) {
+          if (res.ok && data.success) {
             const asset = allAssets.find(x => x.ticker === currentNoteTicker);
             if (asset) {
               asset.notes = data.notes;
+              asset.analysisUrl = data.analysisUrl ?? null;
             }
             renderDesktopTable();
             renderMobileList();
             document.getElementById('assetNoteModal')?.close();
             if (typeof window.showToast === 'function') {
-              window.showToast(data.notes ? `Nota salvata per ${currentNoteTicker}` : `Nota rimossa per ${currentNoteTicker}`);
+              window.showToast((data.notes || data.analysisUrl) ? `Nota/Link salvato per ${currentNoteTicker}` : `Nota/Link rimosso per ${currentNoteTicker}`);
             }
           } else {
             alert('Errore salvataggio nota: ' + (data.error || 'Operazione fallita'));
@@ -2312,26 +2433,27 @@
     if (noteDeleteBtn) {
       noteDeleteBtn.addEventListener('click', async () => {
         if (!currentNoteTicker) return;
-        if (!confirm(`Eliminare la nota di investimento per ${currentNoteTicker}?`)) return;
+        if (!confirm(`Eliminare nota e link di analisi per ${currentNoteTicker}?`)) return;
 
         try {
           const res = await fetch(`/api/analysis/${encodeURIComponent(currentNoteTicker)}/notes`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ notes: null })
+            body: JSON.stringify({ notes: null, analysisUrl: null })
           });
           const data = await res.json();
 
-          if (data.success) {
+          if (res.ok && data.success) {
             const asset = allAssets.find(x => x.ticker === currentNoteTicker);
             if (asset) {
               asset.notes = null;
+              asset.analysisUrl = null;
             }
             renderDesktopTable();
             renderMobileList();
             document.getElementById('assetNoteModal')?.close();
             if (typeof window.showToast === 'function') {
-              window.showToast(`Nota rimossa per ${currentNoteTicker}`);
+              window.showToast(`Nota e link rimossi per ${currentNoteTicker}`);
             }
           } else {
             alert('Errore eliminazione nota: ' + (data.error || 'Operazione fallita'));

@@ -157,6 +157,29 @@
           <input type="text" id="addNameInput" placeholder="es. Nvidia Corp"
             class="w-full px-2.5 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
         </div>
+        <div class="p-2 rounded-lg border border-amber-500/25 bg-amber-50/40 dark:bg-amber-950/20 space-y-1.5">
+          <div class="text-[9px] uppercase font-bold text-amber-700 dark:text-amber-300">🔔 Alert Watchlist BUY / SELL</div>
+          <div class="grid grid-cols-2 gap-1.5">
+            <div>
+              <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Tipo</label>
+              <select id="addAlertTypeInput" class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-gray-900 dark:text-white">
+                <option value="">Nessuno</option>
+                <option value="BUY">🟢 BUY</option>
+                <option value="SELL">🔴 SELL</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Prezzo Rif.</label>
+              <input type="number" step="any" id="addAlertPriceInput" placeholder="es. 120.5"
+                class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+            </div>
+          </div>
+          <div>
+            <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Link Web Analisi (URL)</label>
+            <input type="url" id="addAnalysisUrlInput" placeholder="https://..."
+              class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+          </div>
+        </div>
         <div class="grid grid-cols-2 gap-2">
           <div>
             <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Stop Loss (SL)</label>
@@ -168,6 +191,11 @@
             <input type="number" step="any" id="addTpInput" placeholder="Prezzo target"
               class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
           </div>
+        </div>
+        <div>
+          <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Note Operative</label>
+          <input type="text" id="addNotesInput" placeholder="Note opzionali..."
+            class="w-full px-2.5 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
         </div>
 
         <div class="flex items-center justify-end space-x-2 pt-2 border-t border-gray-200 dark:border-white/10 font-sans">
@@ -194,15 +222,40 @@
       </div>
 
       <form id="editTargetsForm" class="space-y-2.5 font-mono text-xs">
-        <div>
-          <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Stop Loss (SL)</label>
-          <input type="number" step="any" id="editSlInput" placeholder="Lascia vuoto per rimuovere"
-            class="w-full px-2.5 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+        <div class="p-2 rounded-lg border border-amber-500/25 bg-amber-50/40 dark:bg-amber-950/20 space-y-1.5">
+          <div class="text-[9px] uppercase font-bold text-amber-700 dark:text-amber-300">🔔 Alert Watchlist BUY / SELL</div>
+          <div class="grid grid-cols-2 gap-1.5">
+            <div>
+              <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Tipo</label>
+              <select id="editAlertTypeInput" class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+                <option value="">Nessuno</option>
+                <option value="BUY">🟢 BUY</option>
+                <option value="SELL">🔴 SELL</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Prezzo Rif.</label>
+              <input type="number" step="any" id="editAlertPriceInput" placeholder="es. 120.5"
+                class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+            </div>
+          </div>
+          <div>
+            <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Link Web Analisi</label>
+            <input type="url" id="editAnalysisUrlInput" placeholder="https://..."
+              class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+          </div>
         </div>
-        <div>
-          <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Take Profit (TP)</label>
-          <input type="number" step="any" id="editTpInput" placeholder="Lascia vuoto per rimuovere"
-            class="w-full px-2.5 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+        <div class="grid grid-cols-2 gap-2">
+          <div>
+            <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Stop Loss (SL)</label>
+            <input type="number" step="any" id="editSlInput" placeholder="Vuoto=rimuovi"
+              class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+          </div>
+          <div>
+            <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Take Profit (TP)</label>
+            <input type="number" step="any" id="editTpInput" placeholder="Vuoto=rimuovi"
+              class="w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416]">
+          </div>
         </div>
         <div>
           <label class="block text-[9px] uppercase font-bold text-gray-400 mb-0.5">Note</label>
@@ -247,6 +300,11 @@
           <div class="flex items-center justify-between text-[10px] text-gray-400 mt-1 font-mono">
             <span id="noteModalCharCount">0 caratteri</span>
           </div>
+        </div>
+        <div>
+          <label for="noteModalUrl" class="block text-[10px] font-semibold text-gray-600 dark:text-gray-300 mb-1">🔗 Link Web Analisi (URL)</label>
+          <input type="url" id="noteModalUrl" placeholder="https://..."
+            class="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50/50 dark:bg-[#141416] text-gray-900 dark:text-white text-xs font-mono focus:outline-none focus:ring-1 focus:ring-blue-500">
         </div>
 
         <div class="flex items-center justify-between pt-2 border-t border-gray-200 dark:border-white/10">

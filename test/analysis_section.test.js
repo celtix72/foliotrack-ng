@@ -717,4 +717,25 @@ describe('Stock Analysis & Watchlist Section (Analisi, SL/TP & Fundamentals)', (
     assert.ok(analysisJs.includes('data-action="note"'), 'analysis.js must support data-action="note"');
     assert.ok(analysisJs.includes('/api/analysis/${encodeURIComponent(currentNoteTicker)}/notes'), 'analysis.js must call PUT /notes endpoint');
   });
+
+  test('GET /api/analysis/:ticker/fundamentals resolves .MI European tickers (SRG.MI, TRN.MI) despite partial Yahoo quarterly schema', async () => {
+    const yahooFinance = require('../src/services/yahooFinance');
+    const srgFund = await yahooFinance.getFundamentals('SRG.MI');
+    const trnFund = await yahooFinance.getFundamentals('TRN.MI');
+
+    assert.ok(srgFund, 'SRG.MI fundamentals should be resolved');
+    assert.equal(srgFund.ticker, 'SRG.MI');
+    assert.ok(srgFund.sector && srgFund.sector !== 'N/D', 'SRG.MI should return sector');
+    assert.ok(trnFund, 'TRN.MI fundamentals should be resolved');
+    assert.equal(trnFund.ticker, 'TRN.MI');
+    assert.ok(trnFund.sector && trnFund.sector !== 'N/D', 'TRN.MI should return sector');
+
+    const res = await fetch(`${baseUrl}/api/analysis/SRG.MI/fundamentals`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.fundamentals.ticker, 'SRG.MI');
+  });
 });

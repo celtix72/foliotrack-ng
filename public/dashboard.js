@@ -1490,41 +1490,7 @@
         </div>
       `;
 
-      const cardsHtml = alerts.map(a => {
-        const isEarnings = a.type === 'EARNINGS';
-        const typeBadge = isEarnings
-          ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider uppercase bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300">TRIMESTRALE</span>`
-          : `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider uppercase bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300">STACCO DIVIDENDO</span>`;
-
-        const iconBadge = isEarnings
-          ? `<div class="w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 font-bold text-xs shadow-2xs">📊</div>`
-          : `<div class="w-7 h-7 rounded-lg bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 font-bold text-xs shadow-2xs">💰</div>`;
-
-        const cardBorderClass = isEarnings
-          ? 'border-indigo-500/30 bg-indigo-50/40 dark:bg-indigo-950/20 shadow-2xs'
-          : 'border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/20 shadow-2xs';
-
-        return `
-          <div id="alert-card-${a.id}" data-alert-card="${a.id}" class="p-2.5 sm:p-3 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 transition-all duration-300 ${cardBorderClass}">
-            <div class="flex items-start gap-2.5 min-w-0 flex-1">
-              ${iconBadge}
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2 flex-wrap">
-                  ${typeBadge}
-                  <span class="font-mono font-bold text-xs text-gray-900 dark:text-white">${escapeHtml(a.ticker)}</span>
-                  ${a.event_date ? `<span class="text-[10px] font-mono text-gray-400 dark:text-gray-500">${escapeHtml(a.event_date)}</span>` : ''}
-                </div>
-                <h4 class="text-xs font-semibold text-gray-900 dark:text-white mt-0.5 leading-snug">${escapeHtml(a.title)}</h4>
-                <p class="text-[11px] text-gray-600 dark:text-gray-300 font-mono mt-0.5 leading-relaxed">${escapeHtml(a.message)}</p>
-              </div>
-            </div>
-            <button type="button" data-ack-alert="${a.id}" class="shrink-0 self-end sm:self-center px-2.5 py-1 rounded-lg border border-gray-300 dark:border-white/10 bg-white dark:bg-white/10 hover:bg-emerald-50 hover:border-emerald-500/50 dark:hover:bg-emerald-900/30 text-xs font-mono font-medium text-gray-700 dark:text-gray-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-all flex items-center gap-1 active:scale-95 shadow-2xs cursor-pointer" title="Acquisisci e chiudi questa notifica">
-              <span class="text-emerald-600 dark:text-emerald-400 font-bold">✓</span>
-              <span>Acquisisci</span>
-            </button>
-          </div>
-        `;
-      }).join('');
+      const cardsHtml = alerts.map(a => formatDashboardAlertCard(a, { prominent: false })).join('');
 
       return `
         <div class="h-full flex flex-col justify-between">
@@ -5606,6 +5572,128 @@
     updatePortfolioSelectionExclusionUI(portfolios, selectedPortfolioId);
   }
 
+  function sanitizeDashboardHttpUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      return parsed.href;
+    } catch {
+      return null;
+    }
+  }
+
+  function formatDashboardAlertCard(a, opts = {}) {
+    const prominent = Boolean(opts.prominent);
+    const details = (a && a.details && typeof a.details === 'object') ? a.details : {};
+    const isBuy = a.type === 'WATCHLIST_BUY';
+    const isSell = a.type === 'WATCHLIST_SELL';
+    const isWatchlistAlert = isBuy || isSell;
+    const isEarnings = a.type === 'EARNINGS';
+
+    let typeBadge;
+    let iconBadge;
+    let cardBorderClass;
+
+    if (isBuy) {
+      typeBadge = `<span class="px-2 py-0.5 rounded-md text-[10px] font-mono font-extrabold tracking-wider uppercase bg-emerald-600 text-white shadow-xs">🚨 ALERT BUY RAGGIUNTO</span>`;
+      iconBadge = `<div class="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 font-bold text-sm shadow-md animate-pulse">📈</div>`;
+      cardBorderClass = prominent
+        ? 'border-2 border-emerald-500 bg-gradient-to-r from-emerald-50 via-emerald-50/90 to-white dark:from-emerald-950/80 dark:via-emerald-900/35 dark:to-[#111214] shadow-lg ring-2 ring-emerald-500/20'
+        : 'border-emerald-500/50 bg-emerald-50/70 dark:bg-emerald-950/35 shadow-sm';
+    } else if (isSell) {
+      typeBadge = `<span class="px-2 py-0.5 rounded-md text-[10px] font-mono font-extrabold tracking-wider uppercase bg-rose-600 text-white shadow-xs">🚨 ALERT SELL RAGGIUNTO</span>`;
+      iconBadge = `<div class="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 font-bold text-sm shadow-md animate-pulse">📉</div>`;
+      cardBorderClass = prominent
+        ? 'border-2 border-rose-500 bg-gradient-to-r from-rose-50 via-amber-50/80 to-white dark:from-rose-950/80 dark:via-rose-900/35 dark:to-[#111214] shadow-lg ring-2 ring-rose-500/20'
+        : 'border-rose-500/50 bg-rose-50/70 dark:bg-rose-950/35 shadow-sm';
+    } else if (isEarnings) {
+      typeBadge = `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider uppercase bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300">TRIMESTRALE</span>`;
+      iconBadge = `<div class="w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0 font-bold text-xs shadow-2xs">📊</div>`;
+      cardBorderClass = 'border-indigo-500/30 bg-indigo-50/40 dark:bg-indigo-950/20 shadow-2xs';
+    } else {
+      typeBadge = `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold tracking-wider uppercase bg-emerald-100 text-emerald-700 dark:bg-emerald-900/60 dark:text-emerald-300">STACCO DIVIDENDO</span>`;
+      iconBadge = `<div class="w-7 h-7 rounded-lg bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 font-bold text-xs shadow-2xs">💰</div>`;
+      cardBorderClass = 'border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-950/20 shadow-2xs';
+    }
+
+    const safeAnalysisUrl = sanitizeDashboardHttpUrl(details.analysisUrl || a.analysisUrl);
+    const noteText = (details.notes || a.notes || '').trim();
+    const noteHtml = (isWatchlistAlert && noteText && !String(a.message || '').includes(noteText))
+      ? `<p class="text-[11px] font-sans text-gray-700 dark:text-gray-200 mt-1 px-2 py-1 rounded bg-white/70 dark:bg-black/30 border border-gray-200/70 dark:border-white/10">📝 ${escapeHtml(noteText)}</p>`
+      : '';
+
+    const linkButtonsHtml = isWatchlistAlert
+      ? `
+        ${safeAnalysisUrl ? `
+          <a href="${escapeHtml(safeAnalysisUrl)}" target="_blank" rel="noopener noreferrer"
+            class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-mono font-semibold transition flex items-center gap-1 shadow-xs"
+            title="Apri analisi esterna: ${escapeHtml(safeAnalysisUrl)}"
+          >
+            <span>🔗</span>
+            <span>Apri Analisi</span>
+          </a>
+        ` : ''}
+        <a href="/analysis?filter=alerts"
+          class="px-2.5 py-1 rounded-lg border border-gray-300 dark:border-white/15 bg-white/80 dark:bg-white/10 hover:bg-gray-100 dark:hover:bg-white/15 text-[11px] font-mono font-semibold text-gray-800 dark:text-gray-200 transition"
+          title="Vai alla sezione Watchlist & Analisi"
+        >
+          Watchlist
+        </a>
+      `
+      : '';
+
+    return `
+      <div ${prominent ? `id="banner-alert-card-${a.id}"` : `id="alert-card-${a.id}"`} data-alert-card="${a.id}" class="${prominent ? 'p-3 sm:p-3.5 rounded-2xl' : 'p-2.5 sm:p-3 rounded-xl'} border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 transition-all duration-300 ${cardBorderClass}">
+        <div class="flex items-start gap-2.5 min-w-0 flex-1">
+          ${iconBadge}
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              ${typeBadge}
+              <span class="font-mono font-extrabold text-xs sm:text-sm text-gray-900 dark:text-white">${escapeHtml(a.ticker)}</span>
+              ${a.event_date ? `<span class="text-[10px] font-mono text-gray-500 dark:text-gray-400">${escapeHtml(a.event_date)}</span>` : ''}
+            </div>
+            <h4 class="text-xs sm:text-sm font-bold text-gray-900 dark:text-white mt-0.5 leading-snug">${escapeHtml(a.title)}</h4>
+            <p class="text-[11px] text-gray-700 dark:text-gray-200 font-mono mt-0.5 leading-relaxed break-words">${escapeHtml(a.message)}</p>
+            ${noteHtml}
+          </div>
+        </div>
+        <div class="flex items-center flex-wrap gap-1.5 shrink-0 self-end sm:self-center">
+          ${linkButtonsHtml}
+          <button type="button" data-ack-alert="${a.id}" class="px-2.5 py-1 rounded-lg border border-gray-300 dark:border-white/10 bg-white dark:bg-white/10 hover:bg-emerald-50 hover:border-emerald-500/50 dark:hover:bg-emerald-900/30 text-xs font-mono font-medium text-gray-700 dark:text-gray-200 hover:text-emerald-700 dark:hover:text-emerald-300 transition-all flex items-center gap-1 active:scale-95 shadow-2xs cursor-pointer" title="Acquisisci e chiudi questa notifica">
+            <span class="text-emerald-600 dark:text-emerald-400 font-bold">✓</span>
+            <span>Acquisisci</span>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  /**
+   * Renders the prominent top banner on Dashboard Desktop & Mobile when Watchlist BUY/SELL price alerts trigger.
+   */
+  function renderWatchlistAlertBanner() {
+    const bannerEl = document.getElementById('watchlist-alert-banner');
+    if (!bannerEl) return;
+
+    const watchlistAlerts = (cachedAlerts || []).filter(
+      a => a && (a.type === 'WATCHLIST_BUY' || a.type === 'WATCHLIST_SELL')
+    );
+
+    if (watchlistAlerts.length === 0) {
+      bannerEl.innerHTML = '';
+      bannerEl.classList.add('hidden');
+      return;
+    }
+
+    bannerEl.classList.remove('hidden');
+    bannerEl.innerHTML = watchlistAlerts
+      .map(a => formatDashboardAlertCard(a, { prominent: true }))
+      .join('');
+  }
+
   /**
    * Loads earnings & dividend alerts for today and caches them.
    */
@@ -5632,6 +5720,7 @@
     }
 
     syncAlertsWidgetWithGrid();
+    renderWatchlistAlertBanner();
     return cachedAlerts;
   }
 
@@ -5639,6 +5728,7 @@
    * Collapses the alerts widget and removes it from the grid layout so it occupies zero space.
    */
   function collapseAlertsWidget() {
+    renderWatchlistAlertBanner();
     if (!grid || isPerformancePage()) return;
     if (isCustomizing) {
       const bodyEl = document.getElementById('widget-body-alerts');
@@ -5665,6 +5755,7 @@
    * - If populated or customizing: adds/updates widget in grid
    */
   function syncAlertsWidgetWithGrid() {
+    renderWatchlistAlertBanner();
     if (!grid || isPerformancePage()) return;
     if (hiddenWidgets.has('alerts')) return;
 
@@ -5867,6 +5958,7 @@
       const data = await res.json();
       if (data.success) {
         await refreshDashboard(false);
+        await loadDashboardAlerts(true);
         showMarketSyncToast(data);
       }
     } catch (err) {
@@ -5935,6 +6027,7 @@
             if (!cachedAlerts || cachedAlerts.length === 0) {
               collapseAlertsWidget();
             } else {
+              renderWatchlistAlertBanner();
               const bodyEl = document.getElementById('widget-body-alerts');
               if (bodyEl && WIDGET_RENDERERS.alerts) {
                 bodyEl.innerHTML = WIDGET_RENDERERS.alerts();

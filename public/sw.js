@@ -154,7 +154,8 @@ self.addEventListener('push', (event) => {
     data: {
       url: data.url || '/'
     },
-    vibrate: [100, 50, 100],
+    vibrate: data.requireInteraction ? [200, 100, 200, 100, 200] : [100, 50, 100],
+    requireInteraction: Boolean(data.requireInteraction),
     renotify: true
   };
 

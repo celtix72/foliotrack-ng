@@ -2,6 +2,10 @@ const express = require('express');
 const { getDb } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { KNOWN_ASSET_SCHEDULES } = require('../utils/dividendForecast');
+const {
+  evaluateWatchlistAlertTrigger,
+  buildWatchlistAlertContent
+} = require('../utils/watchlistAlerts');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -196,6 +200,55 @@ function evaluateAlertsForUser(userId, db) {
     }
   }
 
+  // ---------------------------------------------------------
+  // C. WATCHLIST BUY / SELL REFERENCE PRICE ALERTS
+  // ---------------------------------------------------------
+  try {
+    const watchlistAlertRows = db.prepare(`
+      SELECT
+        TRIM(UPPER(w.ticker)) as ticker,
+        COALESCE(a.name, w.name, w.ticker) as name,
+        w.alertType,
+        w.alertPrice,
+        w.alertBaselinePrice,
+        w.analysisUrl,
+        w.notes,
+        w.isMonitored,
+        a.currentPrice,
+        COALESCE(a.currency, 'EUR') as currency
+      FROM analysis_watchlist w
+      JOIN assets a ON TRIM(UPPER(w.ticker)) = TRIM(UPPER(a.ticker))
+      WHERE w.alertType IN ('BUY', 'SELL')
+        AND w.alertPrice > 0
+        AND a.currentPrice > 0
+        AND (w.isMonitored IS NULL OR w.isMonitored = 1)
+    `).all();
+
+    for (const row of watchlistAlertRows) {
+      const evalRes = evaluateWatchlistAlertTrigger(
+        row.alertType,
+        row.alertPrice,
+        row.currentPrice,
+        row.alertBaselinePrice
+      );
+      if (evalRes.status !== 'TRIGGERED') continue;
+
+      const built = buildWatchlistAlertContent(row);
+      insertAlertStmt.run(
+        userId,
+        null,
+        built.ticker,
+        built.dashboardType,
+        todayStr,
+        built.title,
+        built.message,
+        JSON.stringify(built.details)
+      );
+    }
+  } catch (wErr) {
+    console.warn('[Alerts Route] Watchlist alert evaluation warning:', wErr.message);
+  }
+
   // Return all unacknowledged alerts for the user
   const activeAlerts = db.prepare(`
     SELECT
@@ -338,17 +391,24 @@ router.post('/test', (req, res) => {
       details
     } = req.body || {};
 
-    const cleanType = String(type).toUpperCase() === 'DIVIDEND' ? 'DIVIDEND' : 'EARNINGS';
+    const allowedTypes = ['EARNINGS', 'DIVIDEND', 'WATCHLIST_BUY', 'WATCHLIST_SELL'];
+    const rawType = String(type).toUpperCase();
+    const cleanType = allowedTypes.includes(rawType) ? rawType : 'EARNINGS';
     const cleanTicker = String(ticker).trim().toUpperCase();
     const eventDate = event_date || new Date().toISOString().split('T')[0];
 
-    const defaultTitle = cleanType === 'DIVIDEND'
-      ? `Stacco Dividendo Oggi: ${cleanTicker}`
-      : `Trimestrale Rilasciata: ${cleanTicker}`;
-
-    const defaultMessage = cleanType === 'DIVIDEND'
-      ? `Oggi è la data di stacco dividendo per ${cleanTicker}.`
-      : `Sono stati pubblicati i risultati trimestrali di ${cleanTicker}.`;
+    let defaultTitle = `Trimestrale Rilasciata: ${cleanTicker}`;
+    let defaultMessage = `Sono stati pubblicati i risultati trimestrali di ${cleanTicker}.`;
+    if (cleanType === 'DIVIDEND') {
+      defaultTitle = `Stacco Dividendo Oggi: ${cleanTicker}`;
+      defaultMessage = `Oggi è la data di stacco dividendo per ${cleanTicker}.`;
+    } else if (cleanType === 'WATCHLIST_BUY') {
+      defaultTitle = `🟢 ALERT BUY Watchlist: ${cleanTicker}`;
+      defaultMessage = `${cleanTicker} ha raggiunto il prezzo di riferimento BUY.`;
+    } else if (cleanType === 'WATCHLIST_SELL') {
+      defaultTitle = `🔴 ALERT SELL Watchlist: ${cleanTicker}`;
+      defaultMessage = `${cleanTicker} ha raggiunto il prezzo di riferimento SELL.`;
+    }
 
     const alertTitle = title || defaultTitle;
     const alertMsg = message || defaultMessage;

@@ -4,6 +4,12 @@ const { getDb } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const yahooFinance = require('../services/yahooFinance');
 const marketService = require('../services/marketService');
+const { checkWatchlistPriceAlerts } = require('../services/notificationService');
+const {
+  normalizeWatchlistAlertType,
+  sanitizeAnalysisUrl,
+  evaluateWatchlistAlertTrigger
+} = require('../utils/watchlistAlerts');
 
 router.use(requireAuth);
 
@@ -124,6 +130,10 @@ router.get('/', async (req, res) => {
           w.name as watchlistName,
           w.stopLoss,
           w.takeProfit,
+          w.alertType,
+          w.alertPrice,
+          w.alertBaselinePrice,
+          w.analysisUrl,
           w.notes,
           w.isMonitored,
           COALESCE(a.name, w.name, w.ticker) as assetName,
@@ -190,6 +200,10 @@ router.get('/', async (req, res) => {
         isMonitored: w ? Boolean(w.isMonitored) : true,
         stopLoss: w && w.stopLoss !== null ? Number(w.stopLoss) : null,
         takeProfit: w && w.takeProfit !== null ? Number(w.takeProfit) : null,
+        alertType: w && w.alertType ? normalizeWatchlistAlertType(w.alertType) : null,
+        alertPrice: w && w.alertPrice !== null && w.alertPrice !== undefined ? Number(w.alertPrice) : null,
+        alertBaselinePrice: w && w.alertBaselinePrice !== null && w.alertBaselinePrice !== undefined ? Number(w.alertBaselinePrice) : null,
+        analysisUrl: w && w.analysisUrl ? w.analysisUrl : null,
         notes: w ? w.notes : null,
         pegRatio: fund && fund.pegRatio !== undefined ? fund.pegRatio : null,
         trailingPE: fund && fund.trailingPE !== undefined ? fund.trailingPE : null
@@ -219,6 +233,10 @@ router.get('/', async (req, res) => {
           isMonitored: Boolean(w.isMonitored),
           stopLoss: w.stopLoss !== null ? Number(w.stopLoss) : null,
           takeProfit: w.takeProfit !== null ? Number(w.takeProfit) : null,
+          alertType: w.alertType ? normalizeWatchlistAlertType(w.alertType) : null,
+          alertPrice: w.alertPrice !== null && w.alertPrice !== undefined ? Number(w.alertPrice) : null,
+          alertBaselinePrice: w.alertBaselinePrice !== null && w.alertBaselinePrice !== undefined ? Number(w.alertBaselinePrice) : null,
+          analysisUrl: w.analysisUrl || null,
           notes: w.notes || null,
           pegRatio: fund && fund.pegRatio !== undefined ? fund.pegRatio : null,
           trailingPE: fund && fund.trailingPE !== undefined ? fund.trailingPE : null
@@ -250,11 +268,21 @@ router.get('/', async (req, res) => {
         }
       }
 
+      // Watchlist BUY/SELL Alert status
+      const alertEval = evaluateWatchlistAlertTrigger(
+        item.alertType,
+        item.alertPrice,
+        p,
+        item.alertBaselinePrice
+      );
+
       return {
         ...item,
         variations,
         slStatus,
-        tpStatus
+        tpStatus,
+        alertStatus: alertEval.status,
+        alertDirection: alertEval.direction
       };
     });
 
@@ -277,6 +305,8 @@ router.get('/', async (req, res) => {
       monitoredCount: assets.filter(x => x.isMonitored).length,
       slTriggeredCount: assets.filter(x => x.slStatus === 'TRIGGERED').length,
       tpReachedCount: assets.filter(x => x.tpStatus === 'REACHED').length,
+      watchlistAlertTriggeredCount: assets.filter(x => x.alertStatus === 'TRIGGERED').length,
+      alertsActiveCount: assets.filter(x => x.slStatus !== 'NORMAL' || x.tpStatus !== 'NORMAL' || x.alertStatus !== 'NORMAL').length,
       gainers1mCount: assets.filter(x => x.variations['1M'] !== null && x.variations['1M'] > 0).length,
       gainers1yCount: assets.filter(x => x.variations['1Y'] !== null && x.variations['1Y'] > 0).length
     };
@@ -380,11 +410,60 @@ router.get('/:ticker/fundamentals', async (req, res) => {
 });
 
 /**
+ * Validates and normalizes target SL/TP, BUY/SELL alert fields, and optional analysis URL.
+ */
+function parseWatchlistAlertPayload(body = {}, currentPrice = null) {
+  const slVal = body.stopLoss !== undefined && body.stopLoss !== null && body.stopLoss !== '' ? parseFloat(body.stopLoss) : null;
+  const tpVal = body.takeProfit !== undefined && body.takeProfit !== null && body.takeProfit !== '' ? parseFloat(body.takeProfit) : null;
+
+  const hasAlertTypeInput = body.alertType !== undefined && body.alertType !== null && String(body.alertType).trim() !== '';
+  const alertType = hasAlertTypeInput ? normalizeWatchlistAlertType(body.alertType) : null;
+  if (hasAlertTypeInput && !alertType) {
+    return { error: 'Tipo alert non valido. Valori ammessi: BUY o SELL.' };
+  }
+
+  const hasAlertPriceInput = body.alertPrice !== undefined && body.alertPrice !== null && String(body.alertPrice).trim() !== '';
+  const parsedAlertPrice = hasAlertPriceInput ? parseFloat(body.alertPrice) : null;
+
+  if (alertType && (!isFinite(parsedAlertPrice) || parsedAlertPrice <= 0)) {
+    return { error: `Inserisci un prezzo di riferimento valido (> 0) per l'alert ${alertType}.` };
+  }
+  if (!alertType && hasAlertPriceInput && isFinite(parsedAlertPrice) && parsedAlertPrice > 0) {
+    return { error: 'Seleziona il tipo di alert (BUY o SELL) per il prezzo di riferimento inserito.' };
+  }
+
+  let cleanUrl;
+  if (body.analysisUrl !== undefined) {
+    const rawUrl = body.analysisUrl === null ? '' : String(body.analysisUrl).trim();
+    if (rawUrl.length > 0) {
+      cleanUrl = sanitizeAnalysisUrl(rawUrl);
+      if (!cleanUrl) {
+        return { error: 'Link web analisi non valido. Usa un URL http:// o https://.' };
+      }
+    } else {
+      cleanUrl = null;
+    }
+  }
+
+  const curNum = Number(currentPrice);
+  const baseline = alertType && parsedAlertPrice > 0 && isFinite(curNum) && curNum > 0 ? curNum : null;
+
+  return {
+    slVal: isFinite(slVal) ? slVal : null,
+    tpVal: isFinite(tpVal) ? tpVal : null,
+    alertType,
+    alertPrice: alertType ? parsedAlertPrice : null,
+    alertBaselinePrice: baseline,
+    analysisUrl: cleanUrl
+  };
+}
+
+/**
  * POST /api/analysis/watchlist
- * Adds or tracks a new stock in the analysis section with optional SL/TP.
+ * Adds or tracks a new stock in the analysis section with optional SL/TP, BUY/SELL alert, notes, and analysis link.
  */
 router.post('/watchlist', async (req, res) => {
-  const { ticker, name, stopLoss, takeProfit, notes } = req.body || {};
+  const { ticker, name, notes } = req.body || {};
   const cleanTicker = (ticker || '').trim().toUpperCase();
 
   if (!cleanTicker) {
@@ -405,6 +484,11 @@ router.post('/watchlist', async (req, res) => {
       }
     }
 
+    const parsed = parseWatchlistAlertPayload(req.body || {}, existingAsset?.currentPrice);
+    if (parsed.error) {
+      return res.status(400).json({ success: false, error: parsed.error });
+    }
+
     // Ensure historical quotes are loaded for 1W/1M/3M/1Y/3Y
     try {
       const quotesCount = db.prepare('SELECT COUNT(*) as c FROM asset_quotes WHERE ticker = ?').get(cleanTicker).c;
@@ -415,28 +499,49 @@ router.post('/watchlist', async (req, res) => {
       console.warn('[Analysis Watchlist] Historical quotes warning:', hErr.message);
     }
 
-    const slVal = stopLoss !== undefined && stopLoss !== null && stopLoss !== '' ? parseFloat(stopLoss) : null;
-    const tpVal = takeProfit !== undefined && takeProfit !== null && takeProfit !== '' ? parseFloat(takeProfit) : null;
     const finalName = name || existingAsset?.name || cleanTicker;
+    const cleanNotes = (notes && typeof notes === 'string' && notes.trim()) ? notes.trim() : null;
 
     db.prepare(`
-      INSERT INTO analysis_watchlist (ticker, name, stopLoss, takeProfit, notes, isMonitored, updatedAt)
-      VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
+      INSERT INTO analysis_watchlist (ticker, name, stopLoss, takeProfit, alertType, alertPrice, alertBaselinePrice, analysisUrl, notes, isMonitored, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
       ON CONFLICT(ticker) DO UPDATE SET
         name = COALESCE(excluded.name, analysis_watchlist.name),
         stopLoss = excluded.stopLoss,
         takeProfit = excluded.takeProfit,
-        notes = excluded.notes,
+        alertType = excluded.alertType,
+        alertPrice = excluded.alertPrice,
+        alertBaselinePrice = excluded.alertBaselinePrice,
+        analysisUrl = COALESCE(excluded.analysisUrl, analysis_watchlist.analysisUrl),
+        notes = COALESCE(excluded.notes, analysis_watchlist.notes),
         isMonitored = 1,
         updatedAt = datetime('now')
-    `).run(cleanTicker, finalName, slVal, tpVal, notes || null);
+    `).run(
+      cleanTicker,
+      finalName,
+      parsed.slVal,
+      parsed.tpVal,
+      parsed.alertType,
+      parsed.alertPrice,
+      parsed.alertBaselinePrice,
+      parsed.analysisUrl !== undefined ? parsed.analysisUrl : null,
+      cleanNotes
+    );
+
+    if (parsed.alertType && parsed.alertPrice > 0) {
+      checkWatchlistPriceAlerts(req.user?.id || 1).catch(() => {});
+    }
 
     res.status(201).json({
       success: true,
       ticker: cleanTicker,
       name: finalName,
-      stopLoss: slVal,
-      takeProfit: tpVal
+      stopLoss: parsed.slVal,
+      takeProfit: parsed.tpVal,
+      alertType: parsed.alertType,
+      alertPrice: parsed.alertPrice,
+      analysisUrl: parsed.analysisUrl !== undefined ? parsed.analysisUrl : null,
+      notes: cleanNotes
     });
   } catch (err) {
     console.error('[Analysis Watchlist Post Error]', err);
@@ -446,43 +551,75 @@ router.post('/watchlist', async (req, res) => {
 
 /**
  * PUT /api/analysis/:ticker/targets
- * Updates Stop Loss and Take Profit levels for an equity asset.
+ * Updates Stop Loss, Take Profit, BUY/SELL alert, analysis link, and notes for an equity asset.
  */
 router.put('/:ticker/targets', async (req, res) => {
   const ticker = (req.params.ticker || '').trim().toUpperCase();
-  const { stopLoss, takeProfit, notes } = req.body || {};
+  const { notes } = req.body || {};
 
   if (!ticker) {
     return res.status(400).json({ success: false, error: 'Ticker obbligatorio' });
   }
 
-  const slVal = stopLoss !== undefined && stopLoss !== null && stopLoss !== '' ? parseFloat(stopLoss) : null;
-  const tpVal = takeProfit !== undefined && takeProfit !== null && takeProfit !== '' ? parseFloat(takeProfit) : null;
-
   try {
     const db = getDb();
-    const asset = db.prepare('SELECT name FROM assets WHERE ticker = ?').get(ticker);
+    const asset = db.prepare('SELECT name, currentPrice FROM assets WHERE ticker = ?').get(ticker);
+    const existingW = db.prepare('SELECT analysisUrl, notes FROM analysis_watchlist WHERE ticker = ?').get(ticker);
     const assetName = asset?.name || ticker;
 
+    const parsed = parseWatchlistAlertPayload(req.body || {}, asset?.currentPrice);
+    if (parsed.error) {
+      return res.status(400).json({ success: false, error: parsed.error });
+    }
+
+    const nextAnalysisUrl = parsed.analysisUrl !== undefined
+      ? parsed.analysisUrl
+      : (existingW?.analysisUrl || null);
+    const nextNotes = notes !== undefined
+      ? (notes && typeof notes === 'string' && notes.trim() ? notes.trim() : null)
+      : (existingW?.notes || null);
+
     db.prepare(`
-      INSERT INTO analysis_watchlist (ticker, name, stopLoss, takeProfit, notes, isMonitored, updatedAt)
-      VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
+      INSERT INTO analysis_watchlist (ticker, name, stopLoss, takeProfit, alertType, alertPrice, alertBaselinePrice, analysisUrl, notes, isMonitored, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
       ON CONFLICT(ticker) DO UPDATE SET
         stopLoss = excluded.stopLoss,
         takeProfit = excluded.takeProfit,
-        notes = COALESCE(excluded.notes, analysis_watchlist.notes),
+        alertType = excluded.alertType,
+        alertPrice = excluded.alertPrice,
+        alertBaselinePrice = excluded.alertBaselinePrice,
+        analysisUrl = excluded.analysisUrl,
+        notes = excluded.notes,
         updatedAt = datetime('now')
-    `).run(ticker, assetName, slVal, tpVal, notes !== undefined ? notes : null);
+    `).run(
+      ticker,
+      assetName,
+      parsed.slVal,
+      parsed.tpVal,
+      parsed.alertType,
+      parsed.alertPrice,
+      parsed.alertBaselinePrice,
+      nextAnalysisUrl,
+      nextNotes
+    );
+
+    if (parsed.alertType && parsed.alertPrice > 0) {
+      checkWatchlistPriceAlerts(req.user?.id || 1).catch(() => {});
+    }
 
     res.json({
       success: true,
       ticker,
-      stopLoss: slVal,
-      takeProfit: tpVal
+      stopLoss: parsed.slVal,
+      takeProfit: parsed.tpVal,
+      alertType: parsed.alertType,
+      alertPrice: parsed.alertPrice,
+      analysisUrl: nextAnalysisUrl,
+      notes: nextNotes
     });
   } catch (err) {
     console.error('[Analysis Targets PUT Error]', err);
-    res.status(500).json({ success: false, error: 'Errore aggiornamento target SL/TP: ' + err.message });
+    res.status(500).json({ success: false, error: 'Errore aggiornamento target e alert: ' + err.message });
   }
 });
 
@@ -538,8 +675,8 @@ router.put('/:ticker/monitoring', async (req, res) => {
 
 /**
  * PUT /api/analysis/:ticker/notes
- * Updates investment notes for an asset in analysis_watchlist.
- * Supports adding, updating, or clearing (null) the note.
+ * Updates investment notes and optional external analysis link for an asset in analysis_watchlist.
+ * Supports adding, updating, or clearing (null).
  */
 router.put('/:ticker/notes', async (req, res) => {
   const ticker = (req.params.ticker || '').trim().toUpperCase();
@@ -552,24 +689,41 @@ router.put('/:ticker/notes', async (req, res) => {
     ? rawNotes.trim()
     : null;
 
+  const hasUrlParam = req.body && req.body.analysisUrl !== undefined;
+  let nextUrlParam;
+  if (hasUrlParam) {
+    const rawUrl = req.body.analysisUrl === null ? '' : String(req.body.analysisUrl).trim();
+    if (rawUrl.length > 0) {
+      nextUrlParam = sanitizeAnalysisUrl(rawUrl);
+      if (!nextUrlParam) {
+        return res.status(400).json({ success: false, error: 'Link web analisi non valido. Usa un URL http:// o https://.' });
+      }
+    } else {
+      nextUrlParam = null;
+    }
+  }
+
   try {
     const db = getDb();
-    const existing = db.prepare('SELECT name, stopLoss, takeProfit, isMonitored FROM analysis_watchlist WHERE ticker = ?').get(ticker);
+    const existing = db.prepare('SELECT name, stopLoss, takeProfit, analysisUrl, isMonitored FROM analysis_watchlist WHERE ticker = ?').get(ticker);
     const asset = db.prepare('SELECT name FROM assets WHERE ticker = ?').get(ticker);
     const assetName = existing?.name || asset?.name || ticker;
+    const finalUrl = hasUrlParam ? nextUrlParam : (existing?.analysisUrl || null);
 
     db.prepare(`
-      INSERT INTO analysis_watchlist (ticker, name, notes, isMonitored, updatedAt)
-      VALUES (?, ?, ?, 1, datetime('now'))
+      INSERT INTO analysis_watchlist (ticker, name, notes, analysisUrl, isMonitored, updatedAt)
+      VALUES (?, ?, ?, ?, 1, datetime('now'))
       ON CONFLICT(ticker) DO UPDATE SET
         notes = excluded.notes,
+        analysisUrl = excluded.analysisUrl,
         updatedAt = datetime('now')
-    `).run(ticker, assetName, cleanNotes);
+    `).run(ticker, assetName, cleanNotes, finalUrl);
 
     res.json({
       success: true,
       ticker,
-      notes: cleanNotes
+      notes: cleanNotes,
+      analysisUrl: finalUrl
     });
   } catch (err) {
     console.error('[Analysis Notes PUT Error]', err);
@@ -613,10 +767,10 @@ router.delete('/watchlist/:ticker', async (req, res) => {
     `).get(...checkParams).c > 0;
 
     if (isInPortfolio) {
-      // If it is in portfolio, do not delete from the view, simply clear SL/TP and monitored flag
+      // If it is in portfolio, do not delete from the view, simply clear SL/TP, alert and monitored flag
       db.prepare(`
         UPDATE analysis_watchlist
-        SET isMonitored = 0, stopLoss = NULL, takeProfit = NULL, updatedAt = datetime('now')
+        SET isMonitored = 0, stopLoss = NULL, takeProfit = NULL, alertType = NULL, alertPrice = NULL, alertBaselinePrice = NULL, updatedAt = datetime('now')
         WHERE ticker = ?
       `).run(ticker);
     } else {

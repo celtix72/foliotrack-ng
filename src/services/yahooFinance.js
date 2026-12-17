@@ -2,8 +2,22 @@ const yfModule = require('yahoo-finance2');
 const YahooFinance = yfModule.default || yfModule.YahooFinance || yfModule;
 
 const yahooFinance = typeof YahooFinance === 'function'
-  ? new YahooFinance({ suppressNotices: ['yahooSurvey'] })
+  ? new YahooFinance({ suppressNotices: ['yahooSurvey'], validation: { logErrors: false } })
   : YahooFinance;
+
+function toIsoDateStr(value) {
+  if (!value) return null;
+  try {
+    const d = value instanceof Date
+      ? value
+      : (typeof value === 'number'
+        ? new Date(value < 1e11 ? value * 1000 : value)
+        : new Date(value));
+    return isNaN(d.getTime()) ? null : d.toISOString().split('T')[0];
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Maps Yahoo Finance quoteType to FolioTrack ASSET_TYPES.
@@ -138,7 +152,7 @@ async function getQuote(symbol) {
   const cleanSymbol = symbol.trim().toUpperCase();
 
   try {
-    const q = await yahooFinance.quote(cleanSymbol);
+    const q = await yahooFinance.quote(cleanSymbol, {}, { validateResult: false });
     if (!q || q.regularMarketPrice === undefined || q.regularMarketPrice === null) {
       return null;
     }
@@ -251,7 +265,7 @@ async function getHistorical(symbol, period1 = '2023-01-01', interval = '1d') {
     const res = await yahooFinance.chart(cleanSymbol, {
       period1,
       interval
-    });
+    }, { validateResult: false });
 
     const quotes = res && res.quotes ? res.quotes : [];
     return quotes
@@ -277,26 +291,55 @@ async function getHistorical(symbol, period1 = '2023-01-01', interval = '1d') {
  * @param {string} symbol
  * @returns {Promise<object|null>}
  */
+async function fetchQuoteSummaryRelaxed(cleanSymbol) {
+  const fullModules = [
+    'price',
+    'summaryDetail',
+    'defaultKeyStatistics',
+    'financialData',
+    'assetProfile',
+    'recommendationTrend',
+    'earnings',
+    'earningsHistory',
+    'calendarEvents'
+  ];
+
+  // yahoo-finance2 rejects partial European/Italian filings (e.g. SRG.MI, TRN.MI missing surprisePct/reportedDate)
+  // under strict schema validation unless validateResult is disabled.
+  try {
+    const summary = await yahooFinance.quoteSummary(cleanSymbol, { modules: fullModules }, { validateResult: false });
+    if (summary) return summary;
+  } catch (fullErr) {
+    if (fullErr && fullErr.result) return fullErr.result;
+  }
+
+  const coreModules = ['price', 'summaryDetail', 'defaultKeyStatistics', 'financialData', 'assetProfile', 'calendarEvents'];
+  try {
+    const summary = await yahooFinance.quoteSummary(cleanSymbol, { modules: coreModules }, { validateResult: false });
+    if (summary) return summary;
+  } catch (coreErr) {
+    if (coreErr && coreErr.result) return coreErr.result;
+  }
+
+  return null;
+}
+
+/**
+ * Fetches comprehensive fundamental analysis data for a given equity from Yahoo Finance.
+ *
+ * @param {string} symbol
+ * @returns {Promise<object|null>}
+ */
 async function getFundamentals(symbol) {
   if (!symbol) return null;
   const cleanSymbol = symbol.trim().toUpperCase();
 
   try {
-    const summary = await yahooFinance.quoteSummary(cleanSymbol, {
-      modules: [
-        'summaryDetail',
-        'defaultKeyStatistics',
-        'financialData',
-        'assetProfile',
-        'recommendationTrend',
-        'earnings',
-        'earningsHistory',
-        'calendarEvents'
-      ]
-    });
+    const summary = await fetchQuoteSummaryRelaxed(cleanSymbol);
 
     if (!summary) return null;
 
+    const pr = summary.price || {};
     const sd = summary.summaryDetail || {};
     const ks = summary.defaultKeyStatistics || {};
     const fd = summary.financialData || {};
@@ -307,7 +350,7 @@ async function getFundamentals(symbol) {
 
     let dividendYield = 0.0;
     const cleanUpper = cleanSymbol.toUpperCase();
-    const curPrice = fd.currentPrice || sd.regularMarketPrice || 0;
+    const curPrice = fd.currentPrice || sd.regularMarketPrice || pr.regularMarketPrice || 0;
     if (cleanUpper === 'PYPL' || cleanUpper === 'NEXI.MI') {
       dividendYield = 0.0;
     } else if (cleanUpper === 'NOV.DE') {
@@ -322,15 +365,22 @@ async function getFundamentals(symbol) {
     // 1. Dati Ultima Trimestrale (Latest Earnings & Quarterly Financials)
     const qEarnings = earn.earningsChart?.quarterly || [];
     const qFinancials = earn.financialsChart?.quarterly || [];
-    const lastQEarnings = qEarnings.length ? qEarnings[qEarnings.length - 1] : null;
+    const reportedQEarnings = qEarnings.filter(q => q && q.actual !== undefined && q.actual !== null && isFinite(Number(q.actual)));
+    const lastQEarnings = reportedQEarnings.length
+      ? reportedQEarnings[reportedQEarnings.length - 1]
+      : (qEarnings.length ? qEarnings[qEarnings.length - 1] : null);
     const lastQFin = qFinancials.length ? qFinancials[qFinancials.length - 1] : null;
 
     let latestQuarter = null;
     if (lastQEarnings || lastQFin) {
-      const epsActual = lastQEarnings?.actual !== undefined ? lastQEarnings.actual : null;
-      const epsEstimate = lastQEarnings?.estimate !== undefined ? lastQEarnings.estimate : null;
+      const epsActual = (lastQEarnings?.actual !== undefined && lastQEarnings?.actual !== null && isFinite(Number(lastQEarnings.actual)))
+        ? Number(lastQEarnings.actual)
+        : null;
+      const epsEstimate = (lastQEarnings?.estimate !== undefined && lastQEarnings?.estimate !== null && isFinite(Number(lastQEarnings.estimate)))
+        ? Number(lastQEarnings.estimate)
+        : null;
       let surprisePct = null;
-      if (lastQEarnings?.surprisePct !== undefined && lastQEarnings.surprisePct !== null) {
+      if (lastQEarnings?.surprisePct !== undefined && lastQEarnings.surprisePct !== null && isFinite(Number(lastQEarnings.surprisePct))) {
         surprisePct = Number(lastQEarnings.surprisePct);
       } else if (epsActual !== null && epsEstimate !== null && epsEstimate !== 0) {
         surprisePct = Number((((epsActual - epsEstimate) / Math.abs(epsEstimate)) * 100).toFixed(2));
@@ -339,15 +389,10 @@ async function getFundamentals(symbol) {
       const nextEarningsDates = earn.earningsChart?.earningsDate || cal.earnings?.earningsDate || [];
       const rawNextDate = nextEarningsDates.length ? nextEarningsDates[0] : null;
 
-      const toIsoDateStr = (d) => {
-        if (!d) return null;
-        try {
-          const dt = new Date(d);
-          return isNaN(dt.getTime()) ? null : dt.toISOString().split('T')[0];
-        } catch {
-          return null;
-        }
-      };
+      const rawDiff = lastQEarnings?.difference;
+      const epsDifference = (rawDiff !== undefined && rawDiff !== null && isFinite(Number(rawDiff)))
+        ? Number(rawDiff)
+        : (epsActual !== null && epsEstimate !== null ? Number((epsActual - epsEstimate).toFixed(3)) : null);
 
       latestQuarter = {
         quarter: lastQEarnings?.date || lastQFin?.date || 'N/D',
@@ -356,7 +401,7 @@ async function getFundamentals(symbol) {
         reportedDate: toIsoDateStr(lastQEarnings?.reportedDate),
         epsActual,
         epsEstimate,
-        epsDifference: lastQEarnings?.difference !== undefined ? Number(lastQEarnings.difference) : (epsActual !== null && epsEstimate !== null ? Number((epsActual - epsEstimate).toFixed(3)) : null),
+        epsDifference,
         surprisePercent: surprisePct,
         revenue: lastQFin?.revenue || null,
         earnings: lastQFin?.earnings || null,
@@ -386,7 +431,7 @@ async function getFundamentals(symbol) {
       const chartRes = await yahooFinance.chart(cleanSymbol, {
         period1: fiveYearsAgo.toISOString().split('T')[0],
         interval: '1mo'
-      });
+      }, { validateResult: false });
       chartQuotes = chartRes?.quotes || [];
     } catch (chartErr) {
       // Graceful fallback if chart is not available
@@ -400,7 +445,7 @@ async function getFundamentals(symbol) {
         return d.getFullYear() === y.date && (d.getMonth() === 11 || d.getMonth() === 10 || d.getMonth() === 9);
       }) || chartQuotes.find(q => new Date(q.date).getFullYear() === y.date);
 
-      if (match && shares && y.earnings && y.earnings > 0) {
+      if (match && typeof match.close === 'number' && isFinite(match.close) && shares && y.earnings && y.earnings > 0) {
         const eps = y.earnings / shares;
         if (eps > 0) {
           const pe = Number((match.close / eps).toFixed(1));
@@ -452,7 +497,8 @@ async function getFundamentals(symbol) {
 
     return {
       ticker: cleanSymbol,
-      companyName: ap.longName || ap.shortName || cleanSymbol,
+      companyName: pr.longName || pr.shortName || ap.longName || ap.shortName || cleanSymbol,
+      currency: pr.currency || sd.currency || fd.financialCurrency || null,
       sector: ap.sector || 'N/D',
       industry: ap.industry || 'N/D',
       country: ap.country || 'N/D',
@@ -499,8 +545,8 @@ async function getFundamentals(symbol) {
       dividendYield: dividendYield > 0 ? dividendYield : null,
       payoutRatio: sd.payoutRatio ? (sd.payoutRatio * 100) : null,
       fiveYearAvgDividendYield: sd.fiveYearAvgDividendYield || null,
-      exDividendDate: cal.exDividendDate ? new Date(cal.exDividendDate).toISOString().split('T')[0] : (sd.exDividendDate ? new Date(sd.exDividendDate).toISOString().split('T')[0] : null),
-      dividendDate: cal.dividendDate ? new Date(cal.dividendDate).toISOString().split('T')[0] : null,
+      exDividendDate: toIsoDateStr(cal.exDividendDate) || toIsoDateStr(sd.exDividendDate),
+      dividendDate: toIsoDateStr(cal.dividendDate),
       beta: sd.beta || ks.beta || null,
       fiftyTwoWeekHigh: sd.fiftyTwoWeekHigh || null,
       fiftyTwoWeekLow: sd.fiftyTwoWeekLow || null,
@@ -509,7 +555,7 @@ async function getFundamentals(symbol) {
       sharesOutstanding: ks.sharesOutstanding || null,
 
       // Analyst Consensus & Price Targets
-      currentPrice: fd.currentPrice || sd.regularMarketPrice || null,
+      currentPrice: curPrice || null,
       targetMeanPrice: fd.targetMeanPrice || null,
       targetHighPrice: fd.targetHighPrice || null,
       targetLowPrice: fd.targetLowPrice || null,
@@ -752,7 +798,7 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
       try {
         const summary = await yahooFinance.quoteSummary(cleanSymbol, {
           modules: ['assetProfile', 'fundProfile', 'summaryProfile']
-        });
+        }, { validateResult: false });
         ap = summary?.assetProfile || summary?.summaryProfile;
       } catch (err) {
         // If symbol with exchange failed (e.g. AHLA.DE -> BABA or MU.MI -> MU)
@@ -761,7 +807,7 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
           try {
             const sum2 = await yahooFinance.quoteSummary(baseSym, {
               modules: ['assetProfile', 'summaryProfile']
-            });
+            }, { validateResult: false });
             ap = sum2?.assetProfile || sum2?.summaryProfile;
           } catch {}
         }

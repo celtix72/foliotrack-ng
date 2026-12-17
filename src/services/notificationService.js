@@ -1,9 +1,14 @@
 const { getDb, getSetting, setSetting } = require('../db');
 const pushService = require('./pushService');
 const { recalculatePortfolio } = require('../routes/portfolios');
+const {
+  evaluateWatchlistAlertTrigger,
+  buildWatchlistAlertContent
+} = require('../utils/watchlistAlerts');
 
 // In-memory cache for asset alert triggers during the trading day to prevent notification fatigue
 const notifiedAssetsCache = new Map(); // key: `${todayStr}_${userId}_${ticker}` -> lastNotifiedPercent
+const notifiedWatchlistAlertsCache = new Set(); // key: `${todayStr}_${userId}_${ticker}_${signal}_${alertPrice}`
 
 /**
  * Checks whether European/US financial markets are open based on Rome CET/CEST time.
@@ -569,6 +574,120 @@ async function checkAssetChangeNotifications(userId, now = new Date()) {
 }
 
 /**
+ * Evaluates Watchlist BUY/SELL reference price alerts for a user, persists unacknowledged
+ * dashboard alerts (`WATCHLIST_BUY` / `WATCHLIST_SELL`), and dispatches prominent
+ * smartphone Web Push notifications when a price threshold is reached.
+ *
+ * @param {number} userId
+ * @param {Date} [now=new Date()]
+ * @returns {Promise<{checked: number, triggered: Array}>}
+ */
+async function checkWatchlistPriceAlerts(userId, now = new Date()) {
+  const db = getDb();
+
+  let todayStr = '';
+  try {
+    todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(now);
+  } catch {
+    todayStr = now.toISOString().split('T')[0];
+  }
+
+  let rows = [];
+  try {
+    rows = db.prepare(`
+      SELECT
+        TRIM(UPPER(w.ticker)) as ticker,
+        COALESCE(a.name, w.name, w.ticker) as name,
+        w.alertType,
+        w.alertPrice,
+        w.alertBaselinePrice,
+        w.analysisUrl,
+        w.notes,
+        w.isMonitored,
+        a.currentPrice,
+        COALESCE(a.currency, 'EUR') as currency
+      FROM analysis_watchlist w
+      JOIN assets a ON TRIM(UPPER(w.ticker)) = TRIM(UPPER(a.ticker))
+      WHERE w.alertType IN ('BUY', 'SELL')
+        AND w.alertPrice > 0
+        AND a.currentPrice > 0
+        AND (a.dataSource IS NULL OR a.dataSource != 'DELISTED')
+        AND (w.isMonitored IS NULL OR w.isMonitored = 1)
+    `).all();
+  } catch (err) {
+    console.warn('[Notification] Watchlist price alert query warning:', err.message);
+    return { checked: 0, triggered: [] };
+  }
+
+  // Prune stale cache keys from previous days
+  const todayPrefix = `${todayStr}_`;
+  for (const k of notifiedWatchlistAlertsCache.values()) {
+    if (!k.startsWith(todayPrefix)) {
+      notifiedWatchlistAlertsCache.delete(k);
+    }
+  }
+
+  const insertAlertStmt = db.prepare(`
+    INSERT OR IGNORE INTO dashboard_alerts (
+      user_id, portfolio_id, ticker, type, event_date, title, message, details, is_acknowledged, created_at
+    ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, 0, datetime('now'))
+  `);
+
+  const triggered = [];
+
+  for (const row of rows) {
+    const evalRes = evaluateWatchlistAlertTrigger(
+      row.alertType,
+      row.alertPrice,
+      row.currentPrice,
+      row.alertBaselinePrice
+    );
+    if (evalRes.status !== 'TRIGGERED') continue;
+
+    const built = buildWatchlistAlertContent(row);
+
+    // Ensure prominent Dashboard Alert row exists (idempotent via UNIQUE(user_id, ticker, type, event_date))
+    try {
+      insertAlertStmt.run(
+        userId,
+        built.ticker,
+        built.dashboardType,
+        todayStr,
+        built.title,
+        built.message,
+        JSON.stringify(built.details)
+      );
+    } catch (dbErr) {
+      console.warn('[Notification] Dashboard alert insert warning:', dbErr.message);
+    }
+
+    const cacheKey = `${todayStr}_${userId}_${built.ticker}_${built.signal}_${Number(row.alertPrice)}`;
+    if (notifiedWatchlistAlertsCache.has(cacheKey)) {
+      continue;
+    }
+
+    try {
+      await pushService.sendPushNotification(userId, built.pushPayload);
+      notifiedWatchlistAlertsCache.add(cacheKey);
+      triggered.push({
+        ticker: built.ticker,
+        signal: built.signal,
+        referencePrice: Number(row.alertPrice),
+        currentPrice: Number(row.currentPrice),
+        analysisUrl: built.details.analysisUrl
+      });
+    } catch (err) {
+      console.warn(`[Notification] Error sending BUY/SELL push for ${built.ticker}:`, err.message);
+    }
+  }
+
+  return {
+    checked: rows.length,
+    triggered
+  };
+}
+
+/**
  * Calculates current aggregate portfolio totals for a user, perfectly matching GET /api/portfolios on the dashboard.
  * Sums all portfolios accessible by the user with (include_in_totals = 1 OR include_in_totals IS NULL).
  *
@@ -873,6 +992,7 @@ module.exports = {
   saveNotificationSettings,
   checkMarketOpenNotification,
   checkAssetChangeNotifications,
+  checkWatchlistPriceAlerts,
   checkPortfolioChangeNotification,
   sendTestNotification,
   getUserPortfolioTotals,
