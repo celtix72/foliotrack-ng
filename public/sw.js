@@ -3,7 +3,7 @@
  * Handles offline caching, PWA installability criteria, and native Web Push Notifications.
  */
 
-const CACHE_NAME = 'foliotrack-pwa-v3';
+const CACHE_NAME = 'foliotrack-pwa-v4';
 
 // Core static assets to pre-cache on install (exclude authenticated HTML views)
 const PRECACHE_ASSETS = [
@@ -92,7 +92,7 @@ self.addEventListener('fetch', (event) => {
   const isAppScriptOrStyle = (url.pathname.endsWith('.js') || url.pathname.endsWith('.css')) && !url.pathname.startsWith('/vendor/');
   if (isAppScriptOrStyle) {
     event.respondWith(
-      fetch(req).then((networkRes) => {
+      fetch(req, { cache: 'no-cache' }).then((networkRes) => {
         if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
           const resClone = networkRes.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, resClone));
