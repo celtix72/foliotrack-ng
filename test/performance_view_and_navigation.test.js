@@ -173,10 +173,10 @@ describe('Performance Menu & Dedicated Multi-Period Views', () => {
     assert.equal(api.PERFORMANCE_DESKTOP_LAYOUT.length, 8);
     assert.equal(api.PERFORMANCE_MOBILE_LAYOUT.length, 8);
 
-    // Verify Dashboard desktop & mobile layout lengths (27 - 8 = 19)
-    assert.equal(api.DASHBOARD_DESKTOP_LAYOUT.length, 19);
-    assert.equal(api.DASHBOARD_MOBILE_LAYOUT.length, 19);
-    assert.equal(api.WIDGET_DEFINITIONS.length, 27);
+    // Verify Dashboard desktop & mobile layout lengths (28 - 8 = 20)
+    assert.equal(api.DASHBOARD_DESKTOP_LAYOUT.length, 20);
+    assert.equal(api.DASHBOARD_MOBILE_LAYOUT.length, 20);
+    assert.equal(api.WIDGET_DEFINITIONS.length, 28);
 
     // Verify none of the performance widgets are in Dashboard layouts
     for (const item of api.DASHBOARD_DESKTOP_LAYOUT) {
@@ -186,9 +186,10 @@ describe('Performance Menu & Dedicated Multi-Period Views', () => {
       assert.ok(!api.PERFORMANCE_WIDGET_IDS.has(item.id), `Dashboard mobile layout must not contain performance widget: ${item.id}`);
     }
 
-    // Verify day variation and complex today data widgets remain in Dashboard
+    // Verify day variation, weekly gains and complex today data widgets remain in Dashboard
     const dashIds = api.DASHBOARD_DESKTOP_LAYOUT.map(d => d.id);
     assert.ok(dashIds.includes('dayChange'), 'dayChange must remain in Dashboard');
+    assert.ok(dashIds.includes('weeklyGains'), 'weeklyGains must be included in Dashboard');
     assert.ok(dashIds.includes('moversDay'), 'moversDay must remain in Dashboard');
     assert.ok(dashIds.includes('categoryQuotes'), 'categoryQuotes must remain in Dashboard');
     assert.ok(dashIds.includes('holdingsCompact'), 'holdingsCompact must remain in Dashboard');
@@ -209,7 +210,7 @@ describe('Performance Menu & Dedicated Multi-Period Views', () => {
     dom.document.body.getAttribute = () => null;
     assert.equal(api.isPerformancePage(), false, 'isPerformancePage() should return false on /');
     const dashDefs = api.getActiveWidgetDefinitions();
-    assert.equal(dashDefs.length, 19, 'getActiveWidgetDefinitions() on dashboard page must return 19 widgets');
+    assert.equal(dashDefs.length, 20, 'getActiveWidgetDefinitions() on dashboard page must return 20 widgets');
   });
 });
 

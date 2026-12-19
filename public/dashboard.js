@@ -41,6 +41,7 @@
     { id: 'drawdown', name: 'Drawdown & Picco ATH', category: 'Rischio', w: 3, h: 2, minW: 2, minH: 2 },
     { id: 'riskMetrics', name: 'Rischio & Efficienza (Sharpe, Volatilità)', category: 'Rischio', w: 3, h: 2, minW: 2, minH: 2 },
     { id: 'performanceChart', name: 'Andamento Patrimonio & Performance', category: 'Grafici', w: 12, h: 5, minW: 6, minH: 4 },
+    { id: 'weeklyGains', name: 'Gain Settimanali (Colonne)', category: 'Grafici', w: 6, h: 4, minW: 4, minH: 3 },
     { id: 'performanceMatrix', name: 'Matrice Rendimenti Multi-Periodo', category: 'Performance', w: 6, h: 4, minW: 4, minH: 3 },
     { id: 'accounts', name: 'Conti & Ripartizione', category: 'Allocazione', w: 3, h: 4, minW: 3, minH: 3 },
     { id: 'classes', name: 'Asset Class', category: 'Allocazione', w: 3, h: 4, minW: 3, minH: 3 },
@@ -84,6 +85,9 @@
 
     // Interactive Net Worth & Performance Chart (full width)
     { id: 'performanceChart', name: 'Andamento Patrimonio & Performance', category: 'Grafici', w: 2, h: 6, minW: 2, minH: 5, x: 0, y: 12 },
+
+    // Weekly Gains Bar Chart (full width on mobile, 8 weeks default)
+    { id: 'weeklyGains', name: 'Gain Settimanali (Colonne)', category: 'Grafici', w: 2, h: 5, minW: 2, minH: 4, x: 0, y: 18 },
 
     // Quotazioni per Categoria (Accordion live view - Photo 1 & 2)
     { id: 'categoryQuotes', name: 'Quotazioni per Categoria', category: 'Dettaglio', w: 2, h: 8, x: 0, y: 18 },
@@ -184,8 +188,9 @@
     { id: 'sectors', name: 'Settori GICS', category: 'Allocazione', w: 3, h: 4, minW: 3, minH: 3, x: 3, y: 32 },
     { id: 'regions', name: 'Aree Geografiche', category: 'Allocazione', w: 3, h: 4, minW: 3, minH: 3, x: 6, y: 32 },
     { id: 'accounts', name: 'Conti & Ripartizione', category: 'Allocazione', w: 3, h: 4, minW: 3, minH: 3, x: 9, y: 32 },
-    { id: 'breakdown', name: 'Holdings Dettagliate', category: 'Dettaglio', w: 12, h: 5, minW: 8, minH: 4, x: 0, y: 36 },
-    { id: 'news', name: 'Ultime Notizie Portafoglio', category: 'News', w: 12, h: 6, minW: 4, minH: 4, x: 0, y: 41 }
+    { id: 'weeklyGains', name: 'Gain Settimanali (Colonne)', category: 'Grafici', w: 12, h: 4, minW: 4, minH: 3, x: 0, y: 36 },
+    { id: 'breakdown', name: 'Holdings Dettagliate', category: 'Dettaglio', w: 12, h: 5, minW: 8, minH: 4, x: 0, y: 40 },
+    { id: 'news', name: 'Ultime Notizie Portafoglio', category: 'News', w: 12, h: 6, minW: 4, minH: 4, x: 0, y: 45 }
   ];
 
   const DASHBOARD_MOBILE_LAYOUT = (() => {
@@ -267,6 +272,7 @@
   let activeSparklinePeriod = '3M';
   let activeCompositionSort = localStorage.getItem('foliotrack_comp_sort') || 'day_desc';
   let activeHistoryRange = localStorage.getItem('foliotrack_perf_range') || '1Y';
+  let activeWeeklyGainsWeeks = parseInt(localStorage.getItem('foliotrack_weekly_gains_weeks'), 10) || 8;
   let customHistoryRange = null; // { startDate, endDate } when mouse-selected directly on chart
   let activeHistoryMetric = localStorage.getItem('foliotrack_perf_metric') || 'NAV';
   let activePerfBenchmark = localStorage.getItem('foliotrack_perf_benchmark') || '';
@@ -1792,6 +1798,58 @@
             <canvas id="chart-performance" class="block w-full h-full"></canvas>
             <div id="chart-perf-loading" class="hidden absolute inset-0 bg-white/50 dark:bg-black/40 backdrop-blur-xs flex items-center justify-center text-xs font-mono text-gray-500">
               Caricamento...
+            </div>
+          </div>
+        </div>
+      `;
+    },
+
+    // 6b. Weekly Gains Green/Red Bar Chart (Default: Last 8 Weeks)
+    weeklyGains: (data) => {
+      const isAgg = data.isAggregate;
+      const subtitle = isAgg ? 'Tutti i conti' : (data.selectedPortfolio?.name || 'Conto');
+      const weekOptions = [4, 8, 12, 26, 52];
+
+      const weekButtons = weekOptions.map(w => `
+        <button type="button"
+          class="weekly-weeks-btn px-2 py-0.5 rounded-md text-[10px] font-mono font-medium transition shrink-0 cursor-pointer ${activeWeeklyGainsWeeks === w ? 'bg-emerald-600 text-white font-bold shadow-xs' : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white bg-gray-100 dark:bg-white/5'}"
+          data-weekly-weeks="${w}">
+          ${w}S
+        </button>
+      `).join('');
+
+      return `
+        <div class="h-full flex flex-col justify-between overflow-hidden">
+          <div class="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-gray-100 dark:border-white/5 shrink-0">
+            <div class="flex items-center space-x-2 min-w-0">
+              <span class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 shrink-0">Gain Settimanali</span>
+              ${renderTooltip("Grafico a colonne verde/rosso del guadagno o perdita netta generata dal portafoglio settimana per settimana (al netto di depositi e prelievi). Predefinito: ultime 8 settimane.", "Gain Settimanali")}
+              <span class="badge-profit text-[9px] sm:text-[10px] uppercase font-mono shrink-0">${isAgg ? 'Aggr.' : 'Conto'}</span>
+              <span class="text-[10px] font-mono text-gray-400 truncate hidden sm:inline" title="${subtitle}">${subtitle}</span>
+            </div>
+
+            <div class="flex items-center space-x-1 shrink-0 overflow-x-auto">
+              ${weekButtons}
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 py-1.5 px-0.5 shrink-0 text-xs font-mono">
+            <div class="flex items-baseline space-x-2 min-w-0">
+              <span id="weekly-gains-total-val" class="text-lg sm:text-xl font-bold font-mono text-gray-900 dark:text-white tabular-nums tracking-tight">--</span>
+              <span id="weekly-gains-summary-badge" class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 text-gray-500 dark:text-gray-400 truncate">--</span>
+            </div>
+            <div id="weekly-gains-best-worst" class="text-[10px] sm:text-[11px] font-mono text-gray-400 truncate text-right">
+              Ultime ${activeWeeklyGainsWeeks} settimane
+            </div>
+          </div>
+
+          <div class="flex-1 relative w-full min-h-[150px] overflow-hidden">
+            <canvas id="chart-weekly-gains" class="block w-full h-full"></canvas>
+            <div id="chart-weekly-gains-loading" class="hidden absolute inset-0 bg-white/50 dark:bg-black/40 backdrop-blur-xs flex items-center justify-center text-xs font-mono text-gray-500">
+              Caricamento...
+            </div>
+            <div id="weekly-gains-empty" class="hidden absolute inset-0 flex items-center justify-center text-xs font-mono text-gray-400 text-center px-4">
+              Dati storici insufficienti per calcolare i gain settimanali.
             </div>
           </div>
         </div>
@@ -3993,6 +4051,11 @@
     if (!hiddenWidgets.has('performanceChart')) {
       renderPerformanceChart(selectedPortfolioId, activeHistoryRange, activeHistoryMetric);
     }
+
+    // Weekly Gains Bar Chart
+    if (!hiddenWidgets.has('weeklyGains') && document.getElementById('chart-weekly-gains')) {
+      renderWeeklyGainsChart(selectedPortfolioId, activeWeeklyGainsWeeks);
+    }
   }
 
   /**
@@ -4691,6 +4754,9 @@
 
       // Refresh chart and entire dashboard view
       await renderPerformanceChart(selectedPortfolioId, activeHistoryRange, activeHistoryMetric);
+      if (!hiddenWidgets.has('weeklyGains') && document.getElementById('chart-weekly-gains')) {
+        await renderWeeklyGainsChart(selectedPortfolioId, activeWeeklyGainsWeeks);
+      }
       
       const m = data.metrics || {};
       currentPerformanceMetrics = m;
@@ -4710,6 +4776,279 @@
       if (icon) icon.classList.remove('animate-spin');
       if (buttonEl) buttonEl.disabled = false;
       if (loadingEl) loadingEl.classList.add('hidden');
+    }
+  }
+
+  /**
+   * Returns the Monday ISO date (YYYY-MM-DD) for any YYYY-MM-DD date string.
+   */
+  function getMondayIsoDate(dateStr) {
+    if (!dateStr || typeof dateStr !== 'string') return null;
+    const clean = dateStr.trim().slice(0, 10);
+    const d = new Date(`${clean}T12:00:00Z`);
+    if (isNaN(d.getTime())) return null;
+    const day = d.getUTCDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+    const diffToMon = day === 0 ? -6 : 1 - day;
+    d.setUTCDate(d.getUTCDate() + diffToMon);
+    return d.toISOString().split('T')[0];
+  }
+
+  function addUtcDays(dateStr, days) {
+    const d = new Date(`${dateStr}T12:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().split('T')[0];
+  }
+
+  function formatShortItalianDayMonth(dateStr) {
+    const d = new Date(`${dateStr}T12:00:00Z`);
+    if (isNaN(d.getTime())) return dateStr;
+    return d.toLocaleDateString('it-IT', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+  }
+
+  /**
+   * Aggregates a daily portfolio_history series into calendar weeks (Mon-Sun),
+   * computing pure investment gain (totalValue - netDeposits delta) and TWR % per week.
+   *
+   * @param {Array<object>} dailySeries
+   * @param {number} [weeksCount=8]
+   * @returns {Array<object>}
+   */
+  function computeWeeklyGainsSeries(dailySeries, weeksCount = 8) {
+    if (!Array.isArray(dailySeries) || dailySeries.length === 0) return [];
+
+    const sorted = [...dailySeries]
+      .filter(pt => pt && pt.date)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    if (sorted.length === 0) return [];
+
+    const weekBuckets = [];
+    const bucketByMonday = new Map();
+
+    for (const pt of sorted) {
+      const monday = getMondayIsoDate(pt.date);
+      if (!monday) continue;
+      let bucket = bucketByMonday.get(monday);
+      if (!bucket) {
+        bucket = {
+          weekStart: monday,
+          weekEnd: addUtcDays(monday, 6),
+          points: []
+        };
+        bucketByMonday.set(monday, bucket);
+        weekBuckets.push(bucket);
+      }
+      bucket.points.push(pt);
+    }
+
+    const latestMonday = getMondayIsoDate(sorted[sorted.length - 1].date);
+    const computedWeeks = [];
+
+    for (let i = 0; i < weekBuckets.length; i++) {
+      const b = weekBuckets[i];
+      const firstPt = b.points[0];
+      const lastPt = b.points[b.points.length - 1];
+      const prevWeekLastPt = i > 0 ? weekBuckets[i - 1].points[weekBuckets[i - 1].points.length - 1] : null;
+      const basePt = prevWeekLastPt || firstPt;
+
+      const baseGain = (Number(basePt.totalValue) || 0) - (Number(basePt.netDeposits) || 0);
+      const endGain = (Number(lastPt.totalValue) || 0) - (Number(lastPt.netDeposits) || 0);
+      const gainEur = Number((endGain - baseGain).toFixed(2));
+
+      // Chain daily TWR returns across points belonging to this week
+      let weekFactor = 1.0;
+      let prevStepPt = prevWeekLastPt || firstPt;
+      const startIdx = prevWeekLastPt ? 0 : 1;
+      for (let j = startIdx; j < b.points.length; j++) {
+        const currStepPt = b.points[j];
+        const prevVal = Number(prevStepPt.totalValue) || 0;
+        const currVal = Number(currStepPt.totalValue) || 0;
+        const flow = (Number(currStepPt.netDeposits) || 0) - (Number(prevStepPt.netDeposits) || 0);
+        if (prevVal > 0) {
+          weekFactor *= (1.0 + (currVal - flow - prevVal) / prevVal);
+        }
+        prevStepPt = currStepPt;
+      }
+      const gainPercent = Number(((weekFactor - 1.0) * 100.0).toFixed(2));
+
+      const isCurrentWeek = b.weekStart === latestMonday;
+      const startLabel = formatShortItalianDayMonth(b.weekStart);
+      const endLabel = formatShortItalianDayMonth(lastPt.date);
+
+      computedWeeks.push({
+        weekStart: b.weekStart,
+        weekEnd: b.weekEnd,
+        lastDataDate: lastPt.date,
+        label: isCurrentWeek ? `${startLabel}*` : startLabel,
+        rangeLabel: `${startLabel} – ${endLabel}`,
+        isCurrentWeek,
+        gainEur,
+        gainPercent,
+        endValue: Number(lastPt.totalValue) || 0
+      });
+    }
+
+    const limit = Math.max(1, Number(weeksCount) || 8);
+    return computedWeeks.slice(-limit);
+  }
+
+  let weeklyGainsRequestSeq = 0;
+
+  async function renderWeeklyGainsChart(portfolioId, weeksCount = 8) {
+    const canvas = document.getElementById('chart-weekly-gains');
+    if (!canvas || typeof Chart === 'undefined') return;
+
+    const reqSeq = ++weeklyGainsRequestSeq;
+    const loadingEl = document.getElementById('chart-weekly-gains-loading');
+    const emptyEl = document.getElementById('weekly-gains-empty');
+    if (loadingEl) loadingEl.classList.remove('hidden');
+    if (emptyEl) emptyEl.classList.add('hidden');
+
+    try {
+      const weeks = Math.max(1, Number(weeksCount) || 8);
+      const rangeParam = weeks <= 8 ? '6M' : (weeks <= 26 ? '1Y' : '3Y');
+      const qParams = new URLSearchParams({ range: rangeParam });
+      if (portfolioId && portfolioId !== 'all') {
+        qParams.append('portfolioId', portfolioId);
+      }
+
+      const res = await fetch(`/api/history/performance?${qParams.toString()}`);
+      if (reqSeq !== weeklyGainsRequestSeq) return;
+      if (!res.ok) throw new Error('Network error');
+      const data = await res.json();
+      if (reqSeq !== weeklyGainsRequestSeq) return;
+      if (!data.success) throw new Error(data.error || 'API error');
+
+      const weeklySeries = computeWeeklyGainsSeries(data.series || [], weeks);
+      const totalValEl = document.getElementById('weekly-gains-total-val');
+      const summaryBadgeEl = document.getElementById('weekly-gains-summary-badge');
+      const bestWorstEl = document.getElementById('weekly-gains-best-worst');
+
+      if (weeklySeries.length === 0) {
+        if (activeCharts['chart-weekly-gains']) {
+          activeCharts['chart-weekly-gains'].destroy();
+          delete activeCharts['chart-weekly-gains'];
+        }
+        if (emptyEl) emptyEl.classList.remove('hidden');
+        if (totalValEl) totalValEl.textContent = '--';
+        if (summaryBadgeEl) summaryBadgeEl.textContent = 'Nessun dato';
+        return;
+      }
+
+      const totalGain = weeklySeries.reduce((sum, w) => sum + w.gainEur, 0);
+      const positiveCount = weeklySeries.filter(w => w.gainEur >= 0).length;
+      const isTotalPos = totalGain >= 0;
+      const bestWeek = weeklySeries.reduce((best, w) => (w.gainEur > best.gainEur ? w : best), weeklySeries[0]);
+      const worstWeek = weeklySeries.reduce((worst, w) => (w.gainEur < worst.gainEur ? w : worst), weeklySeries[0]);
+
+      if (totalValEl) {
+        totalValEl.textContent = formatEurSigned(totalGain);
+        totalValEl.className = `text-lg sm:text-xl font-bold font-mono tabular-nums tracking-tight ${isTotalPos ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`;
+      }
+      if (summaryBadgeEl) {
+        summaryBadgeEl.textContent = `${positiveCount}/${weeklySeries.length} sett. +`;
+        summaryBadgeEl.className = `text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border ${isTotalPos ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20' : 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20'}`;
+      }
+      if (bestWorstEl) {
+        bestWorstEl.textContent = `Max: ${formatEurSigned(bestWeek.gainEur)} • Min: ${formatEurSigned(worstWeek.gainEur)}`;
+      }
+
+      const liveCanvas = document.getElementById('chart-weekly-gains');
+      if (!liveCanvas) return;
+      if (activeCharts['chart-weekly-gains']) {
+        activeCharts['chart-weekly-gains'].destroy();
+      }
+
+      const isDark = document.documentElement.classList.contains('dark');
+      const gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+      const zeroLineColor = isDark ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.22)';
+      const tickColor = isDark ? '#9ca3af' : '#6b7280';
+
+      const bgColors = weeklySeries.map(w => w.gainEur >= 0 ? 'rgba(16, 185, 129, 0.85)' : 'rgba(239, 68, 68, 0.85)');
+      const hoverBgColors = weeklySeries.map(w => w.gainEur >= 0 ? 'rgba(16, 185, 129, 1)' : 'rgba(239, 68, 68, 1)');
+      const borderColors = weeklySeries.map(w => w.gainEur >= 0 ? '#059669' : '#dc2626');
+
+      activeCharts['chart-weekly-gains'] = new Chart(liveCanvas, {
+        type: 'bar',
+        data: {
+          labels: weeklySeries.map(w => w.label),
+          datasets: [{
+            label: 'Gain Settimanale (€)',
+            data: weeklySeries.map(w => w.gainEur),
+            backgroundColor: bgColors,
+            hoverBackgroundColor: hoverBgColors,
+            borderColor: borderColors,
+            borderWidth: 1.5,
+            borderRadius: 5,
+            borderSkipped: false,
+            maxBarThickness: 44
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: isDark ? 'rgba(20, 20, 24, 0.96)' : 'rgba(255, 255, 255, 0.97)',
+              titleColor: isDark ? '#f3f4f6' : '#111827',
+              bodyColor: isDark ? '#d1d5db' : '#374151',
+              borderColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.1)',
+              borderWidth: 1,
+              padding: 10,
+              callbacks: {
+                title: (items) => {
+                  const idx = items?.[0]?.dataIndex;
+                  const item = idx !== undefined ? weeklySeries[idx] : null;
+                  if (!item) return '';
+                  return `Sett. ${item.rangeLabel}${item.isCurrentWeek ? ' (in corso)' : ''}`;
+                },
+                label: (context) => {
+                  const item = weeklySeries[context.dataIndex];
+                  if (!item) return '';
+                  const signEur = item.gainEur > 0 ? '+' : (item.gainEur < 0 ? '-' : '');
+                  const formattedEur = `${signEur}€ ${Math.abs(item.gainEur).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                  return `Gain: ${formattedEur} (${formatPct(item.gainPercent)})`;
+                },
+                afterLabel: (context) => {
+                  const item = weeklySeries[context.dataIndex];
+                  if (!item) return '';
+                  return `Patrimonio fine sett.: € ${Math.round(item.endValue).toLocaleString('it-IT')}`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: {
+                color: tickColor,
+                font: { family: '"JetBrains Mono", monospace', size: isMobileDashboard() ? 9 : 10 },
+                maxRotation: 0,
+                autoSkip: true
+              }
+            },
+            y: {
+              grid: {
+                color: (ctx) => (ctx.tick && ctx.tick.value === 0 ? zeroLineColor : gridColor),
+                lineWidth: (ctx) => (ctx.tick && ctx.tick.value === 0 ? 1.5 : 1)
+              },
+              ticks: {
+                color: tickColor,
+                font: { family: '"JetBrains Mono", monospace', size: 10 },
+                callback: (val) => formatEurSigned(val)
+              }
+            }
+          }
+        }
+      });
+    } catch (err) {
+      console.warn('[WeeklyGains Chart Error]', err);
+      if (emptyEl) emptyEl.classList.remove('hidden');
+    } finally {
+      if (reqSeq === weeklyGainsRequestSeq && loadingEl) {
+        loadingEl.classList.add('hidden');
+      }
     }
   }
 
@@ -6249,6 +6588,21 @@
         renderPerformanceChart(selectedPortfolioId, activeHistoryRange, activeHistoryMetric);
       }
 
+      // 2b. Weekly count toggle on Weekly Gains Bar Chart (4S, 8S, 12S, 26S, 52S)
+      const weeklyBtn = e.target.closest('[data-weekly-weeks]');
+      if (weeklyBtn) {
+        const w = parseInt(weeklyBtn.getAttribute('data-weekly-weeks'), 10);
+        if (w > 0 && w !== activeWeeklyGainsWeeks) {
+          activeWeeklyGainsWeeks = w;
+          localStorage.setItem('foliotrack_weekly_gains_weeks', String(w));
+          document.querySelectorAll('[data-weekly-weeks]').forEach(btn => {
+            const isTarget = parseInt(btn.getAttribute('data-weekly-weeks'), 10) === w;
+            btn.className = `weekly-weeks-btn px-2 py-0.5 rounded-md text-[10px] font-mono font-medium transition shrink-0 cursor-pointer ${isTarget ? 'bg-emerald-600 text-white font-bold shadow-xs' : 'text-gray-500 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white bg-gray-100 dark:bg-white/5'}`;
+          });
+          renderWeeklyGainsChart(selectedPortfolioId, activeWeeklyGainsWeeks);
+        }
+      }
+
       // 1b. TWRR period toggle on TWRR widget
       const twrrBtn = e.target.closest('[data-twrr-period]');
       if (twrrBtn) {
@@ -6652,7 +7006,9 @@
     DASHBOARD_MOBILE_LAYOUT,
     moveWidgetUp,
     moveWidgetDown,
-    repackMobileCoordinates
+    repackMobileCoordinates,
+    computeWeeklyGainsSeries,
+    renderWeeklyGainsChart
   };
   window.refreshDashboard = refreshDashboard;
 })();
