@@ -13,49 +13,49 @@ const STYLE_CONFIG = {
   GROWTH: {
     label: 'Growth',
     badge: '🚀 Azionario Growth',
-    roleFocus: 'analista azionario senior specializzato in titoli **GROWTH** (crescita ricavi, espansione margini, rule of 40, PEG di Peter Lynch, moat competitivo e allocazione capitale in R&D)',
+    roleFocus: 'analista azionario senior istituzionale specializzato in titoli **GROWTH** (crescita ricavi, sostenibilità dei margini, rule of 40, PEG di Peter Lynch normalizzato, moat competitivo e ritorno sul capitale investito), rigorosamente neutrale e privo di bias rialzista',
     evaluationCriteria: [
-      '**Dinamica di Crescita Pluriennale:** Analizza il trend e il CAGR di ricavi, utili e EPS negli ultimi anni. La crescita sta accelerando o rallentando?',
-      '**Qualità & Efficienza della Crescita (PEG & Multipli):** Valuta `Forward P/E`, `Trailing P/E`, `Price/Sales` e `PEG Ratio` rispetto ai tassi di crescita storica e attesa. Un PEG <= 1.0-1.5 giustifica multipli elevati? I multipli si stanno comprimendo o espandendo?',
-      '**Marginalità & Free Cash Flow:** Esamina Gross Margin, Operating Margin, Profit Margin e generazione di Free Cash Flow. La scala operativa sta migliorando la redditività (ROE/ROA) e finanziando la crescita senza eccessivo debito?',
-      '**Ultima Trimestrale vs Reazione del Mercato:** Confronta la sorpresa EPS, i ricavi/margini dell\'ultima trimestrale e l\'andamento del prezzo dal giorno della pubblicazione ad oggi. Il mercato ha premiato o punito i conti rispetto alle aspettative?',
-      '**Valutazione Finale del Prezzo Odierno:** Il prezzo attuale sconta già tutta la crescita futura (sopravvalutato) o offre un punto d\'ingresso con margine di rialzo rispetto ai fondamentali e al consenso analisti?'
+      '**Dinamica di Crescita Pluriennale & Decelerazione:** Analizza il trend e il CAGR di ricavi, utili e EPS negli ultimi anni (chiarendo sempre eventuale sfasamento Anno Fiscale FY vs Anno Solare CY). La crescita organica sta accelerando o rallentando? Quanto dipende da capex concentrati o pochi grandi clienti?',
+      '**Qualità dei Multipli (Attenzione al Bias sulle Stime Forward):** Valuta `Forward P/E`, `Trailing P/E`, `Price/Sales` e `PEG Ratio`. Non dare per scontato che le stime consenso (`Forward EPS`) si realizzino linearmente: verifica cosa succede al multiplo se la crescita rallenta o i margini si comprimono (scenario Bear/normalizzato).',
+      '**Marginalità, Debito & Impegni di Capitale:** Esamina Gross/Operating/Profit Margin (cercando segnali di compressione sequenziale o pressioni competitive/ramp-up), generazione di Free Cash Flow, aumento del debito e possibili impegni fuori bilancio (capex/lease/SBC dilution).',
+      '**Tesi Contraria sul Post-Trimestrale:** Confronta risultati dell\'ultima trimestrale e reazione del mercato dal rilascio ad oggi. Se il titolo è sceso dopo i conti, non liquidare il calo come "semplice sentiment": analizza i possibili motivi fondamentali (guidance cauta, margini in calo, rallentamento ordini) prima di difendere la tesi.',
+      '**Valutazione per Scenari (Bear / Base / Bull) & Tecnica:** Costruisci la matrice di sensibilità su multipli ed EPS normalizzati e integra il contesto tecnico rispetto a SMA 50/200gg (evitando ingressi aggressivi in downtrend senza tranche/conferme).'
     ]
   },
   VALUE: {
     label: 'Value',
     badge: '💎 Azionario Value',
-    roleFocus: 'analista azionario senior specializzato in titoli **VALUE** (valore intrinseco, sconto su multipli P/E, P/B, EV/EBITDA, generazione di cassa, margine di sicurezza di Benjamin Graham e prevenzione Value Trap)',
+    roleFocus: 'analista azionario senior istituzionale specializzato in titoli **VALUE** (valore intrinseco, sconto su multipli P/E normalizzato, P/B, EV/EBITDA, generazione di FCF, margine di sicurezza e individuazione rigorosa delle Value Trap)',
     evaluationCriteria: [
-      '**Valutazione a Sconto & Multipli Patrimoniali:** Analizza `Trailing/Forward P/E`, `Price/Book (P/B)`, `EV/EBITDA` e `Price/Sales` rispetto allo storico P/E degli ultimi anni. Il titolo tratta a sconto reale o è una *Value Trap* con utili strutturalmente in calo?',
-      '**Solidità Finanziaria & Capitale (Cassa vs Debito):** Valuta la Posizione Finanziaria Netta (Cassa Totale vs Debito Totale), `Debt/Equity`, `ROE` e `ROA`. Il bilancio protegge l\'investitore da rischi di diluizione o rifinanziamento?',
-      '**Cash Flow & Remunerazione Azionisti:** Esamina `Operating Cash Flow`, `Free Cash Flow`, `Dividend Yield` e `Payout Ratio`. La cassa generata copre ampiamente dividendi e potenziale creazione di valore?',
-      '**Tenuta nell\'Ultima Trimestrale & Momentum:** Confronta i numeri dell\'ultima trimestrale (ricavi, margini, sorpresa EPS) con l\'andamento del prezzo dopo la trimestrale. Emerge un catalizzatore di re-rating?',
-      '**Valutazione Finale del Prezzo Odierno:** Stima una fascia di Fair Value indicativa e indica il **Margine di Sicurezza** al prezzo odierno (Sottovalutato / Equo / Sopravvalutato).'
+      '**Prevenzione Value Trap vs Sconto Reale:** Analizza `Trailing/Forward P/E`, `Price/Book (P/B)`, `EV/EBITDA` e `Price/Sales` rispetto allo storico pluriennale (allineando FY vs CY). Un titolo "a sconto" può esserlo a ragione se ROE, margini e quota di mercato sono in erosione strutturale: verifica prima l\'ipotesi ribassista.',
+      '**Struttura Finanziaria, Debito & Off-Balance-Sheet:** Valuta Posizione Finanziaria Netta, trend del `Debito Totale` (eventuali nuove emissioni o rifinanziamenti a tassi più alti), `Debt/Equity`, ROE/ROA e potenziali passività o impegni fuori bilancio / capex di mantenimento.',
+      '**Sostenibilità del Cash Flow & Remunerazione:** Esamina `Operating Cash Flow`, `Free Cash Flow`, `Dividend Yield` e `Payout Ratio`. Il FCF copre dividendi, buyback e servizio del debito anche in uno scenario operativo più debole (-20% utili)?',
+      '**Lettura Critica dell\'Ultima Trimestrale:** Confronta ricavi, margini, sorpresa EPS e andamento post-trimestrale. Identifica eventuali red flag (compressione margini, guidance debole, svalutazioni) che spiegano la diffidenza del mercato.',
+      '**Sensibilità Bear / Base / Bull & Timing Operativo:** Verifica se il prezzo odierno offre un reale Margine di Sicurezza anche nello scenario Bear e definisci un piano d\'ingresso prudente in base al trend rispetto a SMA 50/200gg.'
     ]
   },
   CICLICO: {
     label: 'Ciclico',
     badge: '🔄 Azionario Ciclico',
-    roleFocus: 'analista azionario senior specializzato in titoli **CICLICI** (semiconduttori, industriali, materie prime, auto, consumi ciclici): esperto nella lettura del ciclo economico/capex, leva operativa ed errore del "P/E invertito"',
+    roleFocus: 'analista azionario senior istituzionale specializzato in titoli **CICLICI** (semiconduttori, industriali, materie prime, auto, consumi ciclici): rigorosamente critico contro la trappola del ciclo al picco, la leva operativa inversa e l\'euforia sul consenso',
     evaluationCriteria: [
-      '**Posizionamento nel Ciclo Settoriale:** Analizzando l\'andamento di ricavi, utili e margini negli ultimi 4-5 anni, identifica in quale fase del ciclo si trova l\'azienda (espansione, picco, contrazione/destocking o ripartenza).',
-      '**Analisi Anti-"Trappola del P/E Invertito":** Nei ciclici un P/E bassissimo spesso segnala il picco degli utili (pericoloso), mentre un P/E molto alto o negativo segnala il punto di minimo ciclico. Incrocia `P/B`, `EV/EBITDA`, `Price/Sales`, `Forward P/E` vs `Trailing P/E` e multipli storici pluriennali per capire la valutazione normalizzata (mid-cycle).',
-      '**Resilienza di Bilancio & Leva Operativa:** Esamina `Cassa vs Debito`, `Debt/Equity`, `Free Cash Flow`, `Gross/Operating Margin` e `Beta` per valutare quanto l\'azienda è solida nelle fasi recessive e quanto beneficia della ripresa dei volumi.',
-      '**Segnali dall\'Ultima Trimestrale & Prezzo Post-Trimestrale:** Valuta se ricavi, margini e sorpresa EPS dell\'ultimo trimestre mostrano svolta o rallentamento, mettendoli in relazione con la performance del titolo dopo i conti e rispetto a SMA50/SMA200 e min/max 52 settimane.',
-      '**Valutazione Finale del Prezzo Odierno:** Il prezzo odierno prezza già un ritorno a condizioni di picco oppure incorpora scenari ancora pessimistici offrendo asimmetria positiva?'
+      '**Posizionamento nel Ciclo & Coerenza FY/CY:** Ricostruisci ricavi, margini e utili degli ultimi 4-5 anni allineando con precisione Anno Fiscale (FY) e Anno Solare (CY) rispetto al run-rate dell\'ultima trimestrale. In quale fase siamo (ripresa iniziale, espansione, picco/late-cycle o contrazione/destocking)?',
+      '**Divieto di Ragionamento Circolare sulla "Trappola del P/E Invertito":** NON usare mai un `Forward P/E` o un `PEG` bassi calcolati su un `Forward EPS` di picco per sostenere che gli utili non siano al massimo ciclico! Nei ciclici gli analisti estrapolano la crescita recente proprio poco prima dell\'inversione. Valuta invece i multipli su **EPS normalizzato mid-cycle**, `EV/Sales`, `P/B` e `EV/EBITDA`.',
+      '**Tre Red Flag Ciclici Obbligatori (Margini, Off-Balance-Sheet, Debito):** Verifica segnali di compressione del Gross/Operating Margin (costi di ramp-up nuove piattaforme, mix sfavorevole o pressione prezzi), crescita del `Debito Totale` nonostante la cassa netta positiva, e impegni fuori bilancio ad alto rischio fisso (supply commitments, garanzie capex/data center o contratti take-or-pay) in caso di frenata del ciclo.',
+      '**Perché il Mercato Sta Vendendo? (Scepsi Fondata vs Sentiment):** Confronta la reazione post-trimestrale e la distanza da SMA 50/200gg: assumi per ipotesi che lo scetticismo del mercato sull\'inversione/sostenibilità dell\'EPS 2027-2028 abbia basi concrete (guidance margini, dipendenza da capex clienti) e confutalo solo con dati solidi, non definendolo "semplice sentiment".',
+      '**Matrice Bear / Base / Bull & Rischio Tecnico ("Falling Knife"):** Quantifica il Fair Value in uno scenario Bear con contrazione di EPS/margini normalizzati e specifica regole operative prudenti (tranche/PAC o attesa di conferma sopra livelli/medie chiave) se il titolo è sotto SMA 50 e SMA 200.'
     ]
   },
   DIFENSIVO: {
     label: 'Difensivo',
     badge: '🛡️ Azionario Difensivo',
-    roleFocus: 'analista azionario senior specializzato in titoli **DIFENSIVI** (utilities, consumer staples, healthcare maturo, infrastrutture regolate): focalizzato su stabilità dei flussi, difesa dall\'inflazione, basso beta e sostenibilità del dividendo',
+    roleFocus: 'analista azionario senior istituzionale specializzato in titoli **DIFENSIVI** (utilities, consumer staples, healthcare maturo, infrastrutture regolate): attento a sostenibilità del dividendo, debito regolato, rischio tassi e valutazione "bond proxy"',
     evaluationCriteria: [
-      '**Visibilità & Resilienza Pluriennale:** Esamina la costanza di ricavi, EBITDA, margini operativi/netti e utili negli ultimi 4-5 anni e il profilo di volatilità (`Beta`). Quanto è prevedibile il business in fasi avverse?',
-      '**Politica & Sostenibilità del Dividendo:** Valuta `Dividend Yield` attuale rispetto alla `Media 5 Anni`, `Dividend Rate`, `Payout Ratio`, `Free Cash Flow` e `Operating Cash Flow`. Il dividendo è sostenibile senza aumentare il debito?',
-      '**Struttura Finanziaria & Rischio Tassi:** Analizza `Debito Totale`, `Cassa Totale`, `Debt/Equity` e `ROE`/`ROA`: in un titolo difensivo l\'indebitamento è gestibile rispetto alla generazione di cassa?',
-      '**Coerenza Ultima Trimestrale & Trend di Prezzo:** Confronta EPS Actual vs Estimate e margini dell\'ultima trimestrale con l\'andamento del prezzo post-trimestrale e le medie mobili (50/200gg).',
-      '**Valutazione Finale del Prezzo Odierno:** Confronta P/E e Dividend Yield odierni con la storia del titolo per stabilire se il prezzo attuale offre un buon rapporto rendimento/rischio oppure tratta a premio difensivo troppo caro ("bond proxy" sopravvalutato).'
+      '**Resilienza Reale & Coerenza FY/CY:** Esamina la stabilità di ricavi, EBITDA e margini negli ultimi 4-5 anni (allineando FY e CY) e il profilo di volatilità (`Beta`). Esistono erosioni silenziose dei margini operativi o pressioni regolatorie/inflattive sui costi?',
+      '**Sostenibilità del Dividendo & Capex:** Confronta `Dividend Yield` attuale con la `Media 5 Anni`, `Payout Ratio`, `Operating Cash Flow` e soprattutto `Free Cash Flow` netto dopo gli investimenti (capex). Il dividendo è finanziato dalla cassa o da nuovo debito?',
+      '**Debito Totale, Rifinanziamento & Impegni:** Nei titoli difensivi/utilities un aumento del `Debito Totale` o un elevato `Debt/Equity` espone al rischio tassi d\'interesse e a possibili impegni capex pluriennali. Analizza l\'impatto degli oneri finanziari sull\'utile netto.',
+      '**Verifica Critica dell\'Ultima Trimestrale:** Confronta risultati trimestrali, margini e andamento post-trimestrale: se il mercato penalizza il titolo nonostante la natura difensiva, cerca le cause reali (taglio guidance, capex superiori alle attese, pressione regolatoria).',
+      '**Matrice Bear / Base / Bull & Premio Difensivo:** Verifica con la tabella di sensibilità se il titolo non sia scambiato a multipli troppo cari ("bond proxy" sopravvalutato) rispetto al rendimento offerto, definendo ingressi scaglionati se sotto SMA 50/200gg.'
     ]
   }
 };
@@ -692,11 +692,18 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
       ].filter(Boolean).join('\n')
     : '- Stato Watchlist: Titolo azionario presente in analisi (nessun target SL/TP impostato)';
 
+  const technicalRegimeNote = (pc.pctVsSma50 !== null && pc.pctVsSma50 <= -3 && pc.pctVsSma200 !== null && pc.pctVsSma200 <= -3)
+    ? `- ⚠️ Regime Tecnico Ribassista ("Falling Knife" Risk): Prezzo sotto entrambe le medie (${fmtPct(pc.pctVsSma50)} vs SMA50, ${fmtPct(pc.pctVsSma200)} vs SMA200) — privilegiare PAC/tranche o conferme d'inversione`
+    : (pc.pctVsSma200 !== null
+      ? `- Regime Tecnico vs SMA200: ${pc.pctVsSma200 >= 0 ? 'Sopra la media a 200gg' : 'Sotto la media a 200gg'} (${fmtPct(pc.pctVsSma200)})`
+      : null);
+
   const priceBlock = [
     `- Prezzo Odierno (${pc.quoteDate || 'Live'}): **${sym} ${fmtNum(pc.currentPrice)}** (Var. 1D: ${fmtPct(pc.dayChangePercent)} | Chiusura prec.: ${sym} ${fmtNum(pc.previousClose)})`,
     pc.preMarketPrice ? `- Pre-Market Live: ${sym} ${fmtNum(pc.preMarketPrice)} (${fmtPct(pc.preMarketChangePercent)})` : null,
     `- Range 52 Settimane: Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)} dai min) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)} dai max)`,
     `- Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})`,
+    technicalRegimeNote,
     watchlistBlock
   ].filter(Boolean).join('\n');
 
@@ -717,11 +724,12 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
 
   // 3. Andamento rispetto all'ultima trimestrale
   const qp = ctx.quarterlyPerformance;
+  const runRateRev = (qp && qp.revenue && Number(qp.revenue) > 0) ? Number(qp.revenue) * 4 : null;
   const quarterlyBlock = qp
     ? [
-        `- Trimestre di riferimento: **${qp.quarter || 'N/D'}**${qp.periodEndDate ? ` (Chiusura periodo: ${qp.periodEndDate})` : ''}${qp.reportedDate ? ` | Pubblicazione: **${qp.reportedDate}**` : ''}`,
+        `- Trimestre di riferimento: **${qp.quarter || 'N/D'}**${qp.periodEndDate ? ` (Chiusura periodo contabile: ${qp.periodEndDate})` : ''}${qp.reportedDate ? ` | Pubblicazione: **${qp.reportedDate}**` : ''} — *(Nota FY vs CY: verifica l'eventuale sfasamento tra Anno Fiscale aziendale e Anno Solare delle serie annuali in Sez. 4)*`,
         `- EPS Trimestrale: Effettivo = **${qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'}** vs Stimato = ${qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} | Sorpresa EPS = **${fmtPct(qp.surprisePercent)}**`,
-        `- Risultati Trimestrali: Ricavi = ${fmtBigMoney(qp.revenue, cur)} | Utili = ${fmtBigMoney(qp.earnings, cur)} | Profit Margin Q = ${qp.profitMargin !== null ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}`,
+        `- Risultati Trimestrali: Ricavi Q = ${fmtBigMoney(qp.revenue, cur)}${runRateRev ? ` (Run-rate annualizzato ~${fmtBigMoney(runRateRev, cur)})` : ''} | Utili Q = ${fmtBigMoney(qp.earnings, cur)} | Profit Margin Q = ${qp.profitMargin !== null ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}`,
         `- Andamento Titolo post-trimestrale: Prezzo alla data trimestrale (${qp.priceDateUsed || 'N/D'}) = ${qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Prezzo odierno = ${sym} ${fmtNum(pc.currentPrice)} | **Variazione dal rilascio ad oggi: ${fmtPct(qp.changeSinceQuarterPct)}**${qp.preReportPrice ? ` (Pre-trimestrale ${qp.preReportDate}: ${sym} ${fmtNum(qp.preReportPrice)} -> oggi: ${fmtPct(qp.preToNowPct)})` : ''}`,
         qp.nextEarningsDate ? `- Prossima Trimestrale attesa: ${qp.nextEarningsDate}` : null
       ].filter(Boolean).join('\n')
@@ -776,16 +784,27 @@ ${historyBlock}
 ### ISTRUZIONI DI ANALISI SPECIFICHE PER CATEGORIA **${styleCfg.label.toUpperCase()}**
 ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
 
+### DISCIPLINA METODOLOGICA OBBLIGATORIA (ANTI-BIAS & RIGORE ISTITUZIONALE)
+- **No Bias Rialzista / No Ragionamento Circolare:** Non liquidare mai un calo post-trimestrale o multipli compressi come semplice *"sentiment"* o *"prese di beneficio"*. Nel caso di ciclici/growth ad alto multiplo, non usare un **Forward P/E** o **PEG** basso basato sull'EPS di consenso di picco per escludere un picco degli utili: argomenta come potrebbero comprimersi stime ed EPS in uno scenario di rallentamento.
+- **Red Flag, Guidance Margini & Bilancio / Off-Balance-Sheet:** Controlla sempre eventuale compressione di Gross/Operating Margin rispetto allo storico, aumento del **Debito Totale** (**${fmtBigMoney(f.totalDebt, cur)}**) e possibili rischi di bilancio/fuori bilancio (guidance margine prossimo trimestre, impegni di fornitura/supply commitments, garanzie capex/data center, diluizione o concentrazione clienti). Se non presenti nello snapshot sopra, NON inventare cifre: segnalali come **verifiche critiche da confermare su Form 10-Q / Earnings Call**.
+- **Allineamento Anno Fiscale (FY) vs Anno Solare (CY):** Esplicita l'eventuale sfasamento fiscale tra il periodo dell'ultima trimestrale e le chiusure annuali storiche, evitando di confrontare impropriamente un singolo trimestre (o il suo run-rate) con l'intero anno precedente.
+- **Rischio Tecnico & Disciplina d'Ingresso:** Valuta il divario da SMA 50gg (${fmtPct(pc.pctVsSma50)}) e SMA 200gg (${fmtPct(pc.pctVsSma200)}). Se il titolo scambia sotto entrambe le medie, segnala il rischio di *"afferrare un coltello che cade"* e preferisci ingressi graduali a tranche/PAC o attesa di conferma tecnica rispetto a un ingresso all-in.
+
 ### FORMATO DI OUTPUT RICHIESTO (MARKDOWN)
-1. **Sintesi Operativa / Rating:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Riassumi in una frase secca il perché della valutazione e il posizionamento operativo al prezzo odierno (${sym} ${fmtNum(pc.currentPrice)}).
-2. **Sintesi Profilo (${styleCfg.badge}) & Verdetto Rapido:** In 3-4 righe riassumi la tesi sul titolo e il giudizio complessivo.
-3. **Analisi Fondamentale Specifica (${styleCfg.label}):** Valuta crescita/valore/ciclicità/difensività con i multipli, margini, FCF, debito e dividendi riportati sopra.
-4. **Lettura Storico Pluriennale & Ultima Trimestrale:** Analizza l'evoluzione degli ultimi anni e l'andamento del prezzo rispetto all'ultima trimestrale (${qp && qp.changeSinceQuarterPct !== null ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'}).
-5. **VALUTAZIONE DEL PREZZO ODIERNO (${sym} ${fmtNum(pc.currentPrice)}):**
-   - **Giudizio Esplicito sul Prezzo:** **[SOTTOVALUTATO / PREZZO EQUO (FAIR) / SOPRAVVALUTATO]**
-   - **Fascia di Fair Value Stimata & Margine:** Indica una fascia numerica ragionata (es. *${sym} ... - ...*) motivando il calcolo in base allo stile **${styleCfg.label}**, ai multipli storici, al FCF e al target degli analisti.
-   - **Livelli Operativi Watchlist:** Valuta se gli attuali livelli in watchlist (o eventuali aree di ingresso/alert BUY-SELL/Stop Loss/Take Profit) appaiono coerenti con l'analisi svolta.
-6. **Rischi Principali (max 3 punti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).`;
+1. **Sintesi Operativa / Rating:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Riassumi in una frase secca il rating, tenendo conto anche del rischio tecnico e dello scenario Bear al prezzo odierno (${sym} ${fmtNum(pc.currentPrice)}).
+2. **Sintesi Profilo (${styleCfg.badge}) & Tesi vs Scetticismo del Mercato:** In 4-5 righe confronta la tesi fondamentale con ciò che il mercato sta effettivamente prezzando al ribasso (red flag reali vs eccessi).
+3. **Analisi Fondamentale Specifica (${styleCfg.label}) & Red Flag di Bilancio/Guidance:** Valuta multipli (su EPS/FCF normalizzati vs consenso), evoluzione margini, FCF, variazione del **Debito Totale** e punti di attenzione da verificare su 10-Q / guidance.
+4. **Lettura Storico Pluriennale (FY vs CY) & Ultima Trimestrale:** Analizza l'evoluzione pluriennale chiarendo l'allineamento fiscale FY/CY (incluso il run-rate attuale) e l'andamento del prezzo post-trimestrale (${qp && qp.changeSinceQuarterPct !== null ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'}).
+5. **VALUTAZIONE DEL PREZZO ODIERNO (${sym} ${fmtNum(pc.currentPrice)}) — MATRICE DI SENSIBILITÀ OBBLIGATORIA:**
+   - **Tabella Scenari Bear / Base / Bull:**
+     | Scenario | Assunzioni Chiave (EPS Normalizzato / Margini / Crescita) | Multiplo Target | Fair Value Stimato | Scarto vs Prezzo Odierno |
+     | :--- | :--- | :--- | :--- | :--- |
+     | **🐻 Bear Case (Stress)** | *(es. rallentamento capex / compressione margini)* | ...x | ${sym} ... | ...% |
+     | **⚖️ Base Case** | *(scenario centrale normalizzato)* | ...x | ${sym} ... | ...% |
+     | **🐂 Bull Case** | *(piena esecuzione stime consenso)* | ...x | ${sym} ... | ...% |
+   - **Giudizio Esplicito sul Prezzo:** **[SOTTOVALUTATO / PREZZO EQUO (FAIR) / SOPRAVVALUTATO]** — Spiega chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} il titolo è sottovalutato *solo* nel Base/Bull oppure anche nello stress test Bear.
+   - **Esecuzione Tecnica & Livelli Watchlist:** Commenta il posizionamento rispetto a SMA 50/200gg (eventuale strategia PAC/tranche vs attesa inversione) e la coerenza di Stop Loss, Take Profit e Alert Watchlist.
+6. **Rischi Principali & Verifiche 10-Q/Guidance (3-4 punti concreti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).`;
 
   return {
     prompt,
@@ -857,18 +876,25 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
     else if (pc.upsideToMeanTargetPct <= -5) { score -= 1; valuationReasons.push(`Prezzo sopra il target medio analisti (${fmtPct(pc.upsideToMeanTargetPct)})`); }
   }
 
+  const isBelowBothSmas = (pc.pctVsSma50 !== null && pc.pctVsSma50 <= -3 && pc.pctVsSma200 !== null && pc.pctVsSma200 <= -3);
+  if (isBelowBothSmas) {
+    valuationReasons.push(`Rischio tecnico "falling knife": sotto SMA50 (${fmtPct(pc.pctVsSma50)}) e SMA200 (${fmtPct(pc.pctVsSma200)})`);
+  }
+
   let verdict = 'PREZZO EQUO (FAIR)';
   if (score >= 2) verdict = 'POTENZIALMENTE SOTTOVALUTATO';
   else if (score <= -2) verdict = 'POTENZIALMENTE SOPRAVVALUTATO';
 
   let operationalRating = 'HOLD';
   let ratingNote = 'Valutazione equilibrata rispetto ai multipli correnti';
-  if (score >= 3) {
+  if (score >= 3 && !isBelowBothSmas) {
     operationalRating = 'STRONG BUY';
     ratingNote = 'Multipli a forte sconto rispetto ai fondamentali e al consenso';
-  } else if (score === 2) {
-    operationalRating = 'BUY';
-    ratingNote = 'Rapporto rischio/rendimento favorevole al prezzo odierno';
+  } else if (score >= 2) {
+    operationalRating = isBelowBothSmas ? 'ACCUMULATE' : 'BUY';
+    ratingNote = isBelowBothSmas
+      ? 'Valutazione attraente ma trend tecnico ribassista: preferire ingressi scaglionati (PAC/tranche)'
+      : 'Rapporto rischio/rendimento favorevole al prezzo odierno';
   } else if (score === 1) {
     operationalRating = 'ACCUMULATE';
     ratingNote = 'Profilo interessante per ingressi graduali / PAC';
@@ -880,28 +906,65 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
     ratingNote = 'Multipli tirati / premio eccessivo rispetto ai fondamentali';
   }
 
+  // Bear / Base / Bull Sensitivity Matrix
+  const epsRef = (f.forwardEps && f.forwardEps > 0) ? Number(f.forwardEps) : ((f.trailingEps && f.trailingEps > 0) ? Number(f.trailingEps) : null);
+  const styleMult = cat === 'GROWTH' ? { bear: 18, base: 24, bull: 30 }
+    : cat === 'CICLICO' ? { bear: 11, base: 14, bull: 17 }
+    : cat === 'DIFENSIVO' ? { bear: 13, base: 16, bull: 19 }
+    : { bear: 10, base: 13, bull: 16 };
+
+  const curPx = Number(pc.currentPrice) || 0;
+  let sensitivityRows = '';
+  if (epsRef && curPx > 0) {
+    const epsBear = epsRef * 0.72;
+    const epsBase = epsRef * 0.92;
+    const epsBull = epsRef * 1.05;
+    const fvBear = epsBear * styleMult.bear;
+    const fvBase = epsBase * styleMult.base;
+    const fvBull = epsBull * styleMult.bull;
+    const diffPct = (fv) => fmtPct(((fv - curPx) / curPx) * 100);
+    sensitivityRows = `| **🐻 Bear Case (Stress)** | EPS normalizzato -28% (${sym} ${fmtNum(epsBear, 2)}) | ${styleMult.bear}x | **${sym} ${fmtNum(fvBear)}** | ${diffPct(fvBear)} |
+| **⚖️ Base Case** | EPS prudenziale (${sym} ${fmtNum(epsBase, 2)}) | ${styleMult.base}x | **${sym} ${fmtNum(fvBase)}** | ${diffPct(fvBase)} |
+| **🐂 Bull Case** | Piena esecuzione (${sym} ${fmtNum(epsBull, 2)}) | ${styleMult.bull}x | **${sym} ${fmtNum(fvBull)}** | ${diffPct(fvBull)} |`;
+  } else if (curPx > 0) {
+    const fvBear = curPx * 0.80;
+    const fvBase = pc.targetMeanPrice || curPx;
+    const fvBull = pc.targetHighPrice || (curPx * 1.20);
+    const diffPct = (fv) => fmtPct(((fv - curPx) / curPx) * 100);
+    sensitivityRows = `| **🐻 Bear Case (Stress)** | Compressione margini/domanda (-20%) | N/D | **${sym} ${fmtNum(fvBear)}** | ${diffPct(fvBear)} |
+| **⚖️ Base Case** | Scenario centrale normalizzato | N/D | **${sym} ${fmtNum(fvBase)}** | ${diffPct(fvBase)} |
+| **🐂 Bull Case** | Espansione multipli / consenso alto | N/D | **${sym} ${fmtNum(fvBull)}** | ${diffPct(fvBull)} |`;
+  }
+
   const y1 = ctx.historicalPeriods?.['1Y']?.changePct;
   const y3 = ctx.historicalPeriods?.['3Y']?.changePct;
+  const debtNote = (f.totalDebt && Number(f.totalDebt) > 0)
+    ? `Debito Totale ${fmtBigMoney(f.totalDebt, cur)} (Debt/Equity ${fmtNum(f.debtToEquity, 1)}) — verificare nuove emissioni o impegni fuori bilancio su Form 10-Q.`
+    : 'Verificare eventuali impegni di fornitura/capex fuori bilancio (10-Q) non visibili dallo snapshot sintetico.';
 
   return `## 🔎 Analisi AI Titolo in Watchlist — ${ctx.ticker} (${ctx.name})
 
 **Categoria Azionaria:** ${styleCfg.badge} *(Sorgente: ${ctx.equityCategorySource === 'MANUAL' ? 'Manuale' : 'Automatica'})*
 **Sintesi Operativa / Rating:** **${operationalRating}** — ${ratingNote} (${valuationReasons[0] || verdict})
 
-### 1. Sintesi Profilo & Prezzo Odierno
+### 1. Sintesi Profilo, Prezzo & Rischio Tecnico
 - **Prezzo Odierno:** **${sym} ${fmtNum(pc.currentPrice)}** (1D: ${fmtPct(pc.dayChangePercent)})
-- **Posizionamento Tecnico:** ${pc.pctFrom52wHigh !== null ? `${fmtPct(pc.pctFrom52wHigh)} dai massimi 52w` : 'N/D'} | vs SMA200: ${fmtPct(pc.pctVsSma200)}
+- **Posizionamento Tecnico:** ${pc.pctFrom52wHigh !== null ? `${fmtPct(pc.pctFrom52wHigh)} dai massimi 52w` : 'N/D'} | vs SMA50: ${fmtPct(pc.pctVsSma50)} | vs SMA200: ${fmtPct(pc.pctVsSma200)}${isBelowBothSmas ? ' — ⚠️ *Rischio "falling knife": preferire PAC/tranche o attesa conferma*' : ''}
 - **Storico Multi-Anno:** 1Y: **${fmtPct(y1)}** | 3Y: **${fmtPct(y3)}** | Market Cap: ${fmtBigMoney(f.marketCap, cur)}
 
-### 2. Analisi Specifica (${styleCfg.label}) sui Fondamentali
-- **Multipli:** P/E Trailing ${fmtNum(peTrail, 1)}x | P/E Forward ${fmtNum(peFwd, 1)}x | PEG ${fmtNum(peg, 2)}x | P/B ${fmtNum(f.priceToBook, 2)}x | EV/EBITDA ${fmtNum(f.enterpriseToEbitda, 2)}x
-- **Redditività & Cassa:** Operating Margin ${fmtRatioPct(f.operatingMargins)} | Profit Margin ${fmtRatioPct(f.profitMargins)} | ROE ${fmtRatioPct(f.returnOnEquity)} | FCF ${fmtBigMoney(f.freeCashflow, cur)} | Beta ${fmtNum(f.beta ?? ctx.asset?.beta, 2)} | Dividend Yield ${divYield ? fmtPct(divYield, false) : '0.00%'}
+### 2. Analisi Specifica (${styleCfg.label}) & Red Flag da Verificare
+- **Multipli:** P/E Trailing ${fmtNum(peTrail, 1)}x | P/E Forward ${fmtNum(peFwd, 1)}x *(cautela su possibili picchi EPS di consenso)* | PEG ${fmtNum(peg, 2)}x | P/B ${fmtNum(f.priceToBook, 2)}x | EV/EBITDA ${fmtNum(f.enterpriseToEbitda, 2)}x
+- **Redditività, Cassa & Bilancio:** Gross Margin ${fmtRatioPct(f.grossMargins)} | Operating Margin ${fmtRatioPct(f.operatingMargins)} | Profit Margin ${fmtRatioPct(f.profitMargins)} | ROE ${fmtRatioPct(f.returnOnEquity)} | FCF ${fmtBigMoney(f.freeCashflow, cur)} | Beta ${fmtNum(f.beta ?? ctx.asset?.beta, 2)} | Dividend Yield ${divYield ? fmtPct(divYield, false) : '0.00%'}
+- **Controllo Debito / 10-Q / Guidance:** ${debtNote}
 
-### 3. Andamento Rispetto all'Ultima Trimestrale
-- ${qp ? `**${qp.quarter || 'Ultima Trimestrale'}** (${qp.reportedDate || qp.periodEndDate || 'data N/D'}): EPS ${qp.epsActual ?? 'N/D'} vs stima ${qp.epsEstimate ?? 'N/D'} (Sorpresa **${fmtPct(qp.surprisePercent)}**). Dal rilascio ad oggi il titolo ha registrato **${fmtPct(qp.changeSinceQuarterPct)}**.` : 'Dati trimestrali non ancora disponibili in cache.'}
+### 3. Andamento Rispetto all'Ultima Trimestrale (FY vs CY)
+- ${qp ? `**${qp.quarter || 'Ultima Trimestrale'}** (chiusura ${qp.periodEndDate || 'N/D'}, pubb. ${qp.reportedDate || 'N/D'} — allineare eventuale sfasamento FY/CY con lo storico annuale): EPS ${qp.epsActual ?? 'N/D'} vs stima ${qp.epsEstimate ?? 'N/D'} (Sorpresa **${fmtPct(qp.surprisePercent)}**). Dal rilascio ad oggi il titolo ha registrato **${fmtPct(qp.changeSinceQuarterPct)}**.` : 'Dati trimestrali non ancora disponibili in cache.'}
 
-### 4. Valutazione del Prezzo Odierno vs Analisi
+### 4. Valutazione del Prezzo Odierno — Matrice Bear / Base / Bull
 - **Giudizio Quantitativo:** **${verdict}**
+${sensitivityRows ? `| Scenario | Assunzioni Chiave | Multiplo Target | Fair Value Stimato | Scarto vs Prezzo |
+| :--- | :--- | :--- | :--- | :--- |
+${sensitivityRows}` : ''}
 - **Driver Principali:** ${valuationReasons.length > 0 ? valuationReasons.join('; ') : 'Valutazione neutrale in assenza di multipli estremi.'}
 - **Riferimento Consenso Analisti:** ${pc.targetMeanPrice ? `Target medio ${sym} ${fmtNum(pc.targetMeanPrice)} (${fmtPct(pc.upsideToMeanTargetPct)} rispetto al prezzo odierno)` : 'Target analisti non disponibile.'}
 

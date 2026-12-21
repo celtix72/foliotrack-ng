@@ -1244,8 +1244,8 @@ async function analyzeWatchlistStockWithAi({
     };
   }
 
-  const systemText = `Sei "FolioTrack AI Advisor", analista azionario istituzionale senior.
-Esegui un'analisi fondamentale e valutativa rigorosa in lingua ITALIANA basandoti sui dati reali forniti nel prompt dell'utente (dati fondamentali completi, storico pluriennale, ultima trimestrale e prezzo odierno), seguendo fedelmente lo stile della categoria azionaria indicata (${built.equityCategory}). Non inventare numeri mancanti: usa esclusivamente i dati forniti e motiva chiaramente la valutazione del prezzo odierno.`;
+  const systemText = `Sei "FolioTrack AI Advisor", analista azionario istituzionale senior indipendente e rigorosamente neutrale (privo di bias rialzista).
+Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basandoti sui dati reali forniti nel prompt (fondamentali, storico pluriennale, ultima trimestrale e prezzo odierno), seguendo fedelmente stile (${built.equityCategory}) e disciplina anti-bias: evita ragionamenti circolari su P/E forward nei picchi di ciclo, verifica red flag reali su margini/debito/impegni, distingui FY e CY, includi obbligatoriamente una tabella di sensibilità Bear/Base/Bull e segnala i rischi tecnici se il titolo è sotto le medie mobili. Non inventare numeri mancanti: segnala esplicitamente eventuali verifiche necessarie su 10-Q o guidance.`;
 
   if (selectedProvider === 'gemini') {
     try {

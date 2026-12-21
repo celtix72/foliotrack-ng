@@ -248,7 +248,11 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.equal(analyzeData.equityCategory, 'CICLICO');
     assert.ok(STOCK_RATINGS.includes(analyzeData.verdict), `Expected canonical verdict, got ${analyzeData.verdict}`);
     assert.ok(analyzeData.verdictSummary && analyzeData.verdictSummary.length > 5);
+    assert.ok(analyzeData.prompt.includes('Bear Case (Stress)'));
+    assert.ok(analyzeData.prompt.includes('DISCIPLINA METODOLOGICA OBBLIGATORIA'));
+    assert.ok(analyzeData.prompt.includes('FY vs CY'));
     assert.ok(analyzeData.response.includes('Analisi Specifica (Ciclico)'));
+    assert.ok(analyzeData.response.includes('Bear Case (Stress)'));
     assert.ok(analyzeData.response.includes('Valutazione del Prezzo Odierno'));
     assert.ok(analyzeData.reportId);
 
