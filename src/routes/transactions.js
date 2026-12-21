@@ -198,7 +198,7 @@ function computeTransactionAmount(type, quantity, price, commission, tax, exchan
       return Math.max(0, grossEur - commEur - tx);
     case 'DIVIDEND':
     case 'INTEREST':
-      return Math.max(0, grossEur - tx);
+      return Math.max(0, grossEur - commEur - tx);
     case 'DEPOSIT':
     case 'WITHDRAWAL':
       return grossEur;
@@ -1080,18 +1080,19 @@ router.put('/:id', (req, res) => {
     ensureAssetExists(cleanTicker, prc, parentPort?.currency || 'EUR', assetType);
   }
 
+  if (comm < 0 || tx < 0) {
+    return res.status(400).json({ success: false, error: 'Commissioni e imposte non possono essere negative.' });
+  }
+  if (fx <= 0) {
+    return res.status(400).json({ success: false, error: 'Il tasso di cambio FX deve essere maggiore di 0.' });
+  }
+
   if (cleanType === 'SELL') {
     if (qty <= 0) {
       return res.status(400).json({ success: false, error: 'La quantità da vendere deve essere maggiore di 0.' });
     }
     if (prc <= 0) {
       return res.status(400).json({ success: false, error: 'Il prezzo di vendita deve essere maggiore di 0.' });
-    }
-    if (comm < 0 || tx < 0) {
-      return res.status(400).json({ success: false, error: 'Commissioni e imposte non possono essere negative.' });
-    }
-    if (fx <= 0) {
-      return res.status(400).json({ success: false, error: 'Il tasso di cambio FX deve essere maggiore di 0.' });
     }
   }
 

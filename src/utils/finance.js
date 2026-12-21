@@ -518,9 +518,11 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
 
       case 'DIVIDEND':
       case 'INTEREST': {
+        const divGrossEur = (fxRate !== 1.0 && fxRate > 0) ? ((qty * price) / fxRate) : (qty * price);
+        const divCommEur = (fxRate !== 1.0 && fxRate > 0 && commission > 0) ? (commission / fxRate) : commission;
         const netIncome = specifiedAmount > 0
           ? specifiedAmount
-          : ((qty > 0 && price > 0 ? qty * price : 0.0) - tax);
+          : Math.max(0, (qty > 0 && price > 0 ? divGrossEur : 0.0) - divCommEur - tax);
         currentCash += netIncome;
         totalDividends += netIncome;
         if (ticker && positions[ticker]) {
@@ -940,8 +942,12 @@ function computeTransactionCashDelta(tx) {
       return grossEur - commEur - tax;
     }
     case 'DIVIDEND':
-    case 'INTEREST':
-      return specifiedAmount > 0 ? specifiedAmount : ((qty > 0 && price > 0 ? qty * price : 0.0) - tax);
+    case 'INTEREST': {
+      if (specifiedAmount > 0) return specifiedAmount;
+      const divGrossEur = (fxRate !== 1.0 && fxRate > 0) ? ((qty * price) / fxRate) : (qty * price);
+      const divCommEur = (fxRate !== 1.0 && fxRate > 0 && commission > 0) ? (commission / fxRate) : commission;
+      return Math.max(0, (qty > 0 && price > 0 ? divGrossEur : 0.0) - divCommEur - tax);
+    }
     case 'FEE':
     case 'TAX':
       return -(specifiedAmount > 0 ? specifiedAmount : (commission + tax));

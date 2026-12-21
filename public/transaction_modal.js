@@ -19,10 +19,23 @@
     return '€';
   }
 
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   function getPortfolioHoldings(portfolioId) {
     if (!portfolioId) return [];
     const p = userPortfolios.find(x => String(x.id) === String(portfolioId));
     return (p && p.metrics && Array.isArray(p.metrics.holdings)) ? p.metrics.holdings : [];
+  }
+
+  function getOpenHoldingsInPortfolio(portfolioId) {
+    return getPortfolioHoldings(portfolioId).filter(h => (Number(h.quantity) || 0) > 1e-9);
   }
 
   function getHoldingInPortfolio(portfolioId, ticker) {
@@ -106,32 +119,34 @@
             </div>
           </div>
 
-          <!-- Quick-Pick Holdings in Portfolio (Visible on SELL) -->
+          <!-- Quick-Pick Holdings in Portfolio (Visible on SELL & DIVIDEND) -->
           <div id="holdingsQuickPickRow" class="hidden">
             <label for="txPortfolioHoldingPick" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-300 flex items-center justify-between">
-              <span>Seleziona Titolo in Portafoglio da Vendere</span>
-              <span class="text-[10px] text-gray-400 font-mono font-normal">Solo titoli posseduti</span>
+              <span id="holdingsQuickPickLabel">Seleziona Titolo in Portafoglio</span>
+              <span class="text-[10px] text-gray-400 font-mono font-normal">Solo posizioni aperte</span>
             </label>
             <select id="txPortfolioHoldingPick"
-              class="mt-1 block w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-white/10 bg-gray-50/50 dark:bg-[#141416] text-gray-900 dark:text-white text-xs font-mono font-medium focus:ring-2 focus:ring-rose-500 focus:outline-none">
-              <option value="">-- Seleziona un titolo da vendere --</option>
+              class="mt-1 block w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-white/10 bg-gray-50/50 dark:bg-[#141416] text-gray-900 dark:text-white text-xs font-mono font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none">
+              <option value="">-- Seleziona un titolo --</option>
             </select>
           </div>
 
           <!-- Ticker Search & Autocomplete -->
           <div id="tickerRow" class="relative">
-            <label for="txTicker" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-300">
-              Ticker o ISIN <span id="tickerRequiredStar">*</span>
-            </label>
-            <div class="mt-1 relative">
-              <input type="text" id="txTicker" name="assetTicker" autocomplete="off"
-                placeholder="Cerca es. AAPL, NVDA, CSPX.MI, IT0005518524..."
-                class="block w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-white/10 bg-gray-50/50 dark:bg-[#141416] text-gray-900 dark:text-white text-xs font-mono uppercase focus:ring-2 focus:ring-emerald-500 focus:outline-none">
-              <span id="tickerSearchSpinner" class="hidden absolute right-3 top-2.5 animate-spin w-4 h-4 border-2 border-emerald-500 border-t-transparent rounded-full"></span>
-            </div>
+            <div id="tickerInputWrap">
+              <label for="txTicker" class="block text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-300">
+                Ticker o ISIN <span id="tickerRequiredStar">*</span>
+              </label>
+              <div class="mt-1 relative">
+                <input type="text" id="txTicker" name="assetTicker" autocomplete="off"
+                  placeholder="Cerca es. AAPL, NVDA, CSPX.MI, IT0005518524..."
+                  class="block w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-white/10 bg-gray-50/50 dark:bg-[#141416] text-gray-900 dark:text-white text-xs font-mono uppercase focus:ring-2 focus:ring-emerald-500 focus:outline-none">
+                <span id="tickerSearchSpinner" class="hidden absolute right-3 top-2.5 animate-spin w-4 h-4 border-2 border-emerald-500 border-t-transparent rounded-full"></span>
+              </div>
 
-            <!-- Autocomplete Results Dropdown -->
-            <div id="tickerDropdown" class="hidden absolute left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto bg-white dark:bg-[#1a1a1c] border border-gray-200 dark:border-white/10 rounded-xl shadow-xl z-50 divide-y divide-gray-100 dark:divide-white/5">
+              <!-- Autocomplete Results Dropdown -->
+              <div id="tickerDropdown" class="hidden absolute left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto bg-white dark:bg-[#1a1a1c] border border-gray-200 dark:border-white/10 rounded-xl shadow-xl z-50 divide-y divide-gray-100 dark:divide-white/5">
+              </div>
             </div>
 
             <!-- Holding Info Banner (Quote possedute, PMC, etc) -->
@@ -277,38 +292,154 @@
     }
   }
 
-  function updateHoldingsQuickPick() {
+  function isHoldingQuickPickType(type) {
+    return type === 'SELL' || type === 'DIVIDEND';
+  }
+
+  async function applySelectedHolding(holding, options = {}) {
+    if (!holding) return;
+    const type = document.getElementById('txType')?.value || 'BUY';
+    const tickerEl = document.getElementById('txTicker');
+    const pickEl = document.getElementById('txPortfolioHoldingPick');
+    const currEl = document.getElementById('txCurrency');
+    const qtyEl = document.getElementById('txQuantity');
+    const priceEl = document.getElementById('txPrice');
+    const fxEl = document.getElementById('txFxRate');
+
+    if (tickerEl) tickerEl.value = holding.ticker;
+    if (pickEl) pickEl.value = holding.ticker;
+
+    const curr = (options.currency || holding.currency || 'EUR').toUpperCase();
+    if (currEl && !options.preserveCurrency) {
+      currEl.value = curr;
+    }
+
+    if (qtyEl && options.setQuantity !== false) {
+      const maxQty = Number(holding.quantity) || 0;
+      qtyEl.value = maxQty > 0 ? maxQty : '';
+    }
+
+    if (priceEl) {
+      if (options.setPrice && type === 'SELL') {
+        const prc = Number(holding.currentPriceNative || holding.currentPrice || holding.pmcNative || holding.pmc || 0);
+        priceEl.value = prc > 0 ? prc.toFixed(2) : '';
+        if (priceEl.dataset) priceEl.dataset.autoFilledPrice = 'true';
+      } else if (options.clearAutoPrice && type === 'DIVIDEND' && priceEl.dataset && priceEl.dataset.autoFilledPrice === 'true') {
+        priceEl.value = '';
+        delete priceEl.dataset.autoFilledPrice;
+      }
+    }
+
+    updateCurrencyLabels();
+    recalculateModalCountervalue();
+
+    if (options.resolveFx !== false && fxEl) {
+      const targetTicker = String(holding.ticker || '').trim().toUpperCase();
+      const targetCurr = (currEl?.value || curr).toUpperCase();
+      const fxRate = await fetchLiveFxRate(targetCurr);
+      const currentTicker = String(tickerEl?.value || '').trim().toUpperCase();
+      const currentCurr = String(currEl?.value || '').toUpperCase();
+      if (currentTicker === targetTicker && currentCurr === targetCurr) {
+        fxEl.value = fxRate;
+        updateCurrencyLabels();
+        recalculateModalCountervalue();
+      }
+    }
+  }
+
+  function updateHoldingsQuickPick(options = {}) {
     const type = document.getElementById('txType')?.value;
     const pId = document.getElementById('txPortfolio')?.value;
     const quickPickRow = document.getElementById('holdingsQuickPickRow');
+    const quickPickLabel = document.getElementById('holdingsQuickPickLabel');
     const select = document.getElementById('txPortfolioHoldingPick');
+    const tickerInputWrap = document.getElementById('tickerInputWrap');
+    const tickerEl = document.getElementById('txTicker');
 
     if (!quickPickRow || !select) return;
 
-    if (type !== 'SELL' || !pId) {
+    if (!isHoldingQuickPickType(type) || !pId) {
       quickPickRow.classList.add('hidden');
-      select.innerHTML = '<option value="">-- Seleziona un titolo da vendere --</option>';
+      if (tickerInputWrap && !['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(type)) {
+        tickerInputWrap.classList.remove('hidden');
+      }
+      select.innerHTML = '<option value="">-- Seleziona un titolo --</option>';
       return;
     }
 
-    const holdings = getPortfolioHoldings(pId);
-    if (!holdings || holdings.length === 0) {
-      quickPickRow.classList.remove('hidden');
-      select.innerHTML = '<option value="">Nessun titolo aperto in questo portafoglio</option>';
-      return;
+    if (quickPickLabel) {
+      quickPickLabel.textContent = type === 'SELL'
+        ? 'Titolo in Portafoglio da Vendere *'
+        : 'Titolo in Portafoglio (Dividendo) *';
+    }
+    select.className = type === 'SELL'
+      ? 'mt-1 block w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-white/10 bg-gray-50/50 dark:bg-[#141416] text-gray-900 dark:text-white text-xs font-mono font-medium focus:ring-2 focus:ring-rose-500 focus:outline-none'
+      : 'mt-1 block w-full px-3 py-2 rounded-xl border border-gray-300 dark:border-white/10 bg-gray-50/50 dark:bg-[#141416] text-gray-900 dark:text-white text-xs font-mono font-medium focus:ring-2 focus:ring-emerald-500 focus:outline-none';
+
+    const openHoldings = getOpenHoldingsInPortfolio(pId);
+    const currentTicker = String(tickerEl?.value || '').trim().toUpperCase();
+    const matchedHolding = currentTicker
+      ? openHoldings.find(h => String(h.ticker || '').toUpperCase() === currentTicker)
+      : null;
+
+    // On creation of SELL / DIVIDEND, hide free-text global ticker search so only open holdings are proposed
+    if (tickerInputWrap) {
+      if (!currentEditingTxId || matchedHolding) {
+        tickerInputWrap.classList.add('hidden');
+      } else {
+        tickerInputWrap.classList.remove('hidden');
+      }
     }
 
     quickPickRow.classList.remove('hidden');
-    select.innerHTML = '<option value="">-- Seleziona un titolo da vendere (' + holdings.length + ' in portafoglio) --</option>' +
-      holdings.map(h => {
-        const curr = (h.currency || 'EUR').toUpperCase();
-        const currSym = getCurrencySymbol(curr);
-        const qty = Number(h.quantity) || 0;
-        const prc = Number(h.currentPriceNative || h.currentPrice || h.pmc || 0);
-        return `<option value="${h.ticker}" data-curr="${curr}" data-qty="${qty}" data-prc="${prc}" data-pmc="${h.pmc || 0}">
-          ${h.ticker} - ${h.name || h.ticker} (${qty} quote - ${currSym} ${prc.toFixed(2)})
+
+    if (openHoldings.length === 0) {
+      select.innerHTML = '<option value="">Nessuna posizione aperta in questo portafoglio</option>';
+      if (currentEditingTxId && currentTicker) {
+        select.innerHTML += `<option value="${escapeHtml(currentTicker)}">${escapeHtml(currentTicker)} (posizione chiusa)</option>`;
+        select.value = currentTicker;
+      } else if (!currentEditingTxId && !options.preserveInputs) {
+        if (tickerEl) tickerEl.value = '';
+        const qtyEl = document.getElementById('txQuantity');
+        const priceEl = document.getElementById('txPrice');
+        if (qtyEl) qtyEl.value = '';
+        if (priceEl && (type === 'SELL' || (priceEl.dataset && priceEl.dataset.autoFilledPrice === 'true'))) {
+          priceEl.value = '';
+          if (priceEl.dataset) delete priceEl.dataset.autoFilledPrice;
+        }
+      }
+      return;
+    }
+
+    let optionsHtml = openHoldings.map(h => {
+      const curr = (h.currency || 'EUR').toUpperCase();
+      const currSym = getCurrencySymbol(curr);
+      const qty = Number(h.quantity) || 0;
+      const prc = Number(h.currentPriceNative || h.currentPrice || h.pmcNative || h.pmc || 0);
+      return `<option value="${escapeHtml(h.ticker)}" data-curr="${escapeHtml(curr)}" data-qty="${qty}" data-prc="${prc}" data-pmc="${h.pmc || 0}">
+          ${escapeHtml(h.ticker)} - ${escapeHtml(h.name || h.ticker)} (${qty} quote - ${currSym} ${prc.toFixed(2)})
         </option>`;
-      }).join('');
+    }).join('');
+
+    if (currentEditingTxId && currentTicker && !matchedHolding) {
+      optionsHtml = `<option value="${escapeHtml(currentTicker)}">${escapeHtml(currentTicker)} (posizione chiusa)</option>` + optionsHtml;
+    }
+    select.innerHTML = optionsHtml;
+
+    const targetHolding = matchedHolding || (!currentEditingTxId ? openHoldings[0] : null);
+    if (targetHolding) {
+      select.value = targetHolding.ticker;
+      if (!currentEditingTxId && !options.preserveInputs) {
+        applySelectedHolding(targetHolding, {
+          setQuantity: true,
+          setPrice: type === 'SELL',
+          clearAutoPrice: type === 'DIVIDEND',
+          resolveFx: true
+        });
+      }
+    } else if (currentEditingTxId && currentTicker) {
+      select.value = currentTicker;
+    }
   }
 
   function validateSellQuantity() {
@@ -321,7 +452,7 @@
     const submitBtn = document.getElementById('txModalSubmitBtn');
     const banner = document.getElementById('holdingInfoBanner');
 
-    if (type !== 'SELL' || !pId || !ticker) {
+    if (!isHoldingQuickPickType(type) || !pId) {
       if (banner) banner.classList.add('hidden');
       if (alertBox && alertBox.dataset.sellError) {
         alertBox.classList.add('hidden');
@@ -331,18 +462,83 @@
       return true;
     }
 
-    const holding = getHoldingInPortfolio(pId, ticker);
-    if (!holding || (Number(holding.quantity) || 0) <= 1e-9) {
+    const openHoldings = getOpenHoldingsInPortfolio(pId);
+    const holding = ticker ? getHoldingInPortfolio(pId, ticker) : null;
+    const availableQty = holding ? (Number(holding.quantity) || 0) : 0;
+
+    if (type === 'DIVIDEND') {
+      if (alertBox && alertBox.dataset.sellError) {
+        alertBox.classList.add('hidden');
+        delete alertBox.dataset.sellError;
+      }
+
+      if (!currentEditingTxId && openHoldings.length === 0) {
+        if (banner) {
+          banner.className = 'mt-2 p-2.5 rounded-xl text-xs font-mono bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20';
+          banner.innerHTML = '⚠️ <strong>Nessuna posizione aperta:</strong> questo portafoglio non contiene titoli posseduti per registrare un dividendo.';
+          banner.classList.remove('hidden');
+        }
+        if (submitBtn) submitBtn.disabled = true;
+        return false;
+      }
+
+      if (holding && availableQty > 1e-9 && banner) {
+        const curr = (holding.currency || 'EUR').toUpperCase();
+        const currSym = getCurrencySymbol(curr);
+        const pmc = holding.pmcNative || holding.pmc || 0;
+        const curP = holding.currentPriceNative || holding.currentPrice || pmc;
+        banner.className = 'mt-2 p-2.5 rounded-xl text-xs font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 flex items-center justify-between';
+        banner.innerHTML = `
+          <div class="truncate mr-2">
+            <span>In Portafoglio: <strong>${availableQty} quote</strong> (${escapeHtml(curr)})</span>
+            <span class="text-[10px] text-gray-500 dark:text-gray-400 block">PMC: ${currSym} ${Number(pmc).toFixed(2)} | Attuale: ${currSym} ${Number(curP).toFixed(2)}</span>
+          </div>
+          <button type="button" id="btnMaxDividendQty" class="shrink-0 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-[10px] font-bold transition shadow-xs">
+            Q.tà Max (${availableQty})
+          </button>
+        `;
+        banner.classList.remove('hidden');
+
+        const btnMaxDiv = document.getElementById('btnMaxDividendQty');
+        if (btnMaxDiv) {
+          btnMaxDiv.onclick = (e) => {
+            e.preventDefault();
+            document.getElementById('txQuantity').value = availableQty;
+            recalculateModalCountervalue();
+          };
+        }
+      } else if (banner) {
+        banner.classList.add('hidden');
+      }
+
+      if (submitBtn) submitBtn.disabled = false;
+      return true;
+    }
+
+    if (!ticker) {
+      if (banner) {
+        if (openHoldings.length === 0) {
+          banner.className = 'mt-2 p-2.5 rounded-xl text-xs font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20';
+          banner.innerHTML = '⚠️ <strong>Nessuna posizione aperta:</strong> non ci sono titoli posseduti da vendere in questo portafoglio.';
+          banner.classList.remove('hidden');
+        } else {
+          banner.classList.add('hidden');
+        }
+      }
+      if (submitBtn) submitBtn.disabled = true;
+      return false;
+    }
+
+    if (!holding || availableQty <= 1e-9) {
       if (banner) {
         banner.className = 'mt-2 p-2.5 rounded-xl text-xs font-mono bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-500/20';
-        banner.innerHTML = `⚠️ <strong>Nessuna quota posseduta:</strong> il titolo <strong>${ticker}</strong> non è presente in questo portafoglio. Impossibile registrare una vendita.`;
+        banner.innerHTML = `⚠️ <strong>Nessuna quota posseduta:</strong> il titolo <strong>${escapeHtml(ticker)}</strong> non è presente in questo portafoglio. Impossibile registrare una vendita.`;
         banner.classList.remove('hidden');
       }
       if (submitBtn) submitBtn.disabled = true;
       return false;
     }
 
-    const availableQty = Number(holding.quantity) || 0;
     const curr = (holding.currency || 'EUR').toUpperCase();
     const currSym = getCurrencySymbol(curr);
     const pmc = holding.pmcNative || holding.pmc || 0;
@@ -352,7 +548,7 @@
       banner.className = 'mt-2 p-2.5 rounded-xl text-xs font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 flex items-center justify-between';
       banner.innerHTML = `
         <div class="truncate mr-2">
-          <span>In Portafoglio: <strong>${availableQty} quote</strong> (${curr})</span>
+          <span>In Portafoglio: <strong>${availableQty} quote</strong> (${escapeHtml(curr)})</span>
           <span class="text-[10px] text-gray-500 dark:text-gray-400 block">PMC: ${currSym} ${Number(pmc).toFixed(2)} | Attuale: ${currSym} ${Number(curP).toFixed(2)}</span>
         </div>
         <button type="button" id="btnSellAll" class="shrink-0 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 active:scale-95 text-white text-[10px] font-bold transition shadow-xs">
@@ -415,19 +611,23 @@
     validateSellQuantity();
 
     // 1. Calculate native countervalue in asset currency ($ if USD, € if EUR)
+    const isDirectType = ['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(type);
+    const effectiveDirectAmt = isDirectType ? directAmt : 0;
+    const taxInNative = (curr !== 'EUR' && fx > 0) ? (tax * fx) : tax;
+
     let grossNative = qty * price;
     let netNative = grossNative;
 
     if (type === 'SELL') {
-      netNative = Math.max(0, grossNative - comm);
+      netNative = Math.max(0, grossNative - comm - taxInNative);
     } else if (type === 'BUY') {
-      netNative = grossNative + comm;
-    } else if (['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(type)) {
-      netNative = directAmt > 0 ? directAmt : grossNative;
+      netNative = grossNative + comm + taxInNative;
+    } else if (isDirectType) {
+      netNative = effectiveDirectAmt > 0 ? effectiveDirectAmt : grossNative;
     } else if (type === 'DIVIDEND' || type === 'INTEREST') {
-      netNative = directAmt > 0 ? directAmt : Math.max(0, grossNative - tax);
+      netNative = Math.max(0, grossNative - comm - taxInNative);
     } else if (type === 'FEE' || type === 'TAX') {
-      netNative = directAmt > 0 ? directAmt : (comm + tax);
+      netNative = comm + taxInNative;
     }
 
     // Format native countervalue string
@@ -449,6 +649,10 @@
         counterLabelEl.textContent = `Controvalore Vendita (${curr}):`;
       } else if (type === 'BUY') {
         counterLabelEl.textContent = `Controvalore Acquisto (${curr}):`;
+      } else if (type === 'DIVIDEND') {
+        counterLabelEl.textContent = `Controvalore Netto Dividendo (${curr}):`;
+      } else if (type === 'INTEREST') {
+        counterLabelEl.textContent = `Controvalore Netto Cedola (${curr}):`;
       } else {
         counterLabelEl.textContent = `Controvalore (${curr}):`;
       }
@@ -463,10 +667,14 @@
         const grossEur = (qty * price) / fx;
         const commEur = comm > 0 ? (comm / fx) : 0;
         let netEur = 0;
-        if (type === 'SELL') {
+        if (type === 'SELL' || type === 'DIVIDEND' || type === 'INTEREST') {
           netEur = Math.max(0, grossEur - commEur - tax);
         } else if (type === 'BUY') {
           netEur = grossEur + commEur + tax;
+        } else if (type === 'FEE' || type === 'TAX') {
+          netEur = commEur + tax;
+        } else if (isDirectType) {
+          netEur = (effectiveDirectAmt > 0 ? effectiveDirectAmt : (qty * price)) / fx;
         } else {
           netEur = grossEur;
         }
@@ -478,9 +686,10 @@
     }
   }
 
-  function handleTypeChange() {
+  function handleTypeChange(options = {}) {
     const type = document.getElementById('txType').value;
     const tickerRow = document.getElementById('tickerRow');
+    const tickerInputWrap = document.getElementById('tickerInputWrap');
     const tickerRequiredStar = document.getElementById('tickerRequiredStar');
     const directAmountRow = document.getElementById('directAmountRow');
     const feesRow = document.getElementById('feesRow');
@@ -498,6 +707,9 @@
       quantityCol.classList.add('hidden');
     } else {
       tickerRow.classList.remove('hidden');
+      if (tickerInputWrap && !isHoldingQuickPickType(type)) {
+        tickerInputWrap.classList.remove('hidden');
+      }
       tickerRequiredStar.classList.remove('hidden');
       directAmountRow.classList.add('hidden');
       feesRow.classList.remove('hidden');
@@ -509,7 +721,7 @@
       if (type === 'SELL') {
         badgeDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
         submitBtn.className = 'btn-pill px-6 py-2 bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-medium transition shadow-md shadow-rose-600/20';
-        submitBtn.textContent = 'Conferma Vendita (SELL)';
+        submitBtn.textContent = currentEditingTxId ? 'Aggiorna Vendita (SELL)' : 'Conferma Vendita (SELL)';
       } else {
         badgeDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
         submitBtn.className = 'btn-pill px-6 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-medium transition shadow-md shadow-emerald-600/20';
@@ -517,7 +729,7 @@
       }
     }
 
-    updateHoldingsQuickPick();
+    updateHoldingsQuickPick(options);
     updateCurrencyLabels();
     recalculateModalCountervalue();
   }
@@ -564,7 +776,9 @@
               const qData = await qRes.json();
               if (qData.success && qData.quote) {
                 if (qData.quote.currentPrice) {
-                  document.getElementById('txPrice').value = qData.quote.currentPrice;
+                  const priceEl = document.getElementById('txPrice');
+                  priceEl.value = qData.quote.currentPrice;
+                  if (priceEl.dataset) priceEl.dataset.autoFilledPrice = 'true';
                 }
                 if (qData.quote.currency) {
                   const curr = (qData.quote.currency || 'EUR').toUpperCase();
@@ -603,7 +817,7 @@
             select.value = currentVal;
           }
         }
-        updateHoldingsQuickPick();
+        updateHoldingsQuickPick({ preserveInputs: true });
       }
     } catch (err) {
       console.warn('Error loading portfolios in modal:', err);
@@ -618,45 +832,94 @@
 
     await loadUserPortfolios();
 
+    document.getElementById('transactionForm')?.reset();
+    const priceInput = document.getElementById('txPrice');
+    if (priceInput && priceInput.dataset) delete priceInput.dataset.autoFilledPrice;
     currentEditingTxId = options.id || null;
     const titleEl = document.getElementById('txModalTitle');
-    const isSell = options.type === 'SELL';
+    const cleanType = (options.type || 'BUY').toUpperCase();
+    const isSell = cleanType === 'SELL';
+    const isDirectType = ['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(cleanType);
     titleEl.textContent = currentEditingTxId
       ? 'Modifica Transazione'
       : (isSell ? 'Nuova Vendita Titolo (SELL)' : 'Nuova Transazione');
 
     // Set default date to today
-    document.getElementById('txDate').value = options.date || new Date().toISOString().split('T')[0];
+    document.getElementById('txDate').value = options.date ? String(options.date).slice(0, 10) : new Date().toISOString().split('T')[0];
 
     if (options.portfolioId) document.getElementById('txPortfolio').value = options.portfolioId;
-    if (options.type) document.getElementById('txType').value = options.type;
-    if (options.assetTicker) document.getElementById('txTicker').value = options.assetTicker;
-    if (options.quantity) document.getElementById('txQuantity').value = options.quantity;
-    if (options.price) document.getElementById('txPrice').value = options.price;
-    if (options.commission) document.getElementById('txCommission').value = options.commission;
-    if (options.tax) document.getElementById('txTax').value = options.tax;
-    if (options.notes) document.getElementById('txNotes').value = options.notes;
-    if (options.amount) document.getElementById('txAmount').value = options.amount;
+    if (options.type) document.getElementById('txType').value = cleanType;
+
+    const selectedPortfolioId = document.getElementById('txPortfolio').value;
+    const openHoldings = getOpenHoldingsInPortfolio(selectedPortfolioId);
+    let preselectedHolding = null;
+    if (options.assetTicker) {
+      preselectedHolding = openHoldings.find(h => String(h.ticker || '').toUpperCase() === String(options.assetTicker).trim().toUpperCase()) || null;
+    } else if (!currentEditingTxId && isHoldingQuickPickType(cleanType) && openHoldings.length > 0) {
+      preselectedHolding = openHoldings[0];
+    }
+
+    const effectiveTicker = options.assetTicker || (preselectedHolding ? preselectedHolding.ticker : '');
+    if (effectiveTicker) document.getElementById('txTicker').value = effectiveTicker;
+    document.getElementById('txCommission').value = options.commission !== undefined && options.commission !== null ? options.commission : '0.00';
+    document.getElementById('txTax').value = options.tax !== undefined && options.tax !== null ? options.tax : '0.00';
+    document.getElementById('txNotes').value = options.notes || '';
 
     // Currency handling
     let curr = options.currency ? options.currency.toUpperCase() : 'EUR';
-    // If not passed explicitly, check if assetTicker is in portfolio
-    if (!options.currency && options.assetTicker) {
-      const h = getHoldingInPortfolio(options.portfolioId || document.getElementById('txPortfolio').value, options.assetTicker);
+    // If not passed explicitly, check if effectiveTicker is in portfolio
+    if (!options.currency && effectiveTicker) {
+      const h = preselectedHolding || getHoldingInPortfolio(selectedPortfolioId, effectiveTicker);
       if (h && h.currency) curr = h.currency.toUpperCase();
     }
     document.getElementById('txCurrency').value = curr;
 
     // Exchange rate handling
+    let resolvedFx = 1.0;
     if (options.exchangeRate && Number(options.exchangeRate) > 0) {
-      document.getElementById('txFxRate').value = options.exchangeRate;
+      resolvedFx = Number(options.exchangeRate);
     } else {
-      const fxRate = await fetchLiveFxRate(curr);
-      document.getElementById('txFxRate').value = fxRate;
+      resolvedFx = await fetchLiveFxRate(curr);
+    }
+    document.getElementById('txFxRate').value = resolvedFx;
+
+    const optQty = Number(options.quantity) || 0;
+    const optPrice = Number(options.price) || 0;
+    const optAmt = Number(options.amount) || 0;
+    const optComm = Number(options.commission) || 0;
+    const optTax = Number(options.tax) || 0;
+
+    if (isDirectType) {
+      document.getElementById('txQuantity').value = optQty > 0 ? optQty : '';
+      document.getElementById('txPrice').value = optPrice > 0 ? optPrice : '';
+      document.getElementById('txAmount').value = optAmt > 0 ? optAmt : (optQty > 0 && optPrice > 0 ? Number((optQty * optPrice).toFixed(2)) : '');
+    } else {
+      // Never leak hidden stale txAmount into quantity*price+/-fees transactions (BUY/SELL/DIVIDEND/INTEREST)
+      document.getElementById('txAmount').value = '';
+      if ((cleanType === 'DIVIDEND' || cleanType === 'INTEREST') && optQty <= 0 && optPrice <= 0 && optAmt > 0) {
+        const fxScale = (curr !== 'EUR' && resolvedFx > 0) ? resolvedFx : 1.0;
+        const impliedGross = Math.max(0, (optAmt + optTax) * fxScale + optComm);
+        document.getElementById('txQuantity').value = 1;
+        document.getElementById('txPrice').value = Number(impliedGross.toFixed(4));
+      } else if (!currentEditingTxId && isHoldingQuickPickType(cleanType) && preselectedHolding) {
+        const maxQty = Number(preselectedHolding.quantity) || 0;
+        document.getElementById('txQuantity').value = optQty > 0 ? optQty : (maxQty > 0 ? maxQty : '');
+        if (optPrice > 0) {
+          document.getElementById('txPrice').value = optPrice;
+        } else if (cleanType === 'SELL') {
+          const marketPrc = Number(preselectedHolding.currentPriceNative || preselectedHolding.currentPrice || preselectedHolding.pmcNative || preselectedHolding.pmc || 0);
+          document.getElementById('txPrice').value = marketPrc > 0 ? marketPrc.toFixed(2) : '';
+          if (priceInput && priceInput.dataset) priceInput.dataset.autoFilledPrice = 'true';
+        } else {
+          document.getElementById('txPrice').value = '';
+        }
+      } else {
+        document.getElementById('txQuantity').value = optQty > 0 ? optQty : '';
+        document.getElementById('txPrice').value = optPrice > 0 ? optPrice : '';
+      }
     }
 
-    handleTypeChange();
-    updateHoldingsQuickPick();
+    handleTypeChange({ preserveInputs: true });
     updateCurrencyLabels();
     recalculateModalCountervalue();
 
@@ -684,35 +947,29 @@
       recalculateModalCountervalue();
     });
 
-    document.getElementById('txType').addEventListener('change', handleTypeChange);
+    document.getElementById('txType').addEventListener('change', () => handleTypeChange());
 
-    // Quick-pick holding in portfolio for SELL
+    // Quick-pick holding in portfolio for SELL & DIVIDEND
     document.getElementById('txPortfolioHoldingPick')?.addEventListener('change', async (e) => {
       const ticker = e.target.value;
       if (!ticker) return;
 
+      const type = document.getElementById('txType')?.value;
       const pId = document.getElementById('txPortfolio').value;
-      const h = getHoldingInPortfolio(pId, ticker);
+      const h = getOpenHoldingsInPortfolio(pId).find(item => String(item.ticker || '').toUpperCase() === ticker.toUpperCase());
       if (h) {
-        document.getElementById('txTicker').value = h.ticker;
-        const curr = (h.currency || 'EUR').toUpperCase();
-        document.getElementById('txCurrency').value = curr;
-
-        const prc = h.currentPriceNative || h.currentPrice || h.pmcNative || h.pmc || 0;
-        document.getElementById('txPrice').value = Number(prc) > 0 ? Number(prc).toFixed(2) : '';
-
-        // If user hasn't typed quantity yet, propose full quantity
-        const currentQty = parseFloat(document.getElementById('txQuantity').value) || 0;
-        if (currentQty <= 0) {
-          document.getElementById('txQuantity').value = h.quantity;
-        }
-
-        const fxRate = await fetchLiveFxRate(curr);
-        document.getElementById('txFxRate').value = fxRate;
-
-        updateCurrencyLabels();
-        recalculateModalCountervalue();
+        await applySelectedHolding(h, {
+          setQuantity: true,
+          setPrice: type === 'SELL',
+          clearAutoPrice: type === 'DIVIDEND',
+          resolveFx: true
+        });
       }
+    });
+
+    // Clear auto-filled marker when user manually edits price
+    document.getElementById('txPrice')?.addEventListener('input', (e) => {
+      if (e.target && e.target.dataset) delete e.target.dataset.autoFilledPrice;
     });
 
     // Valuta change event
@@ -752,9 +1009,11 @@
       const submitBtn = document.getElementById('txModalSubmitBtn');
 
       const formData = new FormData(e.target);
+      const cleanType = (formData.get('type') || '').toUpperCase().trim();
+      const isDirectType = ['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(cleanType);
       const payload = {
         portfolioId: parseInt(formData.get('portfolioId'), 10),
-        type: formData.get('type'),
+        type: cleanType,
         assetTicker: formData.get('assetTicker') ? formData.get('assetTicker').trim().toUpperCase() : null,
         date: formData.get('date'),
         quantity: parseFloat(formData.get('quantity')) || 0,
@@ -762,7 +1021,7 @@
         commission: parseFloat(formData.get('commission')) || 0,
         tax: parseFloat(formData.get('tax')) || 0,
         exchangeRate: parseFloat(formData.get('exchangeRate')) || 1.0,
-        amount: parseFloat(formData.get('amount')) || 0,
+        amount: isDirectType ? (parseFloat(formData.get('amount')) || 0) : 0,
         notes: formData.get('notes') ? formData.get('notes').trim() : ''
       };
 
@@ -818,7 +1077,9 @@
         alertBox.classList.remove('hidden');
       } finally {
         submitBtn.disabled = false;
-        submitBtn.textContent = payload.type === 'SELL' ? 'Conferma Vendita (SELL)' : 'Salva Movimento';
+        submitBtn.textContent = payload.type === 'SELL'
+          ? (currentEditingTxId ? 'Aggiorna Vendita (SELL)' : 'Conferma Vendita (SELL)')
+          : (currentEditingTxId ? 'Aggiorna Movimento' : 'Salva Movimento');
       }
     });
   }
