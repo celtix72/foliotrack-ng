@@ -11,6 +11,8 @@ const {
   generateHeuristicWatchlistStockAssessment
 } = require('../utils/watchlistAiPrompt');
 
+const DEFAULT_STOCK_ANALYSIS_MODEL = 'gemini-flash-latest';
+
 function normalizeNvidiaModel(model) {
   if (!model || model === 'nvidia' || model === 'nvidia-ultramon' || model === 'ultramon' || model === 'nvidia/llama-3.1-nemotron-70b-instruct') {
     return 'nvidia/nemotron-3-ultra-550b-a55b';
@@ -645,47 +647,53 @@ async function callGeminiGenerate({ apiKey, model, systemText, contents, tempera
     throw new Error('Chiave API Google Gemini mancante o vuota.');
   }
 
-  const requested = model || 'gemini-1.5-flash';
+  const requested = String(model || DEFAULT_STOCK_ANALYSIS_MODEL).trim();
 
   // 1. Discover models supported by this specific API key
   const available = await fetchGeminiSupportedModels(cleanKey);
 
-  // 2. Build ordered candidate list
+  // 2. Build ordered candidate list (always prioritize exact requested model first, including *-latest aliases)
   const candidates = [];
-
-  if (available.length > 0) {
-    // Exact requested match
-    const exact = available.find(m => m.id === requested);
-    if (exact) candidates.push(exact);
-
-    // Matching variants (e.g. gemini-1.5-pro-latest matching gemini-1.5-pro)
-    const variant = available.find(m => m.id.includes(requested.replace(/-latest$/, '')) || requested.includes(m.id.replace(/-latest$/, '')));
-    if (variant && !candidates.some(c => c.id === variant.id)) candidates.push(variant);
-
-    // Highest reliability flash models
-    const flash2 = available.find(m => m.id.includes('2.0-flash'));
-    if (flash2 && !candidates.some(c => c.id === flash2.id)) candidates.push(flash2);
-
-    const flash15 = available.find(m => m.id.includes('1.5-flash'));
-    if (flash15 && !candidates.some(c => c.id === flash15.id)) candidates.push(flash15);
-
-    const pro15 = available.find(m => m.id.includes('1.5-pro'));
-    if (pro15 && !candidates.some(c => c.id === pro15.id)) candidates.push(pro15);
-
-    for (const m of available) {
-      if (!candidates.some(c => c.id === m.id)) candidates.push(m);
+  const pushCandidate = (id, version = 'v1beta') => {
+    if (!id) return;
+    if (!candidates.some(c => c.id === id && c.version === version)) {
+      candidates.push({ id, version });
     }
+  };
+
+  const exactAvail = available.find(m => m.id === requested);
+  if (exactAvail) {
+    pushCandidate(exactAvail.id, exactAvail.version);
+  } else {
+    // Always try the exact requested alias on v1beta first (e.g. gemini-flash-latest)
+    pushCandidate(requested, 'v1beta');
   }
 
-  // Fallback defaults if discovery was restricted
-  if (candidates.length === 0) {
-    candidates.push(
-      { id: 'gemini-1.5-flash', version: 'v1' },
-      { id: 'gemini-1.5-pro', version: 'v1' },
-      { id: 'gemini-2.0-flash', version: 'v1beta' },
-      { id: 'gemini-1.5-flash', version: 'v1beta' },
-      { id: 'gemini-1.5-pro-latest', version: 'v1beta' }
-    );
+  if (available.length > 0) {
+    const flashLatestAvail = available.find(m => m.id === 'gemini-flash-latest');
+    if (flashLatestAvail) pushCandidate(flashLatestAvail.id, flashLatestAvail.version);
+
+    const flash25 = available.find(m => m.id.includes('2.5-flash') && !m.id.includes('lite'));
+    if (flash25) pushCandidate(flash25.id, flash25.version);
+
+    const flash2 = available.find(m => m.id.includes('2.0-flash'));
+    if (flash2) pushCandidate(flash2.id, flash2.version);
+
+    const flash15 = available.find(m => m.id.includes('1.5-flash'));
+    if (flash15) pushCandidate(flash15.id, flash15.version);
+
+    const pro15 = available.find(m => m.id.includes('1.5-pro'));
+    if (pro15) pushCandidate(pro15.id, pro15.version);
+
+    for (const m of available) {
+      pushCandidate(m.id, m.version);
+    }
+  } else {
+    pushCandidate('gemini-flash-latest', 'v1beta');
+    pushCandidate('gemini-2.5-flash', 'v1beta');
+    pushCandidate('gemini-2.0-flash', 'v1beta');
+    pushCandidate('gemini-1.5-flash', 'v1');
+    pushCandidate('gemini-1.5-pro', 'v1');
   }
 
   let lastError = null;
@@ -706,64 +714,81 @@ async function callGeminiGenerate({ apiKey, model, systemText, contents, tempera
     });
   }
 
-  for (const cand of candidates) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/${cand.version}/models/${cand.id}:generateContent?key=${cleanKey}`;
+  const maxAttemptsPerCandidate = (idx) => (idx === 0 ? 2 : 1);
 
-      const res = await fetch(url, {
-        signal: AbortSignal.timeout(45000),
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: payloadContents,
-          generationConfig: {
-            temperature,
-            maxOutputTokens: 8192
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const cand = candidates[idx];
+    const attempts = maxAttemptsPerCandidate(idx);
+
+    for (let tryNum = 0; tryNum < attempts; tryNum++) {
+      try {
+        if (tryNum > 0) {
+          await new Promise(r => setTimeout(r, 2500));
+        }
+        const url = `https://generativelanguage.googleapis.com/${cand.version}/models/${cand.id}:generateContent?key=${cleanKey}`;
+
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(90000),
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: payloadContents,
+            generationConfig: {
+              temperature,
+              maxOutputTokens: 8192
+            }
+          })
+        });
+
+        if (!res.ok) {
+          const errText = await res.text();
+          let parsedErr = errText;
+          try {
+            const j = JSON.parse(errText);
+            if (j.error?.message) parsedErr = j.error.message;
+          } catch (_) {}
+
+          if (parsedErr.includes('API_KEY_INVALID') || parsedErr.includes('API key not valid')) {
+            throw new Error('La chiave API Google Gemini inserita non è valida. Verifica la chiave su Google AI Studio (aistudio.google.com/app/apikey).');
           }
-        })
-      });
 
-      if (!res.ok) {
-        const errText = await res.text();
-        let parsedErr = errText;
-        try {
-          const j = JSON.parse(errText);
-          if (j.error?.message) parsedErr = j.error.message;
-        } catch (_) {}
+          if ((res.status === 429 || res.status === 503) && tryNum + 1 < attempts) {
+            console.warn(`[AI Gemini] Modello ${cand.id} (${res.status}), nuovo tentativo tra 2.5s...`);
+            lastError = new Error(`Modello ${cand.id} temporaneamente occupato (${parsedErr}).`);
+            continue;
+          }
 
-        if (parsedErr.includes('API_KEY_INVALID') || parsedErr.includes('API key not valid')) {
-          throw new Error('La chiave API Google Gemini inserita non è valida. Verifica la chiave su Google AI Studio (aistudio.google.com/app/apikey).');
+          console.warn(`[AI Gemini] Modello ${cand.id} (${cand.version}) ha risposto con ${res.status}: ${parsedErr.slice(0, 120)}...`);
+          lastError = new Error(`Modello ${cand.id} temporaneamente non disponibile (${parsedErr}).`);
+          break;
         }
 
-        console.warn(`[AI Gemini] Modello ${cand.id} (${cand.version}) ha risposto con ${res.status}: ${parsedErr.slice(0, 100)}... Provo modello alternativo.`);
-        lastError = new Error(`Modello ${cand.id} temporaneamente non disponibile (${parsedErr}).`);
-        continue;
-      }
+        const data = await res.json();
+        const replyText = data.candidates?.[0]?.content?.parts?.[0]?.text;
 
-      const data = await res.json();
-      const replyText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (replyText) {
+          return {
+            model: cand.id,
+            text: replyText,
+            fallbackUsed: cand.id !== requested
+          };
+        }
 
-      if (replyText) {
-        return {
-          model: cand.id,
-          text: replyText,
-          fallbackUsed: cand.id !== requested
-        };
+        const finishReason = data.candidates?.[0]?.finishReason;
+        if (finishReason && finishReason !== 'STOP') {
+          return {
+            model: cand.id,
+            text: `La risposta è terminata con stato "${finishReason}". Prova a riformulare la domanda.`,
+            fallbackUsed: cand.id !== requested
+          };
+        }
+      } catch (err) {
+        if (err.message.includes('non è valida')) {
+          throw err;
+        }
+        lastError = err;
+        if (tryNum + 1 >= attempts) break;
       }
-
-      const finishReason = data.candidates?.[0]?.finishReason;
-      if (finishReason && finishReason !== 'STOP') {
-        return {
-          model: cand.id,
-          text: `La risposta è terminata con stato "${finishReason}". Prova a riformulare la domanda.`,
-          fallbackUsed: cand.id !== requested
-        };
-      }
-    } catch (err) {
-      if (err.message.includes('non è valida')) {
-        throw err;
-      }
-      lastError = err;
     }
   }
 
@@ -1201,45 +1226,63 @@ LINEE GUIDA PER LE RISPOSTE:
 async function analyzeWatchlistStockWithAi({
   stockContext,
   customPrompt = null,
-  model = 'gemini-2.0-flash',
+  model = DEFAULT_STOCK_ANALYSIS_MODEL,
   apiKey = null,
-  provider = 'auto',
-  customBaseUrl = null
+  provider = 'gemini',
+  customBaseUrl = null,
+  allowHeuristicFallback = true
 }) {
   if (!stockContext) throw new Error('Contesto del titolo mancante.');
 
   const built = buildWatchlistStockAnalysisPrompt(stockContext);
   const finalPrompt = (customPrompt && String(customPrompt).trim()) ? String(customPrompt).trim() : built.prompt;
 
-  let selectedProvider = provider || 'auto';
+  let selectedProvider = provider || 'gemini';
   let activeKey = apiKey ? String(apiKey).trim() : null;
 
-  if (selectedProvider === 'auto') {
+  if (selectedProvider === 'auto' || selectedProvider === 'gemini') {
+    if (!activeKey && process.env.GEMINI_API_KEY) {
+      activeKey = process.env.GEMINI_API_KEY.trim();
+    }
     if (activeKey) {
       selectedProvider = 'gemini';
-    } else if (process.env.GEMINI_API_KEY) {
-      selectedProvider = 'gemini';
-      activeKey = process.env.GEMINI_API_KEY.trim();
-    } else if (process.env.NVIDIA_API_KEY) {
-      selectedProvider = 'nvidia';
-      activeKey = process.env.NVIDIA_API_KEY.trim();
-    } else if (process.env.OPENAI_API_KEY) {
-      selectedProvider = 'openai';
-      activeKey = process.env.OPENAI_API_KEY.trim();
-    } else if (process.env.OPENROUTER_API_KEY) {
-      selectedProvider = 'openrouter';
-      activeKey = process.env.OPENROUTER_API_KEY.trim();
-    } else {
-      selectedProvider = 'heuristic';
+    } else if (selectedProvider === 'auto') {
+      if (process.env.NVIDIA_API_KEY) {
+        selectedProvider = 'nvidia';
+        activeKey = process.env.NVIDIA_API_KEY.trim();
+      } else if (process.env.OPENAI_API_KEY) {
+        selectedProvider = 'openai';
+        activeKey = process.env.OPENAI_API_KEY.trim();
+      } else if (process.env.OPENROUTER_API_KEY) {
+        selectedProvider = 'openrouter';
+        activeKey = process.env.OPENROUTER_API_KEY.trim();
+      } else {
+        selectedProvider = 'heuristic';
+      }
     }
   }
 
-  if (selectedProvider === 'heuristic' || !activeKey) {
+  if (selectedProvider === 'heuristic') {
     return {
       provider: 'heuristic',
       model: 'motore-quantitativo-locale',
       prompt: finalPrompt,
       message: generateHeuristicWatchlistStockAssessment(stockContext),
+      usedFallback: false,
+      ...built
+    };
+  }
+
+  if (!activeKey) {
+    if (!allowHeuristicFallback) {
+      throw new Error('Chiave API Google Gemini mancante per eseguire analisi schedulata con gemini-flash-latest.');
+    }
+    return {
+      provider: 'heuristic',
+      model: 'motore-quantitativo-locale',
+      prompt: finalPrompt,
+      message: generateHeuristicWatchlistStockAssessment(stockContext),
+      usedFallback: true,
       ...built
     };
   }
@@ -1249,9 +1292,10 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
 
   if (selectedProvider === 'gemini') {
     try {
+      const targetModel = DEFAULT_STOCK_ANALYSIS_MODEL;
       const res = await callGeminiGenerate({
         apiKey: activeKey,
-        model: model || 'gemini-2.0-flash',
+        model: model || targetModel,
         systemText,
         contents: [{ role: 'user', parts: [{ text: finalPrompt }] }],
         temperature: 0.3
@@ -1261,15 +1305,21 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
         model: res.model,
         prompt: finalPrompt,
         message: res.text,
+        usedFallback: false,
         ...built
       };
     } catch (err) {
+      if (!allowHeuristicFallback) {
+        throw err;
+      }
       console.warn('[AI Watchlist Stock] Gemini call failed, fallback heuristic:', err.message);
       return {
         provider: 'heuristic',
         model: 'motore-quantitativo-fallback',
         prompt: finalPrompt,
         message: `⚠️ *(Chiamata a Google Gemini non riuscita: ${err.message}. Di seguito l'analisi quantitativa locale)*\n\n${generateHeuristicWatchlistStockAssessment(stockContext)}`,
+        usedFallback: true,
+        errorMessage: err.message,
         ...built
       };
     }
@@ -1337,6 +1387,7 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
 }
 
 module.exports = {
+  DEFAULT_STOCK_ANALYSIS_MODEL,
   fetchTavilyNews,
   resolveMarketName,
   buildWeeklyReportPrompt,

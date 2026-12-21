@@ -812,7 +812,7 @@
 
   function resolveSelectedChatModelAndProvider() {
     const modelSelect = document.getElementById('chatModelSelect');
-    const model = modelSelect ? modelSelect.value : 'gemini-2.0-flash';
+    const model = modelSelect ? modelSelect.value : 'gemini-flash-latest';
     const selectedOpt = modelSelect?.selectedOptions?.[0];
 
     let provider = selectedOpt?.getAttribute('data-provider') || 'auto';
@@ -1021,13 +1021,61 @@
         sel.value = prevVal;
       }
       updateWatchlistStyleBadgeForTicker(sel.value);
+      if (sel.value) {
+        prepareWatchlistStockPrompt(sel.value);
+      }
     } catch (err) {
       console.warn('[AI Watchlist] Errore caricamento titoli:', err);
       sel.innerHTML = '<option value="">Errore caricamento watchlist</option>';
     }
   }
 
-  async function loadWatchlistStockPrompt() {
+  const DEDICATED_STOCK_MODEL = 'gemini-flash-latest';
+  const preparedWatchlistPrompts = new Map();
+
+  function setAutoPromptStatus(text, isReady = false) {
+    const el = document.getElementById('watchlistAutoPromptStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.className = isReady
+      ? 'text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold'
+      : 'text-[10px] font-mono text-gray-500 dark:text-gray-400';
+  }
+
+  async function prepareWatchlistStockPrompt(ticker, { force = false } = {}) {
+    const cleanTicker = String(ticker || '').trim().toUpperCase();
+    if (!cleanTicker) return null;
+
+    if (!force && preparedWatchlistPrompts.has(cleanTicker)) {
+      const cached = preparedWatchlistPrompts.get(cleanTicker);
+      setAutoPromptStatus(`✓ Prompt pronto automaticamente per ${cleanTicker} (${cached.styleLabel || cached.equityCategory})`, true);
+      return cached;
+    }
+
+    setAutoPromptStatus(`⏳ Preparazione automatica prompt per ${cleanTicker}...`, false);
+    try {
+      const res = await fetch(`/api/ai/prompts/watchlist-stock?ticker=${encodeURIComponent(cleanTicker)}`);
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.prompt) {
+        throw new Error(data.error || 'Impossibile compilare il prompt del titolo.');
+      }
+
+      preparedWatchlistPrompts.set(cleanTicker, data);
+      const item = cachedWatchlistStocks.find(s => s.ticker === cleanTicker);
+      if (item && data.equityCategory) {
+        item.equityCategory = data.equityCategory;
+        item.equityCategorySource = data.equityCategorySource;
+        updateWatchlistStyleBadgeForTicker(cleanTicker);
+      }
+      setAutoPromptStatus(`✓ Prompt pronto automaticamente per ${cleanTicker} (${data.styleLabel || data.equityCategory})`, true);
+      return data;
+    } catch (err) {
+      setAutoPromptStatus(`⚠️ ${err.message}`, false);
+      return null;
+    }
+  }
+
+  async function openWatchlistPromptPreviewModal() {
     const sel = document.getElementById('watchlistStockSelect');
     const ticker = (sel?.value || '').trim().toUpperCase();
     if (!ticker) {
@@ -1035,29 +1083,34 @@
       return;
     }
 
-    const btn = document.getElementById('btnLoadWatchlistPrompt');
-    if (btn) btn.disabled = true;
-    showPromptFeedback(`Recupero fondamentali, storico e trimestrale per ${ticker}...`);
+    const modal = document.getElementById('watchlistPromptPreviewModal');
+    const titleEl = document.getElementById('watchlistPromptPreviewTitle');
+    const badgeEl = document.getElementById('watchlistPromptPreviewBadge');
+    const textEl = document.getElementById('watchlistPromptPreviewText');
+    const feedbackEl = document.getElementById('watchlistPromptCopyFeedback');
 
-    try {
-      const res = await fetch(`/api/ai/prompts/watchlist-stock?ticker=${encodeURIComponent(ticker)}`);
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.prompt) {
-        throw new Error(data.error || 'Impossibile generare il prompt per il titolo.');
-      }
+    if (feedbackEl) feedbackEl.classList.add('hidden');
+    if (titleEl) titleEl.textContent = `Prompt Analisi Titolo — ${ticker}`;
+    if (textEl) textEl.value = `⏳ Preparazione prompt in corso per ${ticker}...`;
+    modal?.classList.remove('hidden');
 
-      loadPromptIntoInput(data.prompt);
-      const item = cachedWatchlistStocks.find(s => s.ticker === ticker);
-      if (item && data.equityCategory) {
-        item.equityCategory = data.equityCategory;
-        item.equityCategorySource = data.equityCategorySource;
-        updateWatchlistStyleBadgeForTicker(ticker);
+    const data = await prepareWatchlistStockPrompt(ticker);
+    if (!data || !data.prompt) {
+      if (textEl) textEl.value = `Impossibile caricare il prompt per ${ticker}.`;
+      return;
+    }
+
+    if (textEl) textEl.value = data.prompt;
+    if (badgeEl) {
+      const cat = (data.equityCategory || '').toUpperCase();
+      const meta = WATCHLIST_STYLE_META[cat];
+      if (meta) {
+        badgeEl.textContent = `${meta.icon} ${meta.label}`;
+        badgeEl.className = `px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${meta.cls}`;
+        badgeEl.classList.remove('hidden');
+      } else {
+        badgeEl.classList.add('hidden');
       }
-      showPromptFeedback(`✓ Prompt ${data.styleLabel || data.equityCategory} pronto per ${ticker}! Puoi modificarlo o inviarlo.`);
-    } catch (err) {
-      showPromptFeedback(err.message, true);
-    } finally {
-      if (btn) btn.disabled = false;
     }
   }
 
@@ -1070,13 +1123,13 @@
       return;
     }
 
-    const { model, provider, modelDisplayName } = resolveSelectedChatModelAndProvider();
     const item = cachedWatchlistStocks.find(s => s.ticker === ticker);
     const styleMeta = item?.equityCategory ? WATCHLIST_STYLE_META[item.equityCategory] : null;
     const styleTag = styleMeta ? ` [${styleMeta.icon} ${styleMeta.label}]` : '';
+    const cachedPromptObj = preparedWatchlistPrompts.get(ticker);
 
-    appendUserMessage(`🔎 Analisi AI Titolo Watchlist: ${ticker}${styleTag} (fondamentali, storico pluriennale, andamento post-trimestrale e valutazione del prezzo odierno)`);
-    showThinkingIndicator(`${modelDisplayName} (${ticker})`);
+    appendUserMessage(`🔎 Analisi AI Titolo Watchlist (${DEDICATED_STOCK_MODEL}): ${ticker}${styleTag}`);
+    showThinkingIndicator(`${DEDICATED_STOCK_MODEL} (${ticker})`);
 
     const runBtn = document.getElementById('btnRunWatchlistAnalysis');
     const sendBtn = document.getElementById('btnSendPrompt');
@@ -1088,7 +1141,12 @@
       const res = await fetch('/api/ai/watchlist-analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ticker, model, provider })
+        body: JSON.stringify({
+          ticker,
+          model: DEDICATED_STOCK_MODEL,
+          provider: 'gemini',
+          customPrompt: cachedPromptObj?.prompt || undefined
+        })
       });
       const data = await res.json();
       removeThinkingIndicator();
@@ -1098,6 +1156,16 @@
         return;
       }
 
+      if (data.prompt) {
+        preparedWatchlistPrompts.set(ticker, {
+          ...(cachedPromptObj || {}),
+          ticker,
+          equityCategory: data.equityCategory,
+          styleLabel: data.styleLabel,
+          prompt: data.prompt
+        });
+      }
+
       if (item && data.equityCategory) {
         item.equityCategory = data.equityCategory;
         item.equityCategorySource = data.equityCategorySource;
@@ -1105,7 +1173,7 @@
       }
 
       appendModelMessage(data.response, {
-        model: `${data.model || model} • ${ticker} (${data.styleLabel || data.equityCategory})`,
+        model: `${data.model || DEDICATED_STOCK_MODEL} • ${ticker} (${data.styleLabel || data.equityCategory})`,
         verdict: data.verdict || null,
         verdictSummary: data.verdictSummary || null
       });
@@ -1127,6 +1195,239 @@
       if (sendBtn) sendBtn.disabled = false;
       isAiGenerating = false;
     }
+  }
+
+  // ==========================================
+  // STOCK AI ANALYSIS SCHEDULER & PACED QUEUE
+  // ==========================================
+  let watchlistSchedulePollTimer = null;
+  let lastScheduleCompletedSnapshot = '';
+
+  const SCHEDULE_STATUS_META = {
+    PENDING: { icon: '⏳', label: 'In Coda', cls: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border-blue-500/30' },
+    RUNNING: { icon: '⚙️', label: 'Analisi in corso', cls: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-500/30 animate-pulse' },
+    RETRY_WAIT: { icon: '🔄', label: 'Riprova Auto', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30' },
+    COMPLETED: { icon: '✅', label: 'Completata', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-500/30' },
+    FAILED: { icon: '⚠️', label: 'Errore Motore', cls: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-500/30' },
+    PAUSED: { icon: '⏸️', label: 'In Pausa', cls: 'bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300 border-gray-300 dark:border-white/20' }
+  };
+
+  function formatScheduleFrequency(s) {
+    const f = String(s.frequency || 'ONCE').toUpperCase();
+    const hh = String(s.run_hour ?? 22).padStart(2, '0');
+    const mm = String(s.run_minute ?? 0).padStart(2, '0');
+    if (f === 'DAILY') return `Giornaliera • ${hh}:${mm}`;
+    if (f === 'WEEKLY') return `Settimanale • ${hh}:${mm}`;
+    if (f === 'MONTHLY') return `Mensile • ${hh}:${mm}`;
+    return 'Coda (Una tantum)';
+  }
+
+  function renderWatchlistSchedules(schedules = []) {
+    const container = document.getElementById('watchlistSchedulesContainer');
+    const countBadge = document.getElementById('watchlistScheduleCountBadge');
+    if (countBadge) countBadge.textContent = String(schedules.length);
+    if (!container) return;
+
+    if (!schedules || schedules.length === 0) {
+      container.innerHTML = '<div class="text-[11px] font-mono text-gray-400">Nessuna analisi schedulata. Usa "Schedula / Coda" per eseguire in background senza limiti di tempo o errori.</div>';
+      return;
+    }
+
+    container.innerHTML = schedules.map(s => {
+      const st = SCHEDULE_STATUS_META[s.status] || SCHEDULE_STATUS_META.PENDING;
+      const nextTime = s.next_run_at ? formatReportDate(s.next_run_at) : '-';
+      const errNote = s.last_error ? `<div class="text-[10px] font-mono text-rose-500 truncate" title="${escapeHtml(s.last_error)}">⚠️ ${escapeHtml(s.last_error)}</div>` : '';
+
+      return `
+        <div class="p-2 rounded-xl bg-white/80 dark:bg-[#141416] border border-gray-200/70 dark:border-white/10 flex items-center justify-between gap-2 text-[11px] font-mono">
+          <div class="min-w-0 flex-1 space-y-0.5">
+            <div class="flex items-center flex-wrap gap-1.5">
+              <strong class="text-gray-900 dark:text-white">${escapeHtml(s.ticker)}</strong>
+              <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${st.cls}">${st.icon} ${st.label}</span>
+              ${s.last_verdict ? getVerdictBadge(s.last_verdict) : ''}
+              <span class="text-[10px] text-gray-400">${formatScheduleFrequency(s)}</span>
+              ${s.status !== 'COMPLETED' ? `<span class="text-[10px] text-gray-400">• Prossima: ${nextTime}</span>` : ''}
+            </div>
+            ${errNote}
+          </div>
+          <div class="flex items-center space-x-1 shrink-0">
+            ${s.last_report_id ? `<button type="button" class="btn-sched-open px-1.5 py-1 rounded bg-gray-100 dark:bg-white/5 hover:bg-gray-200 dark:hover:bg-white/10 text-[10px] cursor-pointer" data-report-id="${s.last_report_id}" title="Apri ultimo report">👁️</button>` : ''}
+            <button type="button" class="btn-sched-run px-1.5 py-1 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-[10px] cursor-pointer" data-sched-id="${s.id}" title="Esegui ora">▶</button>
+            <button type="button" class="btn-sched-toggle px-1.5 py-1 rounded bg-gray-100 dark:bg-white/5 hover:bg-gray-200 dark:hover:bg-white/10 text-[10px] cursor-pointer" data-sched-id="${s.id}" data-enabled="${s.enabled ? 1 : 0}" title="${s.enabled ? 'Metti in pausa' : 'Riprendi'}">${s.enabled ? '⏸' : '⏯'}</button>
+            <button type="button" class="btn-sched-del px-1.5 py-1 rounded text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 text-[10px] cursor-pointer" data-sched-id="${s.id}" title="Elimina">🗑️</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    container.querySelectorAll('.btn-sched-open').forEach(b => {
+      b.addEventListener('click', () => openAiReportViewer(b.getAttribute('data-report-id')));
+    });
+    container.querySelectorAll('.btn-sched-run').forEach(b => {
+      b.addEventListener('click', () => runWatchlistScheduleNow(b.getAttribute('data-sched-id')));
+    });
+    container.querySelectorAll('.btn-sched-toggle').forEach(b => {
+      b.addEventListener('click', () => toggleWatchlistSchedule(b.getAttribute('data-sched-id'), b.getAttribute('data-enabled') !== '1'));
+    });
+    container.querySelectorAll('.btn-sched-del').forEach(b => {
+      b.addEventListener('click', () => deleteWatchlistSchedule(b.getAttribute('data-sched-id')));
+    });
+  }
+
+  async function loadWatchlistSchedules() {
+    if (!document.getElementById('watchlistSchedulesContainer')) return [];
+    try {
+      const res = await fetch('/api/ai/watchlist-schedules');
+      const data = await res.json();
+      if (!data.success || !Array.isArray(data.schedules)) return [];
+
+      renderWatchlistSchedules(data.schedules);
+
+      // Refresh archived stock analyses automatically when a queued/scheduled run completes
+      const completedSig = data.schedules.map(s => `${s.id}:${s.status}:${s.last_report_id || ''}`).join('|');
+      if (lastScheduleCompletedSnapshot && lastScheduleCompletedSnapshot !== completedSig) {
+        if (typeof loadStockAnalysesHistory === 'function') loadStockAnalysesHistory();
+        loadSavedReportsCount();
+      }
+      lastScheduleCompletedSnapshot = completedSig;
+
+      const hasActiveQueue = data.schedules.some(s => s.enabled && ['PENDING', 'RUNNING', 'RETRY_WAIT'].includes(s.status) && (s.frequency === 'ONCE' || s.status === 'RUNNING'));
+      clearTimeout(watchlistSchedulePollTimer);
+      if (hasActiveQueue) {
+        watchlistSchedulePollTimer = setTimeout(() => loadWatchlistSchedules(), 8000);
+      }
+
+      return data.schedules;
+    } catch (e) {
+      console.warn('[AI Schedules] Errore caricamento coda:', e);
+      return [];
+    }
+  }
+
+  async function submitWatchlistSchedule({ scope = null, frequency = null, runHour = null, runMinute = null, dayOfWeek = null } = {}) {
+    const sel = document.getElementById('watchlistStockSelect');
+    const ticker = (sel?.value || '').trim().toUpperCase();
+    const effScope = scope || document.getElementById('scheduleScopeSelect')?.value || 'SINGLE';
+    const effFreq = frequency || document.getElementById('scheduleFrequencySelect')?.value || 'ONCE';
+    const effHour = runHour !== null ? runHour : parseInt(document.getElementById('scheduleHourInput')?.value || '22', 10);
+    const effMin = runMinute !== null ? runMinute : parseInt(document.getElementById('scheduleMinuteInput')?.value || '15', 10);
+    const effDow = dayOfWeek !== null ? dayOfWeek : document.getElementById('scheduleDowSelect')?.value;
+
+    if (effScope === 'SINGLE' && !ticker) {
+      showPromptFeedback('Seleziona un titolo azionario dalla lista.', true);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/ai/watchlist-schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: effScope,
+          ticker: effScope === 'SINGLE' ? ticker : undefined,
+          frequency: effFreq,
+          runHour: effHour,
+          runMinute: effMin,
+          dayOfWeek: effFreq === 'WEEKLY' ? Number(effDow) : null
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Impossibile creare la schedulazione.');
+      }
+
+      document.getElementById('watchlistScheduleModal')?.classList.add('hidden');
+      showPromptFeedback(`✓ Accodate ${data.count} analisi con ${data.model || DEDICATED_STOCK_MODEL}.`);
+      await loadWatchlistSchedules();
+    } catch (err) {
+      showPromptFeedback(err.message, true);
+    }
+  }
+
+  async function runWatchlistScheduleNow(scheduleId) {
+    try {
+      const res = await fetch(`/api/ai/watchlist-schedules/${scheduleId}/run-now`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sync: false })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Errore avvio coda.');
+      showPromptFeedback(`⏳ Esecuzione avviata con ${DEDICATED_STOCK_MODEL}...`);
+      await loadWatchlistSchedules();
+    } catch (err) {
+      showPromptFeedback(err.message, true);
+    }
+  }
+
+  async function toggleWatchlistSchedule(scheduleId, nextEnabled) {
+    try {
+      await fetch(`/api/ai/watchlist-schedules/${scheduleId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled })
+      });
+      await loadWatchlistSchedules();
+    } catch (err) {
+      showPromptFeedback(err.message, true);
+    }
+  }
+
+  async function deleteWatchlistSchedule(scheduleId) {
+    try {
+      await fetch(`/api/ai/watchlist-schedules/${scheduleId}`, { method: 'DELETE' });
+      await loadWatchlistSchedules();
+    } catch (err) {
+      showPromptFeedback(err.message, true);
+    }
+  }
+
+  function initWatchlistScheduleUiHandlers() {
+    const previewModal = document.getElementById('watchlistPromptPreviewModal');
+    const schedModal = document.getElementById('watchlistScheduleModal');
+    const freqSelect = document.getElementById('scheduleFrequencySelect');
+    const timeRow = document.getElementById('scheduleTimeConfigRow');
+    const dowRow = document.getElementById('scheduleDowRow');
+
+    const updateFreqVisibility = () => {
+      const v = freqSelect?.value || 'ONCE';
+      if (timeRow) timeRow.classList.toggle('hidden', v === 'ONCE');
+      if (dowRow) dowRow.classList.toggle('hidden', v !== 'WEEKLY');
+    };
+    freqSelect?.addEventListener('change', updateFreqVisibility);
+
+    document.getElementById('btnPreviewWatchlistPrompt')?.addEventListener('click', openWatchlistPromptPreviewModal);
+    document.getElementById('btnClosePromptPreviewModal')?.addEventListener('click', () => previewModal?.classList.add('hidden'));
+    previewModal?.addEventListener('click', (e) => { if (e.target === previewModal) previewModal.classList.add('hidden'); });
+
+    document.getElementById('btnCopyPreparedPrompt')?.addEventListener('click', () => {
+      const txt = document.getElementById('watchlistPromptPreviewText')?.value || '';
+      if (!txt) return;
+      navigator.clipboard.writeText(txt).then(() => {
+        const fb = document.getElementById('watchlistPromptCopyFeedback');
+        if (fb) {
+          fb.textContent = '✓ Prompt copiato negli appunti! Pronto da incollare in altri contesti.';
+          fb.classList.remove('hidden');
+        }
+      });
+    });
+
+    document.getElementById('btnRunFromPromptPreview')?.addEventListener('click', () => {
+      previewModal?.classList.add('hidden');
+      runWatchlistStockAnalysis();
+    });
+
+    document.getElementById('btnOpenScheduleModal')?.addEventListener('click', () => {
+      updateFreqVisibility();
+      schedModal?.classList.remove('hidden');
+    });
+    document.getElementById('btnCloseScheduleModal')?.addEventListener('click', () => schedModal?.classList.add('hidden'));
+    document.getElementById('btnCancelScheduleModal')?.addEventListener('click', () => schedModal?.classList.add('hidden'));
+    schedModal?.addEventListener('click', (e) => { if (e.target === schedModal) schedModal.classList.add('hidden'); });
+    document.getElementById('btnSubmitStockSchedule')?.addEventListener('click', () => submitWatchlistSchedule());
+    document.getElementById('btnScheduleAllWatchlistQuick')?.addEventListener('click', () => {
+      submitWatchlistSchedule({ scope: 'ALL_WATCHLIST', frequency: 'ONCE' });
+    });
   }
 
   function getReportTypeBadge(type, title) {
@@ -1920,12 +2221,14 @@
     updateSendButtonLabel();
     updateAiChatPortfolioLabel();
 
-    // Watchlist Stock AI Analysis Controls
+    // Watchlist Stock AI Analysis & Scheduler Controls
+    initWatchlistScheduleUiHandlers();
     await loadWatchlistStocksForAi();
+    await loadWatchlistSchedules();
     document.getElementById('watchlistStockSelect')?.addEventListener('change', (e) => {
       updateWatchlistStyleBadgeForTicker(e.target.value);
+      prepareWatchlistStockPrompt(e.target.value);
     });
-    document.getElementById('btnLoadWatchlistPrompt')?.addEventListener('click', loadWatchlistStockPrompt);
     document.getElementById('btnRunWatchlistAnalysis')?.addEventListener('click', runWatchlistStockAnalysis);
 
     // Auto-trigger weekly report if passed in URL query (?prompt=weekly-report)
@@ -1947,8 +2250,12 @@
     resetChatHistory,
     renderMarkdown,
     loadWatchlistStocksForAi,
-    loadWatchlistStockPrompt,
+    prepareWatchlistStockPrompt,
+    openWatchlistPromptPreviewModal,
     runWatchlistStockAnalysis,
+    loadWatchlistSchedules,
+    submitWatchlistSchedule,
+    runWatchlistScheduleNow,
     getVerdictBadge,
     loadStockAnalysesHistory,
     renderStockAnalysesHistory,

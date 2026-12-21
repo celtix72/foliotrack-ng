@@ -12,6 +12,7 @@ const {
   checkPortfolioChangeNotification
 } = require('./notificationService');
 const { scrapePortfolioNews } = require('./newsService');
+const { processDueStockAiSchedules } = require('./aiStockSchedulerService');
 
 let schedulerInterval = null;
 let isTickRunning = false;
@@ -269,6 +270,20 @@ async function runScheduledTick() {
     } catch (err) {
       // Non-blocking
     }
+  }
+  // 6. Scheduled Stock AI Analyses queue (runs paced with gemini-flash-latest + retry backoff)
+  try {
+    const aiQueueRes = await processDueStockAiSchedules({
+      dbInstance: getDb(),
+      maxJobsPerTick: 2,
+      minGapMs: 15000
+    });
+    if (aiQueueRes.processed > 0) {
+      const okCount = aiQueueRes.results.filter(r => r.success).length;
+      console.log(`[Scheduler] Analisi AI titoli eseguite in coda: ${okCount}/${aiQueueRes.processed}`);
+    }
+  } catch (err) {
+    console.warn('[Scheduler] Errore coda analisi AI titoli:', err.message);
   }
   } finally {
     isTickRunning = false;

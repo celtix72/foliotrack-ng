@@ -8,11 +8,20 @@ const { requireAuth } = require('../middlewares/authMiddleware');
 const { recalculatePortfolio, checkPortfolioAccess } = require('./portfolios');
 const { getAggregatedPortfolioData } = require('../services/portfolioAggregationService');
 const {
+  DEFAULT_STOCK_ANALYSIS_MODEL,
   generatePortfolioAiAssessment,
   chatWithPortfolioAi,
   analyzeWatchlistStockWithAi,
   buildWeeklyReportPrompt
 } = require('../services/aiService');
+const {
+  STOCK_ANALYSIS_MODEL,
+  createOrQueueStockSchedules,
+  getBatchWatchlistTickers,
+  saveWatchlistStockReport,
+  processDueStockAiSchedules,
+  runSingleStockScheduleNow
+} = require('../services/aiStockSchedulerService');
 const yahooFinance = require('../services/yahooFinance');
 const marketService = require('../services/marketService');
 const {
@@ -650,9 +659,7 @@ router.get('/prompts/watchlist-stock', async (req, res) => {
 router.post('/watchlist-analyze', async (req, res) => {
   const {
     ticker,
-    provider = 'auto',
-    model = 'gemini-2.0-flash',
-    apiKey,
+    provider = 'gemini',
     customBaseUrl,
     customPrompt,
     skipLive = false
@@ -672,43 +679,26 @@ router.post('/watchlist-analyze', async (req, res) => {
       skipLive: Boolean(skipLive)
     });
 
-    const resolvedProvider = resolveAiProviderFromModel(provider, model);
-    const effectiveKey = resolveApiKey(resolvedProvider, apiKey, req.user.id);
+    // Dedicated high-precision model for equity stock analysis (unless offline heuristic explicitly requested)
+    const enforcedProvider = provider === 'heuristic' ? 'heuristic' : 'gemini';
+    const enforcedModel = STOCK_ANALYSIS_MODEL || DEFAULT_STOCK_ANALYSIS_MODEL || 'gemini-flash-latest';
+    const effectiveKey = resolveApiKey(enforcedProvider, req.body?.apiKey, req.user.id);
 
     const result = await analyzeWatchlistStockWithAi({
       stockContext,
       customPrompt,
-      model,
+      model: enforcedModel,
       apiKey: effectiveKey,
-      provider: resolvedProvider,
+      provider: enforcedProvider,
       customBaseUrl
     });
 
-    const parsedVerdict = extractStockAnalysisVerdict(result.message, stockContext);
-
-    const savedId = saveAiReportRecord({
+    const saved = saveWatchlistStockReport({
+      dbInstance: db,
       userId: req.user.id,
-      portfolioId: 'watchlist',
-      portfolioName: `Watchlist (${cleanTicker})`,
-      reportType: 'WATCHLIST_STOCK_ANALYSIS',
-      reportTitle: `Analisi AI ${cleanTicker} (${result.styleLabel || result.equityCategory})`,
       ticker: cleanTicker,
-      equityCategory: result.equityCategory,
-      verdict: parsedVerdict.verdict,
-      verdictSummary: parsedVerdict.verdictSummary,
-      model: result.model || model,
-      provider: result.provider || resolvedProvider,
-      prompt: result.prompt,
-      content: result.message,
-      metadata: {
-        ticker: cleanTicker,
-        equityCategory: result.equityCategory,
-        equityCategorySource: result.equityCategorySource,
-        currentPrice: stockContext.priceContext?.currentPrice || null,
-        currency: stockContext.currency,
-        verdict: parsedVerdict.verdict,
-        verdictSummary: parsedVerdict.verdictSummary
-      }
+      result,
+      stockContext
     });
 
     return res.json({
@@ -717,17 +707,212 @@ router.post('/watchlist-analyze', async (req, res) => {
       equityCategory: result.equityCategory,
       equityCategorySource: result.equityCategorySource,
       styleLabel: result.styleLabel,
-      verdict: parsedVerdict.verdict,
-      verdictSummary: parsedVerdict.verdictSummary,
+      verdict: saved.verdict,
+      verdictSummary: saved.verdictSummary,
       prompt: result.prompt,
       response: result.message,
       provider: result.provider,
       model: result.model,
-      reportId: savedId
+      usedFallback: Boolean(result.usedFallback),
+      reportId: saved.reportId
     });
   } catch (err) {
     const status = err.statusCode || 500;
     return res.status(status).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * GET /api/ai/watchlist-schedules
+ * Lists queued and recurring AI stock analyses for the current user.
+ */
+router.get('/watchlist-schedules', (req, res) => {
+  try {
+    const rows = db.prepare(`
+      SELECT s.*, r.report_title, r.verdict as report_verdict, r.model as report_model, r.created_at as report_created_at
+      FROM ai_stock_schedules s
+      LEFT JOIN ai_reports r ON r.id = s.last_report_id
+      WHERE s.user_id = ?
+      ORDER BY
+        CASE s.status
+          WHEN 'RUNNING' THEN 0
+          WHEN 'RETRY_WAIT' THEN 1
+          WHEN 'PENDING' THEN 2
+          WHEN 'FAILED' THEN 3
+          WHEN 'PAUSED' THEN 4
+          ELSE 5
+        END ASC,
+        s.next_run_at ASC,
+        s.id DESC
+    `).all(req.user.id);
+
+    return res.json({
+      success: true,
+      model: STOCK_ANALYSIS_MODEL,
+      schedules: rows
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/watchlist-schedules
+ * Schedules or queues one stock or all watchlist equities using `gemini-flash-latest`.
+ */
+router.post('/watchlist-schedules', async (req, res) => {
+  const {
+    ticker,
+    mode = 'SINGLE',
+    frequency = 'ONCE',
+    runHour = 22,
+    runMinute = 0,
+    dayOfWeek = null,
+    delaySeconds = 0,
+    staggerSeconds = 20,
+    triggerImmediateQueue = true
+  } = req.body || {};
+
+  try {
+    let targetTickers = [];
+    if (String(mode).toUpperCase() === 'ALL_WATCHLIST' || String(ticker || '').toUpperCase() === 'ALL_WATCHLIST') {
+      targetTickers = getBatchWatchlistTickers(db, req.user.id, req.user.role);
+    } else if (ticker) {
+      targetTickers = [String(ticker).trim().toUpperCase()];
+    }
+
+    if (targetTickers.length === 0) {
+      return res.status(400).json({ success: false, error: 'Nessun ticker azionario valido trovato da schedulare.' });
+    }
+
+    const created = createOrQueueStockSchedules({
+      dbInstance: db,
+      userId: req.user.id,
+      tickers: targetTickers,
+      frequency,
+      runHour,
+      runMinute,
+      dayOfWeek,
+      delaySeconds,
+      staggerSeconds
+    });
+
+    // If queued ONCE without manual future delay, kick off paced background processing asynchronously
+    if (triggerImmediateQueue && String(frequency).toUpperCase() === 'ONCE' && Number(delaySeconds) <= 5) {
+      setImmediate(() => {
+        processDueStockAiSchedules({
+          dbInstance: db,
+          maxJobsPerTick: Math.max(2, created.length),
+          minGapMs: 15000
+        }).catch(err => console.warn('[AI Schedule Background Run Error]:', err.message));
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      model: STOCK_ANALYSIS_MODEL,
+      count: created.length,
+      schedules: created
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * PATCH /api/ai/watchlist-schedules/:id
+ * Updates schedule enabled state or timing parameters.
+ */
+router.patch('/watchlist-schedules/:id', (req, res) => {
+  const { id } = req.params;
+  const { enabled, frequency, runHour, runMinute } = req.body || {};
+  try {
+    const existing = db.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Schedulazione non trovata.' });
+    if (existing.user_id !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Accesso negato.' });
+    }
+
+    const nextEnabled = enabled !== undefined ? (enabled ? 1 : 0) : existing.enabled;
+    const nextFreq = frequency ? String(frequency).toUpperCase() : existing.frequency;
+    const nextHour = runHour !== undefined ? Math.min(23, Math.max(0, parseInt(runHour, 10) || 0)) : existing.run_hour;
+    const nextMin = runMinute !== undefined ? Math.min(59, Math.max(0, parseInt(runMinute, 10) || 0)) : existing.run_minute;
+    const nextStatus = nextEnabled === 0 ? 'PAUSED' : (existing.status === 'PAUSED' || existing.status === 'FAILED' ? 'PENDING' : existing.status);
+
+    db.prepare(`
+      UPDATE ai_stock_schedules
+      SET enabled = ?, frequency = ?, run_hour = ?, run_minute = ?, status = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(nextEnabled, nextFreq, nextHour, nextMin, nextStatus, existing.id);
+
+    const updated = db.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(existing.id);
+    return res.json({ success: true, schedule: updated });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/watchlist-schedules/:id/run-now
+ * Immediately executes or re-queues a scheduled stock analysis.
+ */
+router.post('/watchlist-schedules/:id/run-now', async (req, res) => {
+  const { id } = req.params;
+  const { sync = false } = req.body || {};
+  try {
+    const existing = db.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Schedulazione non trovata.' });
+    if (existing.user_id !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Accesso negato.' });
+    }
+
+    db.prepare(`
+      UPDATE ai_stock_schedules
+      SET enabled = 1, status = 'PENDING', attempts = 0, last_error = NULL, next_run_at = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(new Date().toISOString(), existing.id);
+
+    if (sync) {
+      const result = await runSingleStockScheduleNow({
+        dbInstance: db,
+        scheduleId: existing.id,
+        userId: existing.user_id
+      });
+      const updated = db.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(existing.id);
+      return res.json({ success: result.success, result, schedule: updated });
+    }
+
+    setImmediate(() => {
+      runSingleStockScheduleNow({
+        dbInstance: db,
+        scheduleId: existing.id,
+        userId: existing.user_id
+      }).catch(err => console.warn('[AI Schedule RunNow Error]:', err.message));
+    });
+
+    const queued = db.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(existing.id);
+    return res.json({ success: true, queued: true, schedule: queued });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * DELETE /api/ai/watchlist-schedules/:id
+ * Deletes a scheduled stock analysis job.
+ */
+router.delete('/watchlist-schedules/:id', (req, res) => {
+  const { id } = req.params;
+  try {
+    const existing = db.prepare('SELECT user_id FROM ai_stock_schedules WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ success: false, error: 'Schedulazione non trovata.' });
+    if (existing.user_id !== req.user.id && req.user.role !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Accesso negato.' });
+    }
+    db.prepare('DELETE FROM ai_stock_schedules WHERE id = ?').run(id);
+    return res.json({ success: true, message: 'Schedulazione eliminata.' });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 

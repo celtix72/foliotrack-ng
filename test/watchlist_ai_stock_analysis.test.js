@@ -344,7 +344,7 @@ Ottimi margini.
     assert.equal(qData.reports[0].verdict, 'HOLD');
   });
 
-  test('Frontend Desktop & Mobile AI Advisor views and ai_reports.js include watchlist selector, rating history, filters and chat recall', () => {
+  test('Frontend Desktop & Mobile AI Advisor views and ai_reports.js include watchlist selector, auto-prompt copy preview, scheduler, rating history, and gemini-flash-latest', () => {
     const deskHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor.html'), 'utf8');
     const mobHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor_mobile.html'), 'utf8');
     const aiJs = fs.readFileSync(path.join(__dirname, '../public/ai_reports.js'), 'utf8');
@@ -352,8 +352,15 @@ Ottimi margini.
     for (const id of [
       'watchlistStockSelect',
       'watchlistStockStyleBadge',
-      'btnLoadWatchlistPrompt',
+      'btnPreviewWatchlistPrompt',
+      'btnOpenScheduleModal',
       'btnRunWatchlistAnalysis',
+      'watchlistPromptPreviewModal',
+      'watchlistPromptPreviewText',
+      'btnCopyPreparedPrompt',
+      'watchlistScheduleModal',
+      'watchlistSchedulesContainer',
+      'btnScheduleAllWatchlistQuick',
       'stockAnalysesHistorySection',
       'stockHistorySearchInput',
       'stockHistoryTickerFilter',
@@ -367,6 +374,9 @@ Ottimi margini.
       assert.ok(deskHtml.includes(id), `Desktop ai_advisor.html missing ${id}`);
       assert.ok(mobHtml.includes(id), `Mobile ai_advisor_mobile.html missing ${id}`);
     }
+    assert.ok(deskHtml.includes('gemini-flash-latest'));
+    assert.ok(mobHtml.includes('gemini-flash-latest'));
+    assert.ok(aiJs.includes('gemini-flash-latest'));
     for (const rating of ['STRONG BUY', 'BUY', 'ACCUMULATE', 'HOLD', 'WATCHLIST', 'SELL']) {
       assert.ok(deskHtml.includes(rating), `Desktop HTML missing rating ${rating}`);
       assert.ok(mobHtml.includes(rating), `Mobile HTML missing rating ${rating}`);
@@ -375,10 +385,169 @@ Ottimi margini.
     assert.ok(aiJs.includes('/api/ai/watchlist-stocks'));
     assert.ok(aiJs.includes('/api/ai/prompts/watchlist-stock'));
     assert.ok(aiJs.includes('/api/ai/watchlist-analyze'));
+    assert.ok(aiJs.includes('/api/ai/watchlist-schedules'));
     assert.ok(aiJs.includes('WATCHLIST_STOCK_ANALYSIS'));
+    assert.ok(aiJs.includes('prepareWatchlistStockPrompt'));
+    assert.ok(aiJs.includes('openWatchlistPromptPreviewModal'));
+    assert.ok(aiJs.includes('loadWatchlistSchedules'));
     assert.ok(aiJs.includes('getVerdictBadge'));
     assert.ok(aiJs.includes('loadStockAnalysesHistory'));
     assert.ok(aiJs.includes('recallStockAnalysisIntoChat'));
+  });
+
+  test('Stock AI Scheduler API & Paced Queue Engine use gemini-flash-latest, stagger jobs, retry on failure, and persist COMPLETED/recurring runs', async () => {
+    const db = getDb();
+    const {
+      STOCK_ANALYSIS_MODEL,
+      computeNextRunIso,
+      createOrQueueStockSchedules,
+      processDueStockAiSchedules
+    } = require('../src/services/aiStockSchedulerService');
+
+    assert.equal(STOCK_ANALYSIS_MODEL, 'gemini-flash-latest');
+
+    // Verify next run calculation across frequencies
+    const baseDate = new Date('2026-12-21T10:00:00.000Z');
+    const dailyIso = computeNextRunIso({ frequency: 'DAILY', runHour: 22, runMinute: 30, fromDate: baseDate });
+    const weeklyIso = computeNextRunIso({ frequency: 'WEEKLY', runHour: 9, runMinute: 15, dayOfWeek: 1, fromDate: baseDate });
+    const monthlyIso = computeNextRunIso({ frequency: 'MONTHLY', runHour: 21, runMinute: 0, fromDate: baseDate });
+    assert.ok(new Date(dailyIso).getTime() > baseDate.getTime());
+    assert.ok(new Date(weeklyIso).getTime() > baseDate.getTime());
+    assert.ok(new Date(monthlyIso).getTime() > baseDate.getTime());
+
+    // 1. Create a DAILY recurring schedule via HTTP API
+    const postSchedRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        mode: 'SINGLE',
+        ticker: 'MU',
+        frequency: 'DAILY',
+        runHour: 22,
+        runMinute: 15
+      })
+    });
+    assert.equal(postSchedRes.status, 201);
+    const postSchedData = await postSchedRes.json();
+    assert.equal(postSchedData.success, true);
+    assert.equal(postSchedData.model, 'gemini-flash-latest');
+    assert.equal(postSchedData.schedules.length, 1);
+    const dailySched = postSchedData.schedules[0];
+    assert.equal(dailySched.ticker, 'MU');
+    assert.equal(dailySched.model, 'gemini-flash-latest');
+
+    // 2. GET /api/ai/watchlist-schedules lists it cleanly
+    const listSchedRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(listSchedRes.status, 200);
+    const listSchedData = await listSchedRes.json();
+    assert.equal(listSchedData.model, 'gemini-flash-latest');
+    assert.ok(listSchedData.schedules.some(s => s.id === dailySched.id));
+
+    // 3. PATCH pause & resume
+    const pauseRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules/${dailySched.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({ enabled: false })
+    });
+    assert.equal(pauseRes.status, 200);
+    const pauseData = await pauseRes.json();
+    assert.equal(pauseData.schedule.enabled, 0);
+    assert.equal(pauseData.schedule.status, 'PAUSED');
+
+    // 4. Test Paced Queue Retry Backoff -> Completion using injectable analyzer
+    const adminUser = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+    const batch = createOrQueueStockSchedules({
+      dbInstance: db,
+      userId: adminUser.id,
+      tickers: ['MSFT', 'AAPL'],
+      frequency: 'ONCE',
+      delaySeconds: 0,
+      staggerSeconds: 20,
+      maxAttempts: 3
+    });
+    assert.equal(batch.length, 2);
+    // Verify staggered next_run_at (~20s apart)
+    const t0 = new Date(batch[0].next_run_at).getTime();
+    const t1 = new Date(batch[1].next_run_at).getTime();
+    assert.ok((t1 - t0) >= 19000, `Expected >=19s stagger between queued tickers, got ${t1 - t0}ms`);
+
+    // Make batch[0] due right now and batch[1] later
+    db.prepare('UPDATE ai_stock_schedules SET next_run_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), batch[0].id);
+
+    // Attempt 1 fails -> RETRY_WAIT
+    const firstTick = await processDueStockAiSchedules({
+      dbInstance: db,
+      maxJobsPerTick: 1,
+      minGapMs: 0,
+      contextBuilderFn: async (ticker) => ({
+        ticker,
+        currency: 'USD',
+        equityCategory: 'GROWTH',
+        equityCategorySource: 'AUTO',
+        priceContext: { currentPrice: 420 }
+      }),
+      analyzerFn: async () => {
+        throw new Error('429 Rate limit exceeded temporarily');
+      }
+    });
+    assert.equal(firstTick.processed, 1);
+    assert.equal(firstTick.results[0].success, false);
+    const afterFail = db.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(batch[0].id);
+    assert.equal(afterFail.status, 'RETRY_WAIT');
+    assert.equal(afterFail.attempts, 1);
+    assert.ok(afterFail.last_error.includes('429 Rate limit'));
+
+    // Reset next_run_at to due again, Attempt 2 succeeds -> COMPLETED & archives report
+    db.prepare('UPDATE ai_stock_schedules SET next_run_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), batch[0].id);
+    const secondTick = await processDueStockAiSchedules({
+      dbInstance: db,
+      maxJobsPerTick: 1,
+      minGapMs: 0,
+      contextBuilderFn: async (ticker) => ({
+        ticker,
+        currency: 'USD',
+        equityCategory: 'GROWTH',
+        equityCategorySource: 'AUTO',
+        priceContext: { currentPrice: 420 }
+      }),
+      analyzerFn: async ({ stockContext }) => ({
+        provider: 'gemini',
+        model: 'gemini-flash-latest',
+        equityCategory: stockContext.equityCategory,
+        equityCategorySource: stockContext.equityCategorySource,
+        styleLabel: 'Growth',
+        prompt: 'Auto prepared prompt',
+        message: '**Sintesi Operativa / Rating:** **BUY** — Ottimo margine operativo cloud e FCF in accelerazione.'
+      })
+    });
+    assert.equal(secondTick.processed, 1);
+    assert.equal(secondTick.results[0].success, true);
+    assert.equal(secondTick.results[0].verdict, 'BUY');
+
+    const afterSuccess = db.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(batch[0].id);
+    assert.equal(afterSuccess.status, 'COMPLETED');
+    assert.equal(afterSuccess.last_verdict, 'BUY');
+    assert.ok(afterSuccess.last_report_id);
+
+    const archivedRep = db.prepare('SELECT model, ticker, verdict FROM ai_reports WHERE id = ?').get(afterSuccess.last_report_id);
+    assert.equal(archivedRep.model, 'gemini-flash-latest');
+    assert.equal(archivedRep.ticker, 'MSFT');
+    assert.equal(archivedRep.verdict, 'BUY');
+
+    // Clean up schedule via DELETE API
+    const delRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules/${dailySched.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(delRes.status, 200);
   });
 
   test('Legacy DB startup migration upgrades existing ai_reports without ticker/verdict columns and backfills data', () => {

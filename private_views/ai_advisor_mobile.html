@@ -56,6 +56,7 @@
         <div class="flex items-center space-x-1.5">
           <select id="chatModelSelect" class="px-2 py-0.5 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[10px] font-mono max-w-[150px]">
             <optgroup label="✦ Google Gemini" data-provider="gemini">
+              <option value="gemini-flash-latest" data-provider="gemini">Gemini Flash Latest (Titoli)</option>
               <option value="gemini-2.0-flash" data-provider="gemini">Gemini 2.0 Flash</option>
               <option value="gemini-1.5-pro" data-provider="gemini">Gemini 1.5 Pro</option>
               <option value="gemini-1.5-flash" data-provider="gemini">Gemini 1.5 Flash</option>
@@ -87,22 +88,37 @@
         </div>
       </div>
 
-      <!-- Mobile Analisi Titolo Azionario in Watchlist -->
+      <!-- Mobile Analisi Titolo Azionario in Watchlist (Prompt Automatico + Scheduler + gemini-flash-latest) -->
       <div class="p-2.5 rounded-xl bg-gray-50/90 dark:bg-white/[0.03] border border-gray-200/60 dark:border-white/10 space-y-2">
         <div class="flex items-center justify-between gap-1.5">
           <span class="text-[11px] font-bold text-gray-900 dark:text-white truncate">🔎 Analisi Titolo Watchlist</span>
-          <span id="watchlistStockStyleBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border shrink-0"></span>
+          <div class="flex items-center space-x-1 shrink-0">
+            <span id="watchlistStockStyleBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border"></span>
+            <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300">gemini-flash-latest</span>
+          </div>
         </div>
         <select id="watchlistStockSelect" class="w-full px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white">
           <option value="">Caricamento watchlist...</option>
         </select>
-        <div class="grid grid-cols-2 gap-1.5">
-          <button id="btnLoadWatchlistPrompt" type="button" class="px-2 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[10px] font-mono font-semibold text-gray-700 dark:text-gray-200">
-            📝 Prepara Prompt
+        <div class="grid grid-cols-3 gap-1.5">
+          <button id="btnPreviewWatchlistPrompt" type="button" class="px-2 py-1.5 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[10px] font-mono font-semibold text-gray-700 dark:text-gray-200 truncate">
+            📋 Prompt
           </button>
-          <button id="btnRunWatchlistAnalysis" type="button" class="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold disabled:opacity-50">
-            Analizza Titolo ✦
+          <button id="btnOpenScheduleModal" type="button" class="px-2 py-1.5 rounded-lg bg-violet-600 text-white text-[10px] font-mono font-semibold truncate">
+            🗓️ Schedula
           </button>
+          <button id="btnRunWatchlistAnalysis" type="button" class="px-2 py-1.5 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold disabled:opacity-50 truncate">
+            Analizza ✦
+          </button>
+        </div>
+        <div class="pt-1.5 border-t border-gray-200/60 dark:border-white/5 space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] font-mono">
+            <span class="font-bold text-gray-600 dark:text-gray-300">⏱️ Coda & Schedulazioni (<span id="watchlistScheduleCountBadge">0</span>)</span>
+            <button id="btnScheduleAllWatchlistQuick" type="button" class="text-violet-600 dark:text-violet-400 font-semibold">⚡ Tutta la Watchlist</button>
+          </div>
+          <div id="watchlistSchedulesContainer" class="space-y-1 max-h-[140px] overflow-y-auto">
+            <div class="text-[10px] font-mono text-gray-400">Nessuna analisi schedulata.</div>
+          </div>
         </div>
       </div>
 
@@ -378,13 +394,72 @@
     </div>
   </div>
 
+  <!-- MOBILE MODAL: PREVIEW & COPY PREPARED PROMPT -->
+  <div id="watchlistPromptPreviewModal" class="fixed inset-0 z-50 flex flex-col bg-white dark:bg-[#121214] hidden no-print">
+    <div class="px-4 py-3 border-b border-gray-200 dark:border-white/10 flex items-center justify-between">
+      <div class="min-w-0">
+        <h3 id="watchlistPromptPreviewTitle" class="text-xs font-bold text-gray-900 dark:text-white truncate">Prompt Analisi Titolo</h3>
+        <span id="watchlistPromptPreviewBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border"></span>
+      </div>
+      <button id="btnClosePromptPreviewModal" type="button" class="p-1.5 text-gray-500">
+        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" /></svg>
+      </button>
+    </div>
+    <div class="flex-1 p-3 overflow-y-auto">
+      <textarea id="watchlistPromptPreviewText" readonly rows="20" class="w-full h-full rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#18181b] p-2.5 text-[11px] font-mono text-gray-800 dark:text-gray-200"></textarea>
+    </div>
+    <div class="p-3 border-t border-gray-200 dark:border-white/10 flex items-center justify-between gap-2">
+      <span id="watchlistPromptCopyFeedback" class="text-[10px] font-mono text-emerald-500 hidden"></span>
+      <div class="flex items-center space-x-2 ml-auto">
+        <button id="btnCopyPreparedPrompt" type="button" class="px-3 py-1.5 rounded-lg bg-gray-900 dark:bg-white/15 text-white text-xs font-mono">📋 Copia</button>
+        <button id="btnRunFromPromptPreview" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">Analizza ✦</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MOBILE MODAL: SCHEDULE STOCK AI -->
+  <div id="watchlistScheduleModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm hidden no-print">
+    <div class="w-full max-w-sm rounded-2xl bg-white dark:bg-[#151518] border border-gray-200 dark:border-white/10 p-4 space-y-3 text-xs">
+      <div class="flex items-center justify-between">
+        <h3 class="text-sm font-bold text-gray-900 dark:text-white">🗓️ Schedula Analisi (gemini-flash-latest)</h3>
+        <button id="btnCloseScheduleModal" type="button" class="text-gray-400 p-1">✕</button>
+      </div>
+      <select id="scheduleScopeSelect" class="w-full px-2.5 py-2 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono">
+        <option value="SINGLE">Solo titolo selezionato</option>
+        <option value="ALL_WATCHLIST">Tutti i titoli in Watchlist</option>
+      </select>
+      <select id="scheduleFrequencySelect" class="w-full px-2.5 py-2 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono">
+        <option value="ONCE">In Coda Immediata (Una tantum)</option>
+        <option value="DAILY">Giornaliera</option>
+        <option value="WEEKLY">Settimanale</option>
+        <option value="MONTHLY">Mensile</option>
+      </select>
+      <div id="scheduleTimeConfigRow" class="grid grid-cols-2 gap-2 hidden">
+        <input id="scheduleHourInput" type="number" min="0" max="23" value="22" class="px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono" placeholder="Ora" />
+        <input id="scheduleMinuteInput" type="number" min="0" max="59" value="15" class="px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono" placeholder="Min" />
+      </div>
+      <div id="scheduleDowRow" class="hidden">
+        <select id="scheduleDowSelect" class="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono">
+          <option value="0">Domenica</option>
+          <option value="1">Lunedì</option>
+          <option value="5">Venerdì</option>
+          <option value="6">Sabato</option>
+        </select>
+      </div>
+      <div class="flex justify-end space-x-2 pt-1">
+        <button id="btnCancelScheduleModal" type="button" class="px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-white/5 text-xs font-mono">Annulla</button>
+        <button id="btnSubmitStockSchedule" type="button" class="px-3.5 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold">Conferma</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Mobile Bottom Navigation Bar -->
   <!-- MOBILE_NAV_PARTIAL -->
 
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261221_02"></script>
+  <script src="/ai_reports.js?v=20261221_03"></script>
 
   <script>
     async function initMobilePortfolios() {

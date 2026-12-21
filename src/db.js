@@ -404,6 +404,32 @@ function createSchema(database) {
     CREATE INDEX IF NOT EXISTS idx_ai_reports_user_created ON ai_reports(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ai_reports_portfolio ON ai_reports(portfolio_id);
 
+    CREATE TABLE IF NOT EXISTS ai_stock_schedules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      ticker TEXT NOT NULL,
+      frequency TEXT NOT NULL DEFAULT 'ONCE' CHECK(frequency IN ('ONCE', 'DAILY', 'WEEKLY', 'MONTHLY')),
+      run_hour INTEGER NOT NULL DEFAULT 22,
+      run_minute INTEGER NOT NULL DEFAULT 0,
+      day_of_week INTEGER DEFAULT NULL,
+      model TEXT NOT NULL DEFAULT 'gemini-flash-latest',
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'RUNNING', 'COMPLETED', 'RETRY_WAIT', 'FAILED', 'PAUSED')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      next_run_at TEXT NOT NULL,
+      last_run_at TEXT DEFAULT NULL,
+      last_report_id INTEGER DEFAULT NULL,
+      last_verdict TEXT DEFAULT NULL,
+      last_error TEXT DEFAULT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_stock_schedules_due ON ai_stock_schedules(enabled, status, next_run_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_stock_schedules_user ON ai_stock_schedules(user_id, ticker);
+
     CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_user_ack ON dashboard_alerts(user_id, is_acknowledged, event_date);
     CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_ticker ON dashboard_alerts(ticker);
 
@@ -672,6 +698,15 @@ function createSchema(database) {
         r.id
       );
     }
+  } catch {}
+
+  // Recover any interrupted scheduled AI stock jobs after restart
+  try {
+    database.prepare(`
+      UPDATE ai_stock_schedules
+      SET status = 'PENDING', updated_at = datetime('now', 'localtime')
+      WHERE status = 'RUNNING'
+    `).run();
   } catch {}
 
   seedCurrencies(database);
