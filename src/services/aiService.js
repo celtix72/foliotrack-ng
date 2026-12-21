@@ -6,6 +6,10 @@
 
 const { db, getSetting } = require('../db');
 const { isLiquidityAssetType, normalizeAssetType, isManualAssetType, isMonetaryEtf } = require('../utils/constants');
+const {
+  buildWatchlistStockAnalysisPrompt,
+  generateHeuristicWatchlistStockAssessment
+} = require('../utils/watchlistAiPrompt');
 
 function normalizeNvidiaModel(model) {
   if (!model || model === 'nvidia' || model === 'nvidia-ultramon' || model === 'ultramon' || model === 'nvidia/llama-3.1-nemotron-70b-instruct') {
@@ -1190,6 +1194,148 @@ LINEE GUIDA PER LE RISPOSTE:
   }
 }
 
+/**
+ * Executes a single-stock style-specific AI analysis (GROWTH / VALUE / CICLICO / DIFENSIVO)
+ * using the configured LLM provider with quantitative heuristic fallback.
+ */
+async function analyzeWatchlistStockWithAi({
+  stockContext,
+  customPrompt = null,
+  model = 'gemini-2.0-flash',
+  apiKey = null,
+  provider = 'auto',
+  customBaseUrl = null
+}) {
+  if (!stockContext) throw new Error('Contesto del titolo mancante.');
+
+  const built = buildWatchlistStockAnalysisPrompt(stockContext);
+  const finalPrompt = (customPrompt && String(customPrompt).trim()) ? String(customPrompt).trim() : built.prompt;
+
+  let selectedProvider = provider || 'auto';
+  let activeKey = apiKey ? String(apiKey).trim() : null;
+
+  if (selectedProvider === 'auto') {
+    if (activeKey) {
+      selectedProvider = 'gemini';
+    } else if (process.env.GEMINI_API_KEY) {
+      selectedProvider = 'gemini';
+      activeKey = process.env.GEMINI_API_KEY.trim();
+    } else if (process.env.NVIDIA_API_KEY) {
+      selectedProvider = 'nvidia';
+      activeKey = process.env.NVIDIA_API_KEY.trim();
+    } else if (process.env.OPENAI_API_KEY) {
+      selectedProvider = 'openai';
+      activeKey = process.env.OPENAI_API_KEY.trim();
+    } else if (process.env.OPENROUTER_API_KEY) {
+      selectedProvider = 'openrouter';
+      activeKey = process.env.OPENROUTER_API_KEY.trim();
+    } else {
+      selectedProvider = 'heuristic';
+    }
+  }
+
+  if (selectedProvider === 'heuristic' || !activeKey) {
+    return {
+      provider: 'heuristic',
+      model: 'motore-quantitativo-locale',
+      prompt: finalPrompt,
+      message: generateHeuristicWatchlistStockAssessment(stockContext),
+      ...built
+    };
+  }
+
+  const systemText = `Sei "FolioTrack AI Advisor", analista azionario istituzionale senior.
+Esegui un'analisi fondamentale e valutativa rigorosa in lingua ITALIANA basandoti sui dati reali forniti nel prompt dell'utente (dati fondamentali completi, storico pluriennale, ultima trimestrale e prezzo odierno), seguendo fedelmente lo stile della categoria azionaria indicata (${built.equityCategory}). Non inventare numeri mancanti: usa esclusivamente i dati forniti e motiva chiaramente la valutazione del prezzo odierno.`;
+
+  if (selectedProvider === 'gemini') {
+    try {
+      const res = await callGeminiGenerate({
+        apiKey: activeKey,
+        model: model || 'gemini-2.0-flash',
+        systemText,
+        contents: [{ role: 'user', parts: [{ text: finalPrompt }] }],
+        temperature: 0.3
+      });
+      return {
+        provider: 'gemini',
+        model: res.model,
+        prompt: finalPrompt,
+        message: res.text,
+        ...built
+      };
+    } catch (err) {
+      console.warn('[AI Watchlist Stock] Gemini call failed, fallback heuristic:', err.message);
+      return {
+        provider: 'heuristic',
+        model: 'motore-quantitativo-fallback',
+        prompt: finalPrompt,
+        message: `⚠️ *(Chiamata a Google Gemini non riuscita: ${err.message}. Di seguito l'analisi quantitativa locale)*\n\n${generateHeuristicWatchlistStockAssessment(stockContext)}`,
+        ...built
+      };
+    }
+  }
+
+  let defaultModel = 'gpt-4o-mini';
+  let defaultBaseUrl = 'https://api.openai.com/v1';
+  if (selectedProvider === 'nvidia') {
+    defaultModel = 'nvidia/nemotron-3-ultra-550b-a55b';
+    defaultBaseUrl = 'https://integrate.api.nvidia.com/v1';
+  } else if (selectedProvider === 'openrouter') {
+    defaultModel = 'deepseek/deepseek-chat';
+    defaultBaseUrl = 'https://openrouter.ai/api/v1';
+  }
+
+  const usedModel = (selectedProvider === 'nvidia' ? normalizeNvidiaModel(model) : model) || defaultModel;
+  const baseUrl = customBaseUrl || defaultBaseUrl;
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${activeKey}`
+  };
+  if (selectedProvider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://foliotrack.app';
+    headers['X-Title'] = 'FolioTrack NG';
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      signal: AbortSignal.timeout(45000),
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: usedModel,
+        messages: [
+          { role: 'system', content: systemText },
+          { role: 'user', content: finalPrompt }
+        ],
+        temperature: 0.3
+      })
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`${selectedProvider.toUpperCase()} (${res.status}): ${errText}`);
+    }
+    const data = await res.json();
+    const replyText = data.choices?.[0]?.message?.content || 'Nessuna risposta ricevuta.';
+    return {
+      provider: selectedProvider,
+      model: usedModel,
+      prompt: finalPrompt,
+      message: replyText,
+      ...built
+    };
+  } catch (err) {
+    console.warn(`[AI Watchlist Stock] ${selectedProvider} call failed:`, err.message);
+    return {
+      provider: 'heuristic',
+      model: 'motore-quantitativo-fallback',
+      prompt: finalPrompt,
+      message: `⚠️ *(Chiamata a ${selectedProvider.toUpperCase()} non riuscita: ${err.message}. Di seguito l'analisi quantitativa locale)*\n\n${generateHeuristicWatchlistStockAssessment(stockContext)}`,
+      ...built
+    };
+  }
+}
+
 module.exports = {
   fetchTavilyNews,
   resolveMarketName,
@@ -1199,5 +1345,6 @@ module.exports = {
   generateHeuristicChatResponse,
   generatePortfolioAiAssessment,
   chatWithPortfolioAi,
+  analyzeWatchlistStockWithAi,
   fetchGeminiSupportedModels
 };

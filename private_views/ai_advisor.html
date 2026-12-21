@@ -97,6 +97,35 @@
             </div>
           </div>
 
+          <!-- Analisi Titolo Azionario in Watchlist (Prompt per Categoria: Growth, Value, Ciclico, Difensivo) -->
+          <div class="p-3.5 rounded-2xl bg-gradient-to-r from-slate-50/90 to-emerald-50/40 dark:from-white/[0.03] dark:to-emerald-950/15 border border-gray-200/80 dark:border-white/10 space-y-2.5 no-print">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center space-x-2">
+                <span class="text-sm">🔎</span>
+                <span class="text-xs font-bold text-gray-900 dark:text-white">Analisi AI Titolo in Watchlist</span>
+                <span id="watchlistStockStyleBadge" class="hidden px-2 py-0.5 rounded text-[10px] font-mono font-bold border"></span>
+              </div>
+              <span class="text-[10px] font-mono text-gray-500 dark:text-gray-400">
+                Prompt specifico per categoria (Growth / Value / Ciclico / Difensivo) con fondamentali, storico, trimestrale e prezzo odierno
+              </span>
+            </div>
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <select id="watchlistStockSelect" class="flex-1 px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                <option value="">Caricamento titoli in watchlist...</option>
+              </select>
+              <div class="flex items-center space-x-2 shrink-0">
+                <button id="btnLoadWatchlistPrompt" type="button" class="btn-pill px-3 py-1.5 bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 border border-gray-200 dark:border-white/10 text-xs font-mono font-semibold text-gray-700 dark:text-gray-200 transition flex items-center space-x-1" title="Compila il prompt specifico con tutti i dati del titolo nell'editor per visualizzarlo o modificarlo">
+                  <span>📝</span>
+                  <span>Prepara Prompt</span>
+                </button>
+                <button id="btnRunWatchlistAnalysis" type="button" class="btn-pill px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition shadow-sm shadow-emerald-600/20 flex items-center space-x-1 disabled:opacity-50" title="Esegui subito l'analisi AI e la valutazione del prezzo odierno">
+                  <span>Analizza Titolo</span>
+                  <span>✦</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Prompt Quick Suggestions Chips -->
           <div class="space-y-1.5">
             <div class="flex items-center justify-between">
@@ -394,7 +423,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js"></script>
+  <script src="/ai_reports.js?v=20261221_01"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

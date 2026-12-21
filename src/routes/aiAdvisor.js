@@ -10,8 +10,16 @@ const { getAggregatedPortfolioData } = require('../services/portfolioAggregation
 const {
   generatePortfolioAiAssessment,
   chatWithPortfolioAi,
+  analyzeWatchlistStockWithAi,
   buildWeeklyReportPrompt
 } = require('../services/aiService');
+const yahooFinance = require('../services/yahooFinance');
+const marketService = require('../services/marketService');
+const {
+  getWatchlistEquitiesList,
+  buildWatchlistStockContext,
+  buildWatchlistStockAnalysisPrompt
+} = require('../utils/watchlistAiPrompt');
 
 const router = express.Router();
 
@@ -312,6 +320,10 @@ router.post('/chat', async (req, res) => {
     if (prompt.includes('analista finanziario senior') || prompt.includes('report settimanale') || prompt.includes('Tabella Riepilogativa delle Performance')) {
       reportType = 'REPORT_SETTIMANALE';
       reportTitle = 'Report Settimanale Performance & News';
+    } else if (prompt.includes('RUOLO SPECIALISTICO') && prompt.includes('VALUTAZIONE DEL PREZZO ODIERNO')) {
+      reportType = 'WATCHLIST_STOCK_ANALYSIS';
+      const titleMatch = prompt.match(/Analizza il titolo \*\*([^*]+)\*\*/);
+      reportTitle = titleMatch ? `Analisi AI Titolo: ${titleMatch[1]}` : 'Analisi AI Titolo in Watchlist';
     } else if (prompt.includes('Rischio & Concentrazione') || prompt.includes('principali rischi')) {
       reportTitle = 'Analisi Rischio & Concentrazione';
     } else if (prompt.includes('Strategia Ribilanciamento') || prompt.includes('ribilanciare')) {
@@ -426,6 +438,162 @@ router.post('/analyze', async (req, res) => {
       success: false,
       error: `Errore durante l'analisi AI: ${err.message}`
     });
+  }
+});
+
+/**
+ * Resolves AI provider identifier from provider & model name.
+ */
+function resolveAiProviderFromModel(provider, model) {
+  if (provider && provider !== 'auto') return provider;
+  if (model && (model.startsWith('gpt-') || model.startsWith('o1-') || model.startsWith('o3-'))) return 'openai';
+  if (model && model.startsWith('gemini-')) return 'gemini';
+  if (
+    model && (
+      model.includes(':free') ||
+      model.startsWith('openrouter') ||
+      model.startsWith('deepseek/') ||
+      model.startsWith('anthropic/') ||
+      model.startsWith('meta-llama/') ||
+      model.startsWith('qwen/') ||
+      model.startsWith('mistralai/') ||
+      model.includes('/')
+    ) && !model.startsWith('nvidia/')
+  ) {
+    return 'openrouter';
+  }
+  if (model && (model.startsWith('nvidia/') || model.includes('nemotron') || model.includes('ultramon'))) {
+    return 'nvidia';
+  }
+  return 'auto';
+}
+
+/**
+ * GET /api/ai/watchlist-stocks
+ * Returns equity stocks available for Watchlist AI analysis with their Growth/Value/Ciclico/Difensivo style.
+ */
+router.get('/watchlist-stocks', (req, res) => {
+  try {
+    const data = getWatchlistEquitiesList(db, req.user.id, req.user.role);
+    return res.json({
+      success: true,
+      ...data
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * GET /api/ai/prompts/watchlist-stock
+ * Compiles the style-specific AI prompt (GROWTH/VALUE/CICLICO/DIFENSIVO) for a watchlist equity.
+ */
+router.get('/prompts/watchlist-stock', async (req, res) => {
+  const ticker = String(req.query.ticker || '').trim().toUpperCase();
+  const skipLive = req.query.skipLive === '1' || req.query.skipLive === 'true';
+
+  if (!ticker) {
+    return res.status(400).json({ success: false, error: 'Seleziona un ticker azionario.' });
+  }
+
+  try {
+    const stockContext = await buildWatchlistStockContext({
+      dbInstance: db,
+      ticker,
+      yahooFinance,
+      marketService,
+      skipLive
+    });
+    const built = buildWatchlistStockAnalysisPrompt(stockContext);
+
+    return res.json({
+      success: true,
+      ...built,
+      priceContext: stockContext.priceContext,
+      quarterlyPerformance: stockContext.quarterlyPerformance,
+      historicalPeriods: stockContext.historicalPeriods
+    });
+  } catch (err) {
+    const status = err.statusCode || 500;
+    return res.status(status).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/watchlist-analyze
+ * Runs the style-specific AI analysis on a watchlist equity and archives the resulting report.
+ */
+router.post('/watchlist-analyze', async (req, res) => {
+  const {
+    ticker,
+    provider = 'auto',
+    model = 'gemini-2.0-flash',
+    apiKey,
+    customBaseUrl,
+    customPrompt,
+    skipLive = false
+  } = req.body || {};
+
+  const cleanTicker = String(ticker || '').trim().toUpperCase();
+  if (!cleanTicker) {
+    return res.status(400).json({ success: false, error: 'Ticker azionario obbligatorio.' });
+  }
+
+  try {
+    const stockContext = await buildWatchlistStockContext({
+      dbInstance: db,
+      ticker: cleanTicker,
+      yahooFinance,
+      marketService,
+      skipLive: Boolean(skipLive)
+    });
+
+    const resolvedProvider = resolveAiProviderFromModel(provider, model);
+    const effectiveKey = resolveApiKey(resolvedProvider, apiKey, req.user.id);
+
+    const result = await analyzeWatchlistStockWithAi({
+      stockContext,
+      customPrompt,
+      model,
+      apiKey: effectiveKey,
+      provider: resolvedProvider,
+      customBaseUrl
+    });
+
+    const savedId = saveAiReportRecord({
+      userId: req.user.id,
+      portfolioId: 'watchlist',
+      portfolioName: `Watchlist (${cleanTicker})`,
+      reportType: 'WATCHLIST_STOCK_ANALYSIS',
+      reportTitle: `Analisi AI ${cleanTicker} (${result.styleLabel || result.equityCategory})`,
+      model: result.model || model,
+      provider: result.provider || resolvedProvider,
+      prompt: result.prompt,
+      content: result.message,
+      metadata: {
+        ticker: cleanTicker,
+        equityCategory: result.equityCategory,
+        equityCategorySource: result.equityCategorySource,
+        currentPrice: stockContext.priceContext?.currentPrice || null,
+        currency: stockContext.currency
+      }
+    });
+
+    return res.json({
+      success: true,
+      ticker: cleanTicker,
+      equityCategory: result.equityCategory,
+      equityCategorySource: result.equityCategorySource,
+      styleLabel: result.styleLabel,
+      prompt: result.prompt,
+      response: result.message,
+      provider: result.provider,
+      model: result.model,
+      reportId: savedId
+    });
+  } catch (err) {
+    const status = err.statusCode || 500;
+    return res.status(status).json({ success: false, error: err.message });
   }
 });
 

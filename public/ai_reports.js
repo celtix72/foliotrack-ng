@@ -808,27 +808,11 @@
     document.getElementById('aiThinkingIndicator')?.remove();
   }
 
-  async function sendAiChatPrompt(customPrompt = null) {
-    if (isAiGenerating) return;
-
-    const input = document.getElementById('aiPromptInput');
-    const promptText = (customPrompt || input?.value || '').trim();
-    if (!promptText) return;
-
-    const portfolioSelect = document.getElementById('reportPortfolioSelect');
-    const portfolioId = portfolioSelect ? portfolioSelect.value : 'all';
-
+  function resolveSelectedChatModelAndProvider() {
     const modelSelect = document.getElementById('chatModelSelect');
     const model = modelSelect ? modelSelect.value : 'gemini-2.0-flash';
     const selectedOpt = modelSelect?.selectedOptions?.[0];
 
-    // Clear input
-    if (input) {
-      input.value = '';
-      input.style.height = 'auto';
-    }
-
-    // Determine AI provider from option attribute or model
     let provider = selectedOpt?.getAttribute('data-provider') || 'auto';
     if (!provider || provider === 'auto') {
       if (selectedOpt?.parentElement?.tagName === 'OPTGROUP') {
@@ -850,6 +834,26 @@
     }
 
     const modelDisplayName = selectedOpt?.textContent?.replace(/\s*\([^)]*\)/g, '')?.replace(/\[.*?\]/g, '')?.trim() || model;
+    return { model, provider, modelDisplayName };
+  }
+
+  async function sendAiChatPrompt(customPrompt = null) {
+    if (isAiGenerating) return;
+
+    const input = document.getElementById('aiPromptInput');
+    const promptText = (customPrompt || input?.value || '').trim();
+    if (!promptText) return;
+
+    const portfolioSelect = document.getElementById('reportPortfolioSelect');
+    const portfolioId = portfolioSelect ? portfolioSelect.value : 'all';
+
+    // Clear input
+    if (input) {
+      input.value = '';
+      input.style.height = 'auto';
+    }
+
+    const { model, provider, modelDisplayName } = resolveSelectedChatModelAndProvider();
 
     // UI Updates
     appendUserMessage(promptText);
@@ -943,8 +947,177 @@
     }
   }
 
+  // ==========================================
+  // WATCHLIST STOCK AI ANALYSIS (GROWTH / VALUE / CICLICO / DIFENSIVO)
+  // ==========================================
+  const WATCHLIST_STYLE_META = {
+    DIFENSIVO: { label: 'Difensivo', icon: '🛡️', cls: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-500/30' },
+    GROWTH: { label: 'Growth', icon: '🚀', cls: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-500/30' },
+    VALUE: { label: 'Value', icon: '💎', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30' },
+    CICLICO: { label: 'Ciclico', icon: '🔄', cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-500/30' }
+  };
+
+  let cachedWatchlistStocks = [];
+
+  function updateWatchlistStyleBadgeForTicker(ticker) {
+    const badge = document.getElementById('watchlistStockStyleBadge');
+    if (!badge) return;
+    const item = cachedWatchlistStocks.find(s => s.ticker === String(ticker || '').toUpperCase());
+    if (!item || !item.equityCategory || !WATCHLIST_STYLE_META[item.equityCategory]) {
+      badge.classList.add('hidden');
+      return;
+    }
+    const meta = WATCHLIST_STYLE_META[item.equityCategory];
+    const src = item.equityCategorySource === 'MANUAL' ? 'Man.' : 'Auto';
+    badge.textContent = `${meta.icon} ${meta.label} (${src})`;
+    badge.className = `px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${meta.cls}`;
+    badge.classList.remove('hidden');
+  }
+
+  async function loadWatchlistStocksForAi() {
+    const sel = document.getElementById('watchlistStockSelect');
+    if (!sel) return;
+
+    try {
+      const res = await fetch('/api/ai/watchlist-stocks');
+      const data = await res.json();
+      if (!data.success || !Array.isArray(data.items) || data.items.length === 0) {
+        sel.innerHTML = '<option value="">Nessun titolo azionario in Watchlist</option>';
+        cachedWatchlistStocks = [];
+        updateWatchlistStyleBadgeForTicker('');
+        return;
+      }
+
+      cachedWatchlistStocks = data.items;
+      const inWatch = data.items.filter(i => i.inWatchlist);
+      const others = data.items.filter(i => !i.inWatchlist);
+
+      const renderOpt = (s) => {
+        const meta = WATCHLIST_STYLE_META[s.equityCategory] || { icon: '•', label: 'Azionario' };
+        const prc = Number(s.currentPrice) > 0 ? ` — ${Number(s.currentPrice).toFixed(2)} ${s.currency}` : '';
+        return `<option value="${escapeHtml(s.ticker)}">${escapeHtml(s.ticker)} • ${escapeHtml(s.name || s.ticker)} [${meta.icon} ${meta.label}]${prc}</option>`;
+      };
+
+      let html = '';
+      if (inWatch.length > 0) {
+        html += `<optgroup label="📌 Titoli in Watchlist (${inWatch.length})">${inWatch.map(renderOpt).join('')}</optgroup>`;
+      }
+      if (others.length > 0) {
+        html += `<optgroup label="💼 Azioni in Portafoglio / Storico (${others.length})">${others.map(renderOpt).join('')}</optgroup>`;
+      }
+
+      const prevVal = sel.value;
+      sel.innerHTML = html;
+      if (prevVal && sel.querySelector(`option[value="${prevVal}"]`)) {
+        sel.value = prevVal;
+      }
+      updateWatchlistStyleBadgeForTicker(sel.value);
+    } catch (err) {
+      console.warn('[AI Watchlist] Errore caricamento titoli:', err);
+      sel.innerHTML = '<option value="">Errore caricamento watchlist</option>';
+    }
+  }
+
+  async function loadWatchlistStockPrompt() {
+    const sel = document.getElementById('watchlistStockSelect');
+    const ticker = (sel?.value || '').trim().toUpperCase();
+    if (!ticker) {
+      showPromptFeedback('Seleziona prima un titolo azionario dalla lista.', true);
+      return;
+    }
+
+    const btn = document.getElementById('btnLoadWatchlistPrompt');
+    if (btn) btn.disabled = true;
+    showPromptFeedback(`Recupero fondamentali, storico e trimestrale per ${ticker}...`);
+
+    try {
+      const res = await fetch(`/api/ai/prompts/watchlist-stock?ticker=${encodeURIComponent(ticker)}`);
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.prompt) {
+        throw new Error(data.error || 'Impossibile generare il prompt per il titolo.');
+      }
+
+      loadPromptIntoInput(data.prompt);
+      const item = cachedWatchlistStocks.find(s => s.ticker === ticker);
+      if (item && data.equityCategory) {
+        item.equityCategory = data.equityCategory;
+        item.equityCategorySource = data.equityCategorySource;
+        updateWatchlistStyleBadgeForTicker(ticker);
+      }
+      showPromptFeedback(`✓ Prompt ${data.styleLabel || data.equityCategory} pronto per ${ticker}! Puoi modificarlo o inviarlo.`);
+    } catch (err) {
+      showPromptFeedback(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function runWatchlistStockAnalysis() {
+    if (isAiGenerating) return;
+    const sel = document.getElementById('watchlistStockSelect');
+    const ticker = (sel?.value || '').trim().toUpperCase();
+    if (!ticker) {
+      showPromptFeedback('Seleziona un titolo azionario dalla lista.', true);
+      return;
+    }
+
+    const { model, provider, modelDisplayName } = resolveSelectedChatModelAndProvider();
+    const item = cachedWatchlistStocks.find(s => s.ticker === ticker);
+    const styleMeta = item?.equityCategory ? WATCHLIST_STYLE_META[item.equityCategory] : null;
+    const styleTag = styleMeta ? ` [${styleMeta.icon} ${styleMeta.label}]` : '';
+
+    appendUserMessage(`🔎 Analisi AI Titolo Watchlist: ${ticker}${styleTag} (fondamentali, storico pluriennale, andamento post-trimestrale e valutazione del prezzo odierno)`);
+    showThinkingIndicator(`${modelDisplayName} (${ticker})`);
+
+    const runBtn = document.getElementById('btnRunWatchlistAnalysis');
+    const sendBtn = document.getElementById('btnSendPrompt');
+    if (runBtn) runBtn.disabled = true;
+    if (sendBtn) sendBtn.disabled = true;
+    isAiGenerating = true;
+
+    try {
+      const res = await fetch('/api/ai/watchlist-analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticker, model, provider })
+      });
+      const data = await res.json();
+      removeThinkingIndicator();
+
+      if (!res.ok || !data.success || !data.response) {
+        appendModelMessage(`⚠️ **Errore analisi ${escapeHtml(ticker)}:**\n\n${data.error || 'Operazione non riuscita.'}`, { model: 'Errore' });
+        return;
+      }
+
+      if (item && data.equityCategory) {
+        item.equityCategory = data.equityCategory;
+        item.equityCategorySource = data.equityCategorySource;
+        updateWatchlistStyleBadgeForTicker(ticker);
+      }
+
+      appendModelMessage(data.response, { model: `${data.model || model} • ${ticker} (${data.styleLabel || data.equityCategory})` });
+      chatHistory.push({ role: 'user', content: `Analisi titolo ${ticker} (${data.styleLabel || data.equityCategory})` });
+      chatHistory.push({ role: 'model', content: data.response });
+
+      loadSavedReportsCount();
+      if (typeof refreshActiveReportsList === 'function') {
+        refreshActiveReportsList();
+      }
+    } catch (err) {
+      removeThinkingIndicator();
+      appendModelMessage(`⚠️ **Errore di rete:** ${err.message}`, { model: 'Errore' });
+    } finally {
+      if (runBtn) runBtn.disabled = false;
+      if (sendBtn) sendBtn.disabled = false;
+      isAiGenerating = false;
+    }
+  }
+
   function getReportTypeBadge(type, title) {
     const t = type || 'CHAT_ADVISOR';
+    if (t === 'WATCHLIST_STOCK_ANALYSIS') {
+      return '<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/40 dark:text-violet-300 border border-violet-500/20">🔎 Titolo Watchlist</span>';
+    }
     if (t === 'REPORT_SETTIMANALE') {
       return '<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-500/20">📰 Settimanale</span>';
     }
@@ -1481,6 +1654,14 @@
     updateSendButtonLabel();
     updateAiChatPortfolioLabel();
 
+    // Watchlist Stock AI Analysis Controls
+    await loadWatchlistStocksForAi();
+    document.getElementById('watchlistStockSelect')?.addEventListener('change', (e) => {
+      updateWatchlistStyleBadgeForTicker(e.target.value);
+    });
+    document.getElementById('btnLoadWatchlistPrompt')?.addEventListener('click', loadWatchlistStockPrompt);
+    document.getElementById('btnRunWatchlistAnalysis')?.addEventListener('click', runWatchlistStockAnalysis);
+
     // Auto-trigger weekly report if passed in URL query (?prompt=weekly-report)
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('prompt') === 'weekly-report') {
@@ -1499,6 +1680,9 @@
     sendAiChatPrompt,
     resetChatHistory,
     renderMarkdown,
+    loadWatchlistStocksForAi,
+    loadWatchlistStockPrompt,
+    runWatchlistStockAnalysis,
     fetchAiReports,
     loadSavedReportsCount,
     renderAiReportsTable,

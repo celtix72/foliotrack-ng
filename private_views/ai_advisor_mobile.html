@@ -87,6 +87,25 @@
         </div>
       </div>
 
+      <!-- Mobile Analisi Titolo Azionario in Watchlist -->
+      <div class="p-2.5 rounded-xl bg-gray-50/90 dark:bg-white/[0.03] border border-gray-200/60 dark:border-white/10 space-y-2">
+        <div class="flex items-center justify-between gap-1.5">
+          <span class="text-[11px] font-bold text-gray-900 dark:text-white truncate">🔎 Analisi Titolo Watchlist</span>
+          <span id="watchlistStockStyleBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border shrink-0"></span>
+        </div>
+        <select id="watchlistStockSelect" class="w-full px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white">
+          <option value="">Caricamento watchlist...</option>
+        </select>
+        <div class="grid grid-cols-2 gap-1.5">
+          <button id="btnLoadWatchlistPrompt" type="button" class="px-2 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[10px] font-mono font-semibold text-gray-700 dark:text-gray-200">
+            📝 Prepara Prompt
+          </button>
+          <button id="btnRunWatchlistAnalysis" type="button" class="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold disabled:opacity-50">
+            Analizza Titolo ✦
+          </button>
+        </div>
+      </div>
+
       <!-- Quick Prompt Chips Carousel -->
       <div class="space-y-1">
         <div class="flex items-center justify-between px-1">
@@ -298,7 +317,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js"></script>
+  <script src="/ai_reports.js?v=20261221_01"></script>
 
   <script>
     async function initMobilePortfolios() {

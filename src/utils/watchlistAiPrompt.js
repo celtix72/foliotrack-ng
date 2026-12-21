@@ -1,0 +1,774 @@
+/**
+ * Watchlist Stock AI Prompt & Context Builder for FolioTrack
+ * Builds style-specific AI prompts (GROWTH, VALUE, CICLICO, DIFENSIVO) enriched with:
+ * - Complete fundamental metrics
+ * - Multi-year financial & price history
+ * - Latest quarterly results & post-earnings price performance
+ * - Today's live price & technical/target positioning
+ */
+
+const { isEquityAssetType, resolveEffectiveEquityCategory } = require('./equityStyle');
+
+const STYLE_CONFIG = {
+  GROWTH: {
+    label: 'Growth',
+    badge: '🚀 Azionario Growth',
+    roleFocus: 'analista azionario senior specializzato in titoli **GROWTH** (crescita ricavi, espansione margini, rule of 40, PEG di Peter Lynch, moat competitivo e allocazione capitale in R&D)',
+    evaluationCriteria: [
+      '**Dinamica di Crescita Pluriennale:** Analizza il trend e il CAGR di ricavi, utili e EPS negli ultimi anni. La crescita sta accelerando o rallentando?',
+      '**Qualità & Efficienza della Crescita (PEG & Multipli):** Valuta `Forward P/E`, `Trailing P/E`, `Price/Sales` e `PEG Ratio` rispetto ai tassi di crescita storica e attesa. Un PEG <= 1.0-1.5 giustifica multipli elevati? I multipli si stanno comprimendo o espandendo?',
+      '**Marginalità & Free Cash Flow:** Esamina Gross Margin, Operating Margin, Profit Margin e generazione di Free Cash Flow. La scala operativa sta migliorando la redditività (ROE/ROA) e finanziando la crescita senza eccessivo debito?',
+      '**Ultima Trimestrale vs Reazione del Mercato:** Confronta la sorpresa EPS, i ricavi/margini dell\'ultima trimestrale e l\'andamento del prezzo dal giorno della pubblicazione ad oggi. Il mercato ha premiato o punito i conti rispetto alle aspettative?',
+      '**Valutazione Finale del Prezzo Odierno:** Il prezzo attuale sconta già tutta la crescita futura (sopravvalutato) o offre un punto d\'ingresso con margine di rialzo rispetto ai fondamentali e al consenso analisti?'
+    ]
+  },
+  VALUE: {
+    label: 'Value',
+    badge: '💎 Azionario Value',
+    roleFocus: 'analista azionario senior specializzato in titoli **VALUE** (valore intrinseco, sconto su multipli P/E, P/B, EV/EBITDA, generazione di cassa, margine di sicurezza di Benjamin Graham e prevenzione Value Trap)',
+    evaluationCriteria: [
+      '**Valutazione a Sconto & Multipli Patrimoniali:** Analizza `Trailing/Forward P/E`, `Price/Book (P/B)`, `EV/EBITDA` e `Price/Sales` rispetto allo storico P/E degli ultimi anni. Il titolo tratta a sconto reale o è una *Value Trap* con utili strutturalmente in calo?',
+      '**Solidità Finanziaria & Capitale (Cassa vs Debito):** Valuta la Posizione Finanziaria Netta (Cassa Totale vs Debito Totale), `Debt/Equity`, `ROE` e `ROA`. Il bilancio protegge l\'investitore da rischi di diluizione o rifinanziamento?',
+      '**Cash Flow & Remunerazione Azionisti:** Esamina `Operating Cash Flow`, `Free Cash Flow`, `Dividend Yield` e `Payout Ratio`. La cassa generata copre ampiamente dividendi e potenziale creazione di valore?',
+      '**Tenuta nell\'Ultima Trimestrale & Momentum:** Confronta i numeri dell\'ultima trimestrale (ricavi, margini, sorpresa EPS) con l\'andamento del prezzo dopo la trimestrale. Emerge un catalizzatore di re-rating?',
+      '**Valutazione Finale del Prezzo Odierno:** Stima una fascia di Fair Value indicativa e indica il **Margine di Sicurezza** al prezzo odierno (Sottovalutato / Equo / Sopravvalutato).'
+    ]
+  },
+  CICLICO: {
+    label: 'Ciclico',
+    badge: '🔄 Azionario Ciclico',
+    roleFocus: 'analista azionario senior specializzato in titoli **CICLICI** (semiconduttori, industriali, materie prime, auto, consumi ciclici): esperto nella lettura del ciclo economico/capex, leva operativa ed errore del "P/E invertito"',
+    evaluationCriteria: [
+      '**Posizionamento nel Ciclo Settoriale:** Analizzando l\'andamento di ricavi, utili e margini negli ultimi 4-5 anni, identifica in quale fase del ciclo si trova l\'azienda (espansione, picco, contrazione/destocking o ripartenza).',
+      '**Analisi Anti-"Trappola del P/E Invertito":** Nei ciclici un P/E bassissimo spesso segnala il picco degli utili (pericoloso), mentre un P/E molto alto o negativo segnala il punto di minimo ciclico. Incrocia `P/B`, `EV/EBITDA`, `Price/Sales`, `Forward P/E` vs `Trailing P/E` e multipli storici pluriennali per capire la valutazione normalizzata (mid-cycle).',
+      '**Resilienza di Bilancio & Leva Operativa:** Esamina `Cassa vs Debito`, `Debt/Equity`, `Free Cash Flow`, `Gross/Operating Margin` e `Beta` per valutare quanto l\'azienda è solida nelle fasi recessive e quanto beneficia della ripresa dei volumi.',
+      '**Segnali dall\'Ultima Trimestrale & Prezzo Post-Trimestrale:** Valuta se ricavi, margini e sorpresa EPS dell\'ultimo trimestre mostrano svolta o rallentamento, mettendoli in relazione con la performance del titolo dopo i conti e rispetto a SMA50/SMA200 e min/max 52 settimane.',
+      '**Valutazione Finale del Prezzo Odierno:** Il prezzo odierno prezza già un ritorno a condizioni di picco oppure incorpora scenari ancora pessimistici offrendo asimmetria positiva?'
+    ]
+  },
+  DIFENSIVO: {
+    label: 'Difensivo',
+    badge: '🛡️ Azionario Difensivo',
+    roleFocus: 'analista azionario senior specializzato in titoli **DIFENSIVI** (utilities, consumer staples, healthcare maturo, infrastrutture regolate): focalizzato su stabilità dei flussi, difesa dall\'inflazione, basso beta e sostenibilità del dividendo',
+    evaluationCriteria: [
+      '**Visibilità & Resilienza Pluriennale:** Esamina la costanza di ricavi, EBITDA, margini operativi/netti e utili negli ultimi 4-5 anni e il profilo di volatilità (`Beta`). Quanto è prevedibile il business in fasi avverse?',
+      '**Politica & Sostenibilità del Dividendo:** Valuta `Dividend Yield` attuale rispetto alla `Media 5 Anni`, `Dividend Rate`, `Payout Ratio`, `Free Cash Flow` e `Operating Cash Flow`. Il dividendo è sostenibile senza aumentare il debito?',
+      '**Struttura Finanziaria & Rischio Tassi:** Analizza `Debito Totale`, `Cassa Totale`, `Debt/Equity` e `ROE`/`ROA`: in un titolo difensivo l\'indebitamento è gestibile rispetto alla generazione di cassa?',
+      '**Coerenza Ultima Trimestrale & Trend di Prezzo:** Confronta EPS Actual vs Estimate e margini dell\'ultima trimestrale con l\'andamento del prezzo post-trimestrale e le medie mobili (50/200gg).',
+      '**Valutazione Finale del Prezzo Odierno:** Confronta P/E e Dividend Yield odierni con la storia del titolo per stabilire se il prezzo attuale offre un buon rapporto rendimento/rischio oppure tratta a premio difensivo troppo caro ("bond proxy" sopravvalutato).'
+    ]
+  }
+};
+
+function fmtNum(val, decimals = 2) {
+  const n = Number(val);
+  if (val === null || val === undefined || !isFinite(n)) return 'N/D';
+  return n.toLocaleString('it-IT', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+}
+
+function fmtPct(val, includeSign = true) {
+  const n = Number(val);
+  if (val === null || val === undefined || !isFinite(n)) return 'N/D';
+  const sign = includeSign && n > 0 ? '+' : '';
+  return `${sign}${n.toFixed(2)}%`;
+}
+
+function fmtBigMoney(val, currency = 'EUR') {
+  const n = Number(val);
+  if (val === null || val === undefined || !isFinite(n) || n === 0) return 'N/D';
+  const abs = Math.abs(n);
+  const sym = currency === 'USD' ? '$' : (currency === 'EUR' ? '€' : currency);
+  if (abs >= 1e12) return `${sym} ${(n / 1e12).toFixed(2)} T`;
+  if (abs >= 1e9) return `${sym} ${(n / 1e9).toFixed(2)} B`;
+  if (abs >= 1e6) return `${sym} ${(n / 1e6).toFixed(2)} M`;
+  if (abs >= 1e3) return `${sym} ${(n / 1e3).toFixed(1)} K`;
+  return `${sym} ${n.toFixed(2)}`;
+}
+
+function fmtRatioPct(decimalOrPct) {
+  const n = Number(decimalOrPct);
+  if (decimalOrPct === null || decimalOrPct === undefined || !isFinite(n)) return 'N/D';
+  // Yahoo financialData margins/ROE/ROA arrive as decimals (e.g. 0.245 -> 24.50%)
+  const pct = Math.abs(n) <= 2 ? n * 100 : n;
+  return `${pct.toFixed(2)}%`;
+}
+
+/**
+ * Returns selectable equity stocks for AI Watchlist Analysis.
+ * Strictly excludes non-equity instruments (ETF, BOND, CRYPTO, CASH, Depositi, etc.).
+ * Prioritizes explicit watchlist stocks first, followed by portfolio open/closed equities.
+ */
+function getWatchlistEquitiesList(dbInstance, userId, userRole) {
+  const isAdmin = userRole === 'admin';
+  const scopeSql = isAdmin
+    ? ''
+    : 'AND t.portfolioId IN (SELECT portfolio_id FROM portfolio_users WHERE user_id = ?)';
+  const params = isAdmin ? [] : [userId];
+
+  const watchlistRows = dbInstance.prepare(`
+    SELECT
+      TRIM(UPPER(w.ticker)) as ticker,
+      COALESCE(a.name, w.name, TRIM(UPPER(w.ticker))) as name,
+      COALESCE(a.type, 'EQUITY') as type,
+      COALESCE(a.currency, 'USD') as currency,
+      COALESCE(a.currentPrice, 0.0) as currentPrice,
+      a.sector,
+      a.industry,
+      a.pe,
+      a.forwardPE,
+      a.beta,
+      a.dividendYield,
+      a.equityCategory,
+      a.equityCategorySource,
+      w.stopLoss,
+      w.takeProfit,
+      w.alertType,
+      w.alertPrice,
+      w.notes,
+      w.analysisUrl
+    FROM analysis_watchlist w
+    LEFT JOIN assets a ON TRIM(UPPER(w.ticker)) = TRIM(UPPER(a.ticker))
+  `).all();
+
+  const portfolioRows = dbInstance.prepare(`
+    SELECT
+      TRIM(UPPER(t.assetTicker)) as ticker,
+      COALESCE(MAX(a.name), TRIM(UPPER(t.assetTicker))) as name,
+      COALESCE(MAX(a.type), 'EQUITY') as type,
+      COALESCE(MAX(a.currency), 'USD') as currency,
+      COALESCE(MAX(a.currentPrice), 0.0) as currentPrice,
+      MAX(a.sector) as sector,
+      MAX(a.industry) as industry,
+      MAX(a.pe) as pe,
+      MAX(a.forwardPE) as forwardPE,
+      MAX(a.beta) as beta,
+      MAX(a.dividendYield) as dividendYield,
+      MAX(a.equityCategory) as equityCategory,
+      MAX(a.equityCategorySource) as equityCategorySource,
+      SUM(CASE WHEN t.type = 'BUY' THEN t.quantity WHEN t.type = 'SELL' THEN -t.quantity ELSE 0 END) as netQty
+    FROM transactions t
+    LEFT JOIN assets a ON TRIM(UPPER(t.assetTicker)) = TRIM(UPPER(a.ticker))
+    WHERE t.assetTicker IS NOT NULL
+      AND TRIM(t.assetTicker) != ''
+      ${scopeSql}
+    GROUP BY TRIM(UPPER(t.assetTicker))
+    HAVING SUM(CASE WHEN t.type = 'BUY' THEN t.quantity WHEN t.type = 'SELL' THEN -t.quantity ELSE 0 END) > 1e-6
+       OR COUNT(CASE WHEN t.type IN ('BUY', 'SELL') THEN 1 END) > 0
+  `).all(...params);
+
+  const fundMap = new Map();
+  try {
+    const cacheRows = dbInstance.prepare('SELECT ticker, data FROM analysis_fundamentals_cache').all();
+    for (const r of cacheRows) {
+      try { fundMap.set(String(r.ticker || '').toUpperCase(), JSON.parse(r.data)); } catch {}
+    }
+  } catch {}
+
+  const map = new Map();
+
+  for (const w of watchlistRows) {
+    const sym = String(w.ticker || '').toUpperCase();
+    if (!sym || !isEquityAssetType(w.type, sym, w.name)) continue;
+    const fund = fundMap.get(sym) || null;
+    const style = resolveEffectiveEquityCategory(w, fund);
+    map.set(sym, {
+      ticker: sym,
+      name: w.name,
+      type: w.type || 'EQUITY',
+      currency: (w.currency || 'USD').toUpperCase(),
+      currentPrice: Number(w.currentPrice) || 0,
+      sector: (fund?.sector && fund.sector !== 'N/D') ? fund.sector : (w.sector || null),
+      industry: (fund?.industry && fund.industry !== 'N/D') ? fund.industry : (w.industry || null),
+      equityCategory: style.equityCategory,
+      equityCategorySource: style.equityCategorySource,
+      inWatchlist: true,
+      origin: 'WATCHLIST',
+      stopLoss: w.stopLoss !== null ? Number(w.stopLoss) : null,
+      takeProfit: w.takeProfit !== null ? Number(w.takeProfit) : null,
+      alertType: w.alertType || null,
+      alertPrice: w.alertPrice !== null ? Number(w.alertPrice) : null,
+      notes: w.notes || null,
+      analysisUrl: w.analysisUrl || null
+    });
+  }
+
+  for (const p of portfolioRows) {
+    const sym = String(p.ticker || '').toUpperCase();
+    if (!sym || !isEquityAssetType(p.type, sym, p.name)) continue;
+    const isOpen = (Number(p.netQty) || 0) > 1e-6;
+    if (map.has(sym)) {
+      const existing = map.get(sym);
+      existing.origin = isOpen ? 'OPEN' : 'CLOSE';
+      existing.inPortfolio = isOpen;
+      continue;
+    }
+    const fund = fundMap.get(sym) || null;
+    const style = resolveEffectiveEquityCategory(p, fund);
+    map.set(sym, {
+      ticker: sym,
+      name: p.name,
+      type: p.type || 'EQUITY',
+      currency: (p.currency || 'USD').toUpperCase(),
+      currentPrice: Number(p.currentPrice) || 0,
+      sector: (fund?.sector && fund.sector !== 'N/D') ? fund.sector : (p.sector || null),
+      industry: (fund?.industry && fund.industry !== 'N/D') ? fund.industry : (p.industry || null),
+      equityCategory: style.equityCategory,
+      equityCategorySource: style.equityCategorySource,
+      inWatchlist: false,
+      origin: isOpen ? 'OPEN' : 'CLOSE',
+      inPortfolio: isOpen
+    });
+  }
+
+  const items = Array.from(map.values()).sort((a, b) => {
+    if (a.inWatchlist !== b.inWatchlist) return a.inWatchlist ? -1 : 1;
+    const prio = { WATCHLIST: 1, OPEN: 2, CLOSE: 3 };
+    const pDiff = (prio[a.origin] || 4) - (prio[b.origin] || 4);
+    if (pDiff !== 0) return pDiff;
+    return a.ticker.localeCompare(b.ticker);
+  });
+
+  return {
+    items,
+    watchlistCount: items.filter(i => i.inWatchlist).length,
+    portfolioCount: items.filter(i => !i.inWatchlist).length
+  };
+}
+
+function findQuoteOnOrBefore(quotes, targetDateStr) {
+  if (!Array.isArray(quotes) || quotes.length === 0 || !targetDateStr) return null;
+  let match = null;
+  for (let i = quotes.length - 1; i >= 0; i--) {
+    if (quotes[i].date <= targetDateStr && Number(quotes[i].close) > 0) {
+      match = quotes[i];
+      break;
+    }
+  }
+  return match;
+}
+
+/**
+ * Compiles comprehensive stock context (fundamentals, multi-year history, quarterly performance, live price).
+ */
+async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, marketService, skipLive = false }) {
+  const cleanTicker = String(ticker || '').trim().toUpperCase();
+  if (!cleanTicker) {
+    const err = new Error('Ticker azionario obbligatorio.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let asset = dbInstance.prepare('SELECT * FROM assets WHERE ticker = ?').get(cleanTicker);
+  const watchRow = dbInstance.prepare('SELECT * FROM analysis_watchlist WHERE ticker = ?').get(cleanTicker);
+
+  if (!asset && !watchRow) {
+    if (skipLive || !marketService) {
+      const err = new Error(`Titolo '${cleanTicker}' non trovato in watchlist o nel catalogo.`);
+      err.statusCode = 404;
+      throw err;
+    }
+  }
+
+  if (asset && !isEquityAssetType(asset.type, asset.ticker, asset.name)) {
+    const err = new Error(`'${cleanTicker}' (${asset.type}) non è un titolo azionario: l'analisi Growth/Value/Ciclico/Difensivo è riservata alle sole azioni.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!skipLive && marketService && (!asset || !(Number(asset.currentPrice) > 0))) {
+    try {
+      await marketService.fetchUnifiedQuote(cleanTicker);
+      asset = dbInstance.prepare('SELECT * FROM assets WHERE ticker = ?').get(cleanTicker);
+    } catch {}
+  }
+
+  if (!asset && watchRow) {
+    asset = {
+      ticker: cleanTicker,
+      name: watchRow.name || cleanTicker,
+      type: 'EQUITY',
+      currency: 'USD',
+      currentPrice: 0.0,
+      dataSource: 'YAHOO'
+    };
+  }
+
+  if (!asset) {
+    const err = new Error(`Titolo '${cleanTicker}' non trovato.`);
+    err.statusCode = 404;
+    throw err;
+  }
+
+  // Fundamentals lookup (cache < 4h -> live Yahoo -> stale cache)
+  let fundamentals = null;
+  let fundamentalsSource = 'NONE';
+  let cachedFundRow = null;
+  try {
+    cachedFundRow = dbInstance.prepare(`
+      SELECT data, updatedAt, ((julianday('now') - julianday(updatedAt)) * 24) as ageHours
+      FROM analysis_fundamentals_cache
+      WHERE ticker = ?
+    `).get(cleanTicker);
+  } catch {}
+
+  if (cachedFundRow && cachedFundRow.data && cachedFundRow.ageHours < 4) {
+    try {
+      fundamentals = JSON.parse(cachedFundRow.data);
+      fundamentalsSource = 'CACHE';
+    } catch {}
+  }
+
+  if (!fundamentals && !skipLive && yahooFinance) {
+    try {
+      const liveFund = await yahooFinance.getFundamentals(cleanTicker);
+      if (liveFund) {
+        fundamentals = liveFund;
+        fundamentalsSource = 'LIVE';
+        try {
+          dbInstance.prepare(`
+            INSERT INTO analysis_fundamentals_cache (ticker, data, updatedAt)
+            VALUES (?, ?, datetime('now'))
+            ON CONFLICT(ticker) DO UPDATE SET
+              data = excluded.data,
+              updatedAt = datetime('now')
+          `).run(cleanTicker, JSON.stringify(liveFund));
+        } catch {}
+      }
+    } catch {}
+  }
+
+  if (!fundamentals && cachedFundRow && cachedFundRow.data) {
+    try {
+      fundamentals = JSON.parse(cachedFundRow.data);
+      fundamentalsSource = 'STALE_CACHE';
+    } catch {}
+  }
+
+  // Resolve effective style category
+  const styleInfo = resolveEffectiveEquityCategory(asset, fundamentals);
+
+  // Sync refined sector/industry/AUTO category back to DB if asset exists
+  if (asset.id && fundamentals && asset.equityCategorySource !== 'MANUAL') {
+    try {
+      const nextSec = (fundamentals.sector && fundamentals.sector !== 'N/D' && yahooFinance?.normalizeGicsSector)
+        ? yahooFinance.normalizeGicsSector(fundamentals.sector, fundamentals.industry)
+        : asset.sector;
+      const nextInd = (fundamentals.industry && fundamentals.industry !== 'N/D') ? fundamentals.industry : asset.industry;
+      dbInstance.prepare(`
+        UPDATE assets
+        SET sector = COALESCE(?, sector),
+            industry = COALESCE(?, industry),
+            beta = COALESCE(?, beta),
+            equityCategory = COALESCE(?, equityCategory),
+            equityCategorySource = 'AUTO',
+            updatedAt = datetime('now')
+        WHERE id = ?
+      `).run(
+        (nextSec && nextSec !== 'Unclassified') ? nextSec : null,
+        nextInd || null,
+        fundamentals.beta ?? null,
+        styleInfo.equityCategory,
+        asset.id
+      );
+    } catch {}
+  }
+
+  // Historical quotes from asset_quotes (fetch 5Y if sparse & live allowed)
+  let quotes = dbInstance.prepare(`
+    SELECT date, close, volume
+    FROM asset_quotes
+    WHERE ticker = ?
+    ORDER BY date ASC
+  `).all(cleanTicker);
+
+  if (quotes.length < 10 && !skipLive && marketService && asset.dataSource !== 'MANUAL') {
+    try {
+      await marketService.fetchUnifiedHistorical(cleanTicker, '5Y');
+      quotes = dbInstance.prepare(`
+        SELECT date, close, volume
+        FROM asset_quotes
+        WHERE ticker = ?
+        ORDER BY date ASC
+      `).all(cleanTicker);
+    } catch {}
+  }
+
+  const latestQuote = quotes.length > 0 ? quotes[quotes.length - 1] : null;
+  const currentPrice = Number(asset.currentPrice) > 0
+    ? Number(asset.currentPrice)
+    : (Number(fundamentals?.currentPrice) > 0 ? Number(fundamentals.currentPrice) : (Number(latestQuote?.close) || 0));
+
+  const prevClose = Number(asset.previousClose) > 0
+    ? Number(asset.previousClose)
+    : (quotes.length >= 2 ? Number(quotes[quotes.length - 2].close) : currentPrice);
+
+  const dayChangePercent = (prevClose > 0 && currentPrice > 0)
+    ? Number((((currentPrice - prevClose) / prevClose) * 100).toFixed(2))
+    : (Number(asset.changePercent) || 0);
+
+  const currency = (asset.currency || fundamentals?.currency || 'USD').toUpperCase();
+
+  // Multi-period historical changes
+  const now = new Date();
+  const periodDays = [
+    ['1W', 7],
+    ['1M', 30],
+    ['3M', 90],
+    ['6M', 180],
+    ['1Y', 365],
+    ['2Y', 730],
+    ['3Y', 1095],
+    ['5Y', 1825]
+  ];
+  const historicalPeriods = {};
+  for (const [label, days] of periodDays) {
+    const dStr = new Date(now.getTime() - days * 86400000).toISOString().split('T')[0];
+    const q = findQuoteOnOrBefore(quotes, dStr);
+    if (q && q.close > 0 && currentPrice > 0) {
+      historicalPeriods[label] = {
+        refDate: q.date,
+        refPrice: Number(q.close),
+        changePct: Number((((currentPrice - q.close) / q.close) * 100).toFixed(2))
+      };
+    } else {
+      historicalPeriods[label] = { refDate: null, refPrice: null, changePct: null };
+    }
+  }
+
+  // Year-end closes (up to last 5 calendar years)
+  const yearLastMap = new Map();
+  for (const q of quotes) {
+    if (!q.date || !(Number(q.close) > 0)) continue;
+    const yr = String(q.date).slice(0, 4);
+    yearLastMap.set(yr, { year: yr, date: q.date, close: Number(q.close) });
+  }
+  const sortedYears = Array.from(yearLastMap.values())
+    .sort((a, b) => a.year.localeCompare(b.year))
+    .slice(-6);
+  const yearlyPriceHistory = [];
+  for (let i = 0; i < sortedYears.length; i++) {
+    const cur = sortedYears[i];
+    const prev = i > 0 ? sortedYears[i - 1] : null;
+    const yoyPct = (prev && prev.close > 0) ? Number((((cur.close - prev.close) / prev.close) * 100).toFixed(2)) : null;
+    yearlyPriceHistory.push({ year: cur.year, date: cur.date, close: cur.close, yoyPct });
+  }
+
+  // Performance since latest quarterly report
+  const lq = fundamentals?.latestQuarter || null;
+  let quarterlyPerformance = null;
+  if (lq) {
+    const refDate = lq.reportedDate || lq.periodEndDate || null;
+    const qReportQuote = refDate ? findQuoteOnOrBefore(quotes, refDate) : null;
+    let preReportQuote = null;
+    if (refDate) {
+      const preDateObj = new Date(refDate);
+      if (!isNaN(preDateObj.getTime())) {
+        preDateObj.setDate(preDateObj.getDate() - 7);
+        preReportQuote = findQuoteOnOrBefore(quotes, preDateObj.toISOString().split('T')[0]);
+      }
+    }
+    const priceAtReport = qReportQuote ? Number(qReportQuote.close) : null;
+    const changeSinceQuarterPct = (priceAtReport && priceAtReport > 0 && currentPrice > 0)
+      ? Number((((currentPrice - priceAtReport) / priceAtReport) * 100).toFixed(2))
+      : null;
+    const preReportPrice = preReportQuote ? Number(preReportQuote.close) : null;
+    const preToNowPct = (preReportPrice && preReportPrice > 0 && currentPrice > 0)
+      ? Number((((currentPrice - preReportPrice) / preReportPrice) * 100).toFixed(2))
+      : null;
+
+    quarterlyPerformance = {
+      ...lq,
+      priceDateUsed: qReportQuote?.date || refDate,
+      priceAtReport,
+      changeSinceQuarterPct,
+      preReportDate: preReportQuote?.date || null,
+      preReportPrice,
+      preToNowPct
+    };
+  }
+
+  const f = fundamentals || {};
+  const high52 = Number(f.fiftyTwoWeekHigh) > 0 ? Number(f.fiftyTwoWeekHigh) : null;
+  const low52 = Number(f.fiftyTwoWeekLow) > 0 ? Number(f.fiftyTwoWeekLow) : null;
+  const sma50 = Number(f.fiftyDayAverage) > 0 ? Number(f.fiftyDayAverage) : null;
+  const sma200 = Number(f.twoHundredDayAverage) > 0 ? Number(f.twoHundredDayAverage) : null;
+  const targetMean = Number(f.targetMeanPrice) > 0 ? Number(f.targetMeanPrice) : null;
+
+  const relPct = (base) => (base && base > 0 && currentPrice > 0)
+    ? Number((((currentPrice - base) / base) * 100).toFixed(2))
+    : null;
+
+  const priceContext = {
+    currentPrice,
+    previousClose: prevClose,
+    dayChangePercent,
+    quoteDate: asset.quoteDate || latestQuote?.date || null,
+    preMarketPrice: asset.preMarketPrice ? Number(asset.preMarketPrice) : null,
+    preMarketChangePercent: asset.preMarketChangePercent !== null && asset.preMarketChangePercent !== undefined ? Number(asset.preMarketChangePercent) : null,
+    fiftyTwoWeekHigh: high52,
+    fiftyTwoWeekLow: low52,
+    pctFrom52wHigh: relPct(high52),
+    pctAbove52wLow: relPct(low52),
+    fiftyDayAverage: sma50,
+    twoHundredDayAverage: sma200,
+    pctVsSma50: relPct(sma50),
+    pctVsSma200: relPct(sma200),
+    targetMeanPrice: targetMean,
+    targetMedianPrice: Number(f.targetMedianPrice) > 0 ? Number(f.targetMedianPrice) : null,
+    targetLowPrice: Number(f.targetLowPrice) > 0 ? Number(f.targetLowPrice) : null,
+    targetHighPrice: Number(f.targetHighPrice) > 0 ? Number(f.targetHighPrice) : null,
+    upsideToMeanTargetPct: (targetMean && currentPrice > 0) ? Number((((targetMean - currentPrice) / currentPrice) * 100).toFixed(2)) : null
+  };
+
+  return {
+    ticker: cleanTicker,
+    name: f.companyName || asset.name || watchRow?.name || cleanTicker,
+    currency,
+    sector: (f.sector && f.sector !== 'N/D') ? f.sector : (asset.sector || 'N/D'),
+    industry: (f.industry && f.industry !== 'N/D') ? f.industry : (asset.industry || 'N/D'),
+    country: (f.country && f.country !== 'N/D') ? f.country : (asset.country || 'N/D'),
+    equityCategory: styleInfo.equityCategory || 'VALUE',
+    equityCategorySource: styleInfo.equityCategorySource || 'AUTO',
+    equityCategoryReason: styleInfo.equityCategoryReason || '',
+    fundamentalsSource,
+    asset,
+    watchlist: watchRow || null,
+    fundamentals: f,
+    priceContext,
+    historicalPeriods,
+    yearlyPriceHistory,
+    quarterlyPerformance,
+    quotesCount: quotes.length
+  };
+}
+
+/**
+ * Builds the style-specific AI prompt (GROWTH / VALUE / CICLICO / DIFENSIVO)
+ * populated with complete fundamentals, multi-year history, quarterly performance, and today's price.
+ */
+function buildWatchlistStockAnalysisPrompt(ctx) {
+  const cat = ctx.equityCategory || 'VALUE';
+  const styleCfg = STYLE_CONFIG[cat] || STYLE_CONFIG.VALUE;
+  const f = ctx.fundamentals || {};
+  const pc = ctx.priceContext || {};
+  const cur = ctx.currency || 'USD';
+  const sym = cur === 'USD' ? '$' : (cur === 'EUR' ? '€' : cur);
+  const w = ctx.watchlist;
+
+  const peTrail = f.trailingPE ?? ctx.asset?.pe ?? null;
+  const peFwd = f.forwardPE ?? ctx.asset?.forwardPE ?? null;
+  const divYield = f.dividendYield ?? (ctx.asset?.dividendYield > 0 ? ctx.asset.dividendYield : null);
+  const beta = f.beta ?? ctx.asset?.beta ?? null;
+
+  // 1. Prezzo odierno & Watchlist
+  const watchlistBlock = w
+    ? [
+        `- Livelli Watchlist Utente:`,
+        `  • Stop Loss: ${w.stopLoss ? `${sym} ${fmtNum(w.stopLoss)}` : 'N/D'} | Take Profit: ${w.takeProfit ? `${sym} ${fmtNum(w.takeProfit)}` : 'N/D'}`,
+        `  • Alert Impostato: ${w.alertType && w.alertPrice ? `${w.alertType} @ ${sym} ${fmtNum(w.alertPrice)}` : 'Nessuno'}`,
+        w.notes ? `  • Note Tesi Utente: "${w.notes}"` : null
+      ].filter(Boolean).join('\n')
+    : '- Stato Watchlist: Titolo azionario presente in analisi (nessun target SL/TP impostato)';
+
+  const priceBlock = [
+    `- Prezzo Odierno (${pc.quoteDate || 'Live'}): **${sym} ${fmtNum(pc.currentPrice)}** (Var. 1D: ${fmtPct(pc.dayChangePercent)} | Chiusura prec.: ${sym} ${fmtNum(pc.previousClose)})`,
+    pc.preMarketPrice ? `- Pre-Market Live: ${sym} ${fmtNum(pc.preMarketPrice)} (${fmtPct(pc.preMarketChangePercent)})` : null,
+    `- Range 52 Settimane: Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)} dai min) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)} dai max)`,
+    `- Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})`,
+    watchlistBlock
+  ].filter(Boolean).join('\n');
+
+  // 2. Tutti i Dati Fondamentali
+  const netCash = (f.totalCash !== null && f.totalCash !== undefined && f.totalDebt !== null && f.totalDebt !== undefined)
+    ? (Number(f.totalCash) - Number(f.totalDebt))
+    : null;
+
+  const fundamentalsBlock = [
+    `- Profilo & Dimensione: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}** | Market Cap: **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value: ${fmtBigMoney(f.enterpriseValue, cur)}`,
+    `- Multipli di Valutazione: P/E Trailing = **${fmtNum(peTrail, 2)}x** | P/E Forward = **${fmtNum(peFwd, 2)}x** | PEG Ratio = **${fmtNum(f.pegRatio, 2)}x**${f.pegSource ? ` (${f.pegSource})` : ''} | Price/Book = ${fmtNum(f.priceToBook, 2)}x | Price/Sales = ${fmtNum(f.priceToSales, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x`,
+    `- Redditività & Margini: Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROA = ${fmtRatioPct(f.returnOnAssets)}`,
+    `- Conto Economico & EPS: Ricavi TTM = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}`,
+    `- Bilancio & Flussi di Cassa: Cassa Totale = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} | Posizione Finanziaria Netta = ${netCash !== null ? fmtBigMoney(netCash, cur) : 'N/D'} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Operating Cash Flow = ${fmtBigMoney(f.operatingCashflow, cur)} | Free Cash Flow = **${fmtBigMoney(f.freeCashflow, cur)}**`,
+    `- Dividendi & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout Ratio: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Media Yield 5Y: ${f.fiveYearAvgDividendYield ? `${fmtNum(f.fiveYearAvgDividendYield, 2)}%` : 'N/D'}) | **Beta = ${fmtNum(beta, 2)}**`,
+    `- Consenso Analisti: Raccomandazione = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Price Medio = ${pc.targetMeanPrice ? `**${sym} ${fmtNum(pc.targetMeanPrice)}** (Upside implicito: ${fmtPct(pc.upsideToMeanTargetPct)})` : 'N/D'} | Range Target: ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} - ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}`
+  ].join('\n');
+
+  // 3. Andamento rispetto all'ultima trimestrale
+  const qp = ctx.quarterlyPerformance;
+  const quarterlyBlock = qp
+    ? [
+        `- Trimestre di riferimento: **${qp.quarter || 'N/D'}**${qp.periodEndDate ? ` (Chiusura periodo: ${qp.periodEndDate})` : ''}${qp.reportedDate ? ` | Pubblicazione: **${qp.reportedDate}**` : ''}`,
+        `- EPS Trimestrale: Effettivo = **${qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'}** vs Stimato = ${qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} | Sorpresa EPS = **${fmtPct(qp.surprisePercent)}**`,
+        `- Risultati Trimestrali: Ricavi = ${fmtBigMoney(qp.revenue, cur)} | Utili = ${fmtBigMoney(qp.earnings, cur)} | Profit Margin Q = ${qp.profitMargin !== null ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}`,
+        `- Andamento Titolo post-trimestrale: Prezzo alla data trimestrale (${qp.priceDateUsed || 'N/D'}) = ${qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Prezzo odierno = ${sym} ${fmtNum(pc.currentPrice)} | **Variazione dal rilascio ad oggi: ${fmtPct(qp.changeSinceQuarterPct)}**${qp.preReportPrice ? ` (Pre-trimestrale ${qp.preReportDate}: ${sym} ${fmtNum(qp.preReportPrice)} -> oggi: ${fmtPct(qp.preToNowPct)})` : ''}`,
+        qp.nextEarningsDate ? `- Prossima Trimestrale attesa: ${qp.nextEarningsDate}` : null
+      ].filter(Boolean).join('\n')
+    : '- Dati ultima trimestrale non disponibili in cache per questo ticker (analizza comunque lo storico annuale e i multipli disponibili).';
+
+  // 4. Storico dati degli ultimi anni (Bilanci 5Y + Quotazioni 1W..5Y + Chiusure annuali)
+  const revHistLines = (Array.isArray(f.revenueHistory) && f.revenueHistory.length > 0)
+    ? f.revenueHistory.map(r => `  | ${r.year} | ${fmtBigMoney(r.revenue, cur)} | ${fmtBigMoney(r.earnings, cur)} | ${r.profitMargin !== null && r.profitMargin !== undefined ? `${fmtNum(r.profitMargin, 2)}%` : 'N/D'} |`).join('\n')
+    : '  | - | Storico ricavi annuali non disponibile | - | - |';
+
+  const peHistLines = (Array.isArray(f.peHistory) && f.peHistory.length > 0)
+    ? f.peHistory.map(p => `${p.year}: ${fmtNum(p.pe, 1)}x (${sym} ${fmtNum(p.price)} / EPS ${fmtNum(p.eps)})`).join(' • ')
+    : 'Non disponibile';
+
+  const periodsSummary = Object.entries(ctx.historicalPeriods || {})
+    .map(([lbl, info]) => `${lbl}: **${fmtPct(info.changePct)}**${info.refPrice ? ` (${sym} ${fmtNum(info.refPrice)})` : ''}`)
+    .join(' | ');
+
+  const yearlyQuoteLines = (Array.isArray(ctx.yearlyPriceHistory) && ctx.yearlyPriceHistory.length > 0)
+    ? ctx.yearlyPriceHistory.map(y => `${y.year} (${y.date}): ${sym} ${fmtNum(y.close)} (${fmtPct(y.yoyPct)})`).join(' • ')
+    : 'Serie storica prezzi non ancora scaricata';
+
+  const historyBlock = [
+    `- Performance Quotazioni Multi-Periodo: ${periodsSummary}`,
+    `- Chiusure Annuali Storiche (${ctx.quotesCount} sedute in DB): ${yearlyQuoteLines}`,
+    `- Storico Multiplo P/E degli ultimi anni: ${peHistLines}`,
+    `- Storico Ricavi & Utili Annuali (ultimi anni):\n  | Anno | Ricavi | Utile Netto | Profit Margin |\n  | :--- | :--- | :--- | :--- |\n${revHistLines}`
+  ].join('\n');
+
+  const prompt = `### RUOLO SPECIALISTICO (${styleCfg.badge})
+Agisci come un ${styleCfg.roleFocus}.
+Il titolo sotto esame appartiene alla categoria azionaria: **${cat}** (${styleCfg.label} — classificazione: ${ctx.equityCategorySource === 'MANUAL' ? 'Manuale utente' : `Automatica${ctx.equityCategoryReason ? `: ${ctx.equityCategoryReason}` : ''}`}).
+
+Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) utilizzando rigorosamente i criteri propri dello stile **${styleCfg.label.toUpperCase()}**.
+
+---
+
+### 1. PREZZO ODIERNO & POSIZIONAMENTO DI MERCATO / WATCHLIST
+${priceBlock}
+
+### 2. TUTTI I DATI FONDAMENTALI
+${fundamentalsBlock}
+
+### 3. ANDAMENTO RISPETTO ALL'ULTIMA TRIMESTRALE
+${quarterlyBlock}
+
+### 4. STORICO DATI DEGLI ULTIMI ANNI
+${historyBlock}
+
+---
+
+### ISTRUZIONI DI ANALISI SPECIFICHE PER CATEGORIA **${styleCfg.label.toUpperCase()}**
+${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
+
+### FORMATO DI OUTPUT RICHIESTO (MARKDOWN)
+1. **Sintesi Profilo (${styleCfg.badge}) & Verdetto Rapido:** In 3-4 righe riassumi la tesi sul titolo e il giudizio complessivo.
+2. **Analisi Fondamentale Specifica (${styleCfg.label}):** Valuta crescita/valore/ciclicità/difensività con i multipli, margini, FCF, debito e dividendi riportati sopra.
+3. **Lettura Storico Pluriennale & Ultima Trimestrale:** Analizza l'evoluzione degli ultimi anni e l'andamento del prezzo rispetto all'ultima trimestrale (${qp && qp.changeSinceQuarterPct !== null ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'}).
+4. **VALUTAZIONE DEL PREZZO ODIERNO (${sym} ${fmtNum(pc.currentPrice)}):**
+   - **Giudizio Esplicito sul Prezzo:** **[SOTTOVALUTATO / PREZZO EQUO (FAIR) / SOPRAVVALUTATO]**
+   - **Fascia di Fair Value Stimata & Margine:** Indica una fascia numerica ragionata (es. *${sym} ... - ...*) motivando il calcolo in base allo stile **${styleCfg.label}**, ai multipli storici, al FCF e al target degli analisti.
+   - **Livelli Operativi Watchlist:** Valuta se gli attuali livelli in watchlist (o eventuali aree di ingresso/alert BUY-SELL/Stop Loss/Take Profit) appaiono coerenti con l'analisi svolta.
+5. **Rischi Principali (max 3 punti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).`;
+
+  return {
+    prompt,
+    ticker: ctx.ticker,
+    name: ctx.name,
+    currency: cur,
+    equityCategory: cat,
+    equityCategorySource: ctx.equityCategorySource,
+    styleLabel: styleCfg.label
+  };
+}
+
+/**
+ * Quantitative heuristic fallback when no external AI key is configured or provider fails.
+ */
+function generateHeuristicWatchlistStockAssessment(ctx) {
+  const cat = ctx.equityCategory || 'VALUE';
+  const styleCfg = STYLE_CONFIG[cat] || STYLE_CONFIG.VALUE;
+  const f = ctx.fundamentals || {};
+  const pc = ctx.priceContext || {};
+  const qp = ctx.quarterlyPerformance;
+  const cur = ctx.currency || 'USD';
+  const sym = cur === 'USD' ? '$' : (cur === 'EUR' ? '€' : cur);
+
+  const peTrail = f.trailingPE ?? ctx.asset?.pe ?? null;
+  const peFwd = f.forwardPE ?? ctx.asset?.forwardPE ?? null;
+  const effectivePe = (peFwd && peFwd > 0) ? peFwd : (peTrail && peTrail > 0 ? peTrail : null);
+  const peg = f.pegRatio && f.pegRatio > 0 ? Number(f.pegRatio) : null;
+  const divYield = f.dividendYield ?? (ctx.asset?.dividendYield > 0 ? ctx.asset.dividendYield : 0);
+
+  // Quantitative valuation score relative to style
+  let score = 0; // positive -> undervalued, negative -> overvalued
+  const valuationReasons = [];
+
+  if (cat === 'GROWTH') {
+    if (peg !== null) {
+      if (peg < 1.1) { score += 2; valuationReasons.push(`PEG Ratio attraente (${fmtNum(peg)}x < 1.1) rispetto alla crescita attesa`); }
+      else if (peg > 1.8) { score -= 2; valuationReasons.push(`PEG Ratio tirato (${fmtNum(peg)}x > 1.8)`); }
+      else { valuationReasons.push(`PEG Ratio equilibrato (${fmtNum(peg)}x)`); }
+    }
+    if (effectivePe) {
+      if (effectivePe > 40) { score -= 1; valuationReasons.push(`Forward/Trailing P/E elevato (${fmtNum(effectivePe, 1)}x)`); }
+      else if (effectivePe < 24) { score += 1; valuationReasons.push(`Multiplo P/E contenuto per un Growth (${fmtNum(effectivePe, 1)}x)`); }
+    }
+  } else if (cat === 'VALUE') {
+    if (effectivePe) {
+      if (effectivePe <= 13) { score += 2; valuationReasons.push(`P/E a sconto (${fmtNum(effectivePe, 1)}x)`); }
+      else if (effectivePe > 20) { score -= 2; valuationReasons.push(`P/E sopra la soglia Value tipica (${fmtNum(effectivePe, 1)}x)`); }
+    }
+    if (f.priceToBook && f.priceToBook <= 1.5) {
+      score += 1; valuationReasons.push(`Price/Book contenuto (${fmtNum(f.priceToBook, 2)}x)`);
+    }
+  } else if (cat === 'CICLICO') {
+    if (f.priceToBook && f.priceToBook <= 1.6) { score += 1; valuationReasons.push(`P/B ciclico moderato (${fmtNum(f.priceToBook, 2)}x)`); }
+    else if (f.priceToBook && f.priceToBook >= 4.5) { score -= 1; valuationReasons.push(`P/B elevato per un titolo ciclico (${fmtNum(f.priceToBook, 2)}x)`); }
+    if (pc.pctFrom52wHigh !== null && pc.pctFrom52wHigh <= -20) {
+      score += 1; valuationReasons.push(`Correzione significativa dai massimi 52w (${fmtPct(pc.pctFrom52wHigh)})`);
+    } else if (pc.pctFrom52wHigh !== null && pc.pctFrom52wHigh >= -3) {
+      score -= 1; valuationReasons.push(`Quotazione sui massimi 52w (${fmtPct(pc.pctFrom52wHigh)})`);
+    }
+  } else if (cat === 'DIFENSIVO') {
+    if (divYield >= 3.5) { score += 1; valuationReasons.push(`Dividend Yield generoso (${fmtPct(divYield, false)})`); }
+    if (effectivePe && effectivePe <= 18) { score += 1; valuationReasons.push(`P/E difensivo ragionevole (${fmtNum(effectivePe, 1)}x)`); }
+    else if (effectivePe && effectivePe > 26) { score -= 2; valuationReasons.push(`Premio eccessivo sul P/E difensivo (${fmtNum(effectivePe, 1)}x)`); }
+  }
+
+  if (pc.upsideToMeanTargetPct !== null) {
+    if (pc.upsideToMeanTargetPct >= 15) { score += 1; valuationReasons.push(`Upside vs target medio analisti pari a ${fmtPct(pc.upsideToMeanTargetPct)}`); }
+    else if (pc.upsideToMeanTargetPct <= -5) { score -= 1; valuationReasons.push(`Prezzo sopra il target medio analisti (${fmtPct(pc.upsideToMeanTargetPct)})`); }
+  }
+
+  let verdict = 'PREZZO EQUO (FAIR)';
+  if (score >= 2) verdict = 'POTENZIALMENTE SOTTOVALUTATO';
+  else if (score <= -2) verdict = 'POTENZIALMENTE SOPRAVVALUTATO';
+
+  const y1 = ctx.historicalPeriods?.['1Y']?.changePct;
+  const y3 = ctx.historicalPeriods?.['3Y']?.changePct;
+
+  return `## 🔎 Analisi AI Titolo in Watchlist — ${ctx.ticker} (${ctx.name})
+
+**Categoria Azionaria:** ${styleCfg.badge} *(Sorgente: ${ctx.equityCategorySource === 'MANUAL' ? 'Manuale' : 'Automatica'})*
+
+### 1. Sintesi Profilo & Prezzo Odierno
+- **Prezzo Odierno:** **${sym} ${fmtNum(pc.currentPrice)}** (1D: ${fmtPct(pc.dayChangePercent)})
+- **Posizionamento Tecnico:** ${pc.pctFrom52wHigh !== null ? `${fmtPct(pc.pctFrom52wHigh)} dai massimi 52w` : 'N/D'} | vs SMA200: ${fmtPct(pc.pctVsSma200)}
+- **Storico Multi-Anno:** 1Y: **${fmtPct(y1)}** | 3Y: **${fmtPct(y3)}** | Market Cap: ${fmtBigMoney(f.marketCap, cur)}
+
+### 2. Analisi Specifica (${styleCfg.label}) sui Fondamentali
+- **Multipli:** P/E Trailing ${fmtNum(peTrail, 1)}x | P/E Forward ${fmtNum(peFwd, 1)}x | PEG ${fmtNum(peg, 2)}x | P/B ${fmtNum(f.priceToBook, 2)}x | EV/EBITDA ${fmtNum(f.enterpriseToEbitda, 2)}x
+- **Redditività & Cassa:** Operating Margin ${fmtRatioPct(f.operatingMargins)} | Profit Margin ${fmtRatioPct(f.profitMargins)} | ROE ${fmtRatioPct(f.returnOnEquity)} | FCF ${fmtBigMoney(f.freeCashflow, cur)} | Beta ${fmtNum(f.beta ?? ctx.asset?.beta, 2)} | Dividend Yield ${divYield ? fmtPct(divYield, false) : '0.00%'}
+
+### 3. Andamento Rispetto all'Ultima Trimestrale
+- ${qp ? `**${qp.quarter || 'Ultima Trimestrale'}** (${qp.reportedDate || qp.periodEndDate || 'data N/D'}): EPS ${qp.epsActual ?? 'N/D'} vs stima ${qp.epsEstimate ?? 'N/D'} (Sorpresa **${fmtPct(qp.surprisePercent)}**). Dal rilascio ad oggi il titolo ha registrato **${fmtPct(qp.changeSinceQuarterPct)}**.` : 'Dati trimestrali non ancora disponibili in cache.'}
+
+### 4. Valutazione del Prezzo Odierno vs Analisi
+- **Giudizio Quantitativo:** **${verdict}**
+- **Driver Principali:** ${valuationReasons.length > 0 ? valuationReasons.join('; ') : 'Valutazione neutrale in assenza di multipli estremi.'}
+- **Riferimento Consenso Analisti:** ${pc.targetMeanPrice ? `Target medio ${sym} ${fmtNum(pc.targetMeanPrice)} (${fmtPct(pc.upsideToMeanTargetPct)} rispetto al prezzo odierno)` : 'Target analisti non disponibile.'}
+
+*Le analisi fornite hanno scopo illustrativo ed educativo e non costituiscono consulenza finanziaria personalizzata.*`;
+}
+
+module.exports = {
+  STYLE_CONFIG,
+  getWatchlistEquitiesList,
+  buildWatchlistStockContext,
+  buildWatchlistStockAnalysisPrompt,
+  generateHeuristicWatchlistStockAssessment
+};
