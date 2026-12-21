@@ -42,33 +42,34 @@
     return t === 'EQUITY' || t === 'STOCK';
   }
 
-  function renderEquityCategoryBadge(category, source) {
-    if (!category || !EQUITY_STYLE_META[category]) return '';
-    const meta = EQUITY_STYLE_META[category];
-    const srcTag = source === 'MANUAL' ? ' • Man.' : ' • Auto';
-    return `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold border ${meta.badgeClass}" title="Categoria azionaria: ${meta.label}${srcTag}">${meta.icon} ${meta.label}</span>`;
-  }
-
-  function renderEquityCategorySelect(item) {
-    if (!isEquityItem(item)) {
+  function renderEquityCategoryBadge(category, source, reason = '') {
+    if (!category || !EQUITY_STYLE_META[category]) {
       return '<span class="text-[10px] text-gray-400 font-mono">-</span>';
     }
+    const meta = EQUITY_STYLE_META[category];
+    const srcTag = source === 'MANUAL' ? 'Manuale' : 'Auto';
+    const titleText = `Categoria azionaria: ${meta.label} (${srcTag})${reason ? ' — ' + reason : ''}`;
+    return `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border ${meta.badgeClass}" title="${escapeHtml(titleText)}">${meta.icon} ${meta.label}</span>`;
+  }
+
+  function renderModalEquityCategoryControl(item) {
+    if (!isEquityItem(item)) return '';
     const cat = item.equityCategory || '';
     const src = item.equityCategorySource === 'MANUAL' ? 'Manuale' : 'Auto';
-    const meta = EQUITY_STYLE_META[cat] || { badgeClass: 'bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300 border-gray-300 dark:border-white/15', icon: '•', label: 'Auto' };
-    const titleText = `Categoria: ${meta.label} (${src})${item.equityCategoryReason ? ' — ' + item.equityCategoryReason : ''}`;
-
+    const meta = EQUITY_STYLE_META[cat] || { badgeClass: 'bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300 border-gray-300 dark:border-white/15' };
     return `
-      <select data-action="category-select" data-ticker="${escapeHtml(item.ticker)}"
-        onclick="event.stopPropagation()"
-        title="${escapeHtml(titleText)}"
-        class="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border cursor-pointer focus:outline-none focus:ring-1 focus:ring-emerald-500 ${meta.badgeClass}">
-        <option value="DIFENSIVO" ${cat === 'DIFENSIVO' ? 'selected' : ''}>🛡️ Difensivo${cat === 'DIFENSIVO' && item.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
-        <option value="GROWTH" ${cat === 'GROWTH' ? 'selected' : ''}>🚀 Growth${cat === 'GROWTH' && item.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
-        <option value="VALUE" ${cat === 'VALUE' ? 'selected' : ''}>💎 Value${cat === 'VALUE' && item.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
-        <option value="CICLICO" ${cat === 'CICLICO' ? 'selected' : ''}>🔄 Ciclico${cat === 'CICLICO' && item.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
-        <option value="AUTO">🤖 Ricalcola Auto</option>
-      </select>
+      <span class="inline-flex items-center space-x-1 ml-1">
+        <span class="text-[10px] font-mono text-gray-400">Categoria:</span>
+        <select id="modalEquityCategorySelect" data-ticker="${escapeHtml(item.ticker)}"
+          title="Modifica categoria azionaria (attuale: ${src})"
+          class="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border cursor-pointer focus:outline-none focus:ring-1 focus:ring-emerald-500 ${meta.badgeClass}">
+          <option value="DIFENSIVO" ${cat === 'DIFENSIVO' ? 'selected' : ''}>🛡️ Difensivo${cat === 'DIFENSIVO' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
+          <option value="GROWTH" ${cat === 'GROWTH' ? 'selected' : ''}>🚀 Growth${cat === 'GROWTH' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
+          <option value="VALUE" ${cat === 'VALUE' ? 'selected' : ''}>💎 Value${cat === 'VALUE' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
+          <option value="CICLICO" ${cat === 'CICLICO' ? 'selected' : ''}>🔄 Ciclico${cat === 'CICLICO' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
+          <option value="AUTO">🤖 Ricalcola Auto</option>
+        </select>
+      </span>
     `;
   }
 
@@ -94,6 +95,14 @@
       updateCategoryFilterCounts();
       renderDesktopTable();
       renderMobileList();
+      const modalSel = document.getElementById('modalEquityCategorySelect');
+      if (modalSel && String(modalSel.getAttribute('data-ticker') || '').toUpperCase() === cleanTicker) {
+        const meta = EQUITY_STYLE_META[data.equityCategory];
+        if (data.equityCategory) modalSel.value = data.equityCategory;
+        if (meta) {
+          modalSel.className = `px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border cursor-pointer focus:outline-none focus:ring-1 focus:ring-emerald-500 ${meta.badgeClass}`;
+        }
+      }
       if (typeof window.showToast === 'function') {
         const meta = EQUITY_STYLE_META[data.equityCategory];
         const lbl = meta ? `${meta.icon} ${meta.label}` : (data.equityCategory || '-');
@@ -791,7 +800,7 @@
           ${renderEyeIcon(a.isMonitored, a.ticker)}
         </td>
         <td class="px-2.5 py-1.5 whitespace-nowrap">${originBadge}</td>
-        <td class="px-2 py-1.5 whitespace-nowrap" onclick="event.stopPropagation()">${renderEquityCategorySelect(a)}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap">${isEquityItem(a) ? renderEquityCategoryBadge(a.equityCategory, a.equityCategorySource, a.equityCategoryReason) : '<span class="text-[10px] text-gray-400 font-mono">-</span>'}</td>
         <td class="px-2.5 py-1.5 whitespace-nowrap text-right font-bold text-xs text-gray-900 dark:text-white font-mono">
           <div>${fmtPrice(a.currentPrice, cur)}</div>
           ${(a.preMarketPrice && Number(a.preMarketPrice) > 0) ? `
@@ -913,14 +922,6 @@
         else if (action === 'delete') removeWatchlistAsset(ticker);
       });
     });
-
-    tbody.querySelectorAll('select[data-action="category-select"]').forEach(sel => {
-      sel.addEventListener('change', (e) => {
-        e.stopPropagation();
-        const ticker = sel.getAttribute('data-ticker');
-        if (ticker) updateAssetEquityCategory(ticker, sel.value);
-      });
-    });
   }
 
   function renderMobileAssetCard(a) {
@@ -989,7 +990,7 @@
         <!-- Line 3: SL & TP & Alert Levels & Action Buttons -->
         <div class="flex items-center justify-between pt-0.5 text-[10px] font-mono border-t border-gray-100 dark:border-white/5 gap-1" onclick="event.stopPropagation()">
           <div class="flex items-center flex-wrap gap-1">
-            ${renderEquityCategorySelect(a)}
+            ${isEquityItem(a) && a.equityCategory ? renderEquityCategoryBadge(a.equityCategory, a.equityCategorySource, a.equityCategoryReason) : ''}
             ${alertStatusBadge}
             ${slStatusBadge || '<span class="text-gray-500 text-[9px]">SL: -</span>'}
             ${tpStatusBadge || '<span class="text-gray-500 text-[9px]">TP: -</span>'}
@@ -1085,14 +1086,6 @@
         else if (action === 'delete') removeWatchlistAsset(ticker);
       });
     });
-
-    container.querySelectorAll('select[data-action="category-select"]').forEach(sel => {
-      sel.addEventListener('change', (e) => {
-        e.stopPropagation();
-        const ticker = sel.getAttribute('data-ticker');
-        if (ticker) updateAssetEquityCategory(ticker, sel.value);
-      });
-    });
   }
 
   // Open Fundamentals Modal Dialog
@@ -1160,8 +1153,8 @@
         originBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-500/30">WATCHLIST</span>`;
       }
 
-      const styleBadgeHtml = assetInfo.equityCategory
-        ? `<span>•</span>${renderEquityCategoryBadge(assetInfo.equityCategory, assetInfo.equityCategorySource)}`
+      const styleEditHtml = isEquityItem({ type: assetInfo.type || 'EQUITY' })
+        ? renderModalEquityCategoryControl({ ...assetInfo, ticker })
         : '';
 
       modalSubtitle.innerHTML = `
@@ -1171,8 +1164,15 @@
         ${f.country ? `<span>•</span><span>${f.country}</span>` : ''}
         <span>•</span>
         ${originBadgeHtml}
-        ${styleBadgeHtml}
+        ${styleEditHtml ? `<span>•</span>${styleEditHtml}` : ''}
       `;
+
+      const modalCatSel = document.getElementById('modalEquityCategorySelect');
+      if (modalCatSel) {
+        modalCatSel.addEventListener('change', (e) => {
+          updateAssetEquityCategory(ticker, e.target.value);
+        });
+      }
 
       if (modalSource) {
         modalSource.textContent = `Fonte: Yahoo Finance API (${data.source === 'CACHE' ? 'Cache' : 'Dati Live'})`;

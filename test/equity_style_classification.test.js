@@ -314,6 +314,9 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
       assert.ok(drawerJs.includes(cat), `asset_drawer.js missing ${cat}`);
     }
     assert.ok(analysisJs.includes('/api/analysis/${encodeURIComponent(cleanTicker)}/category'));
-    assert.ok(drawerJs.includes('drawerEquityCategorySelect'));
+    assert.ok(!analysisJs.includes('data-action="category-select"'), 'Category editing must not appear inline in watchlist list rows');
+    assert.ok(!detailHtml.includes('data-holding-eq-cat'), 'Category editing must not appear inline in portfolio holdings list rows');
+    assert.ok(analysisJs.includes('modalEquityCategorySelect'), 'Category editing must be available inside fundamentals detail modal');
+    assert.ok(drawerJs.includes('drawerEquityCategorySelect'), 'Category editing must be available inside portfolio asset detail drawer');
   });
 });
