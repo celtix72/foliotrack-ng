@@ -203,6 +203,77 @@
       </section>
 
       <!-- ========================================== -->
+      <!-- SECTION 1B: STORICO ANALISI TITOLI AZIONARI -->
+      <!-- ========================================== -->
+      <section id="stockAnalysesHistorySection" class="space-y-4 no-print">
+        <div class="signature-card p-6 space-y-4">
+          <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between border-b border-gray-100 dark:border-white/5 pb-3 gap-3">
+            <div class="flex items-center space-x-3">
+              <div class="w-9 h-9 rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400 flex items-center justify-center font-bold text-lg">
+                🗂️
+              </div>
+              <div>
+                <div class="flex items-center space-x-2">
+                  <h2 class="text-base font-bold text-gray-900 dark:text-white">Storico Analisi Titoli Storicizzate</h2>
+                  <span id="stockAnalysesHistoryCount" class="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-violet-100 text-violet-800 dark:bg-violet-950/50 dark:text-violet-300">0</span>
+                </div>
+                <p class="text-xs text-gray-500 font-mono">Ricerca, filtra per titolo/categoria/rating operativo (STRONG BUY, BUY, ACCUMULATE, HOLD, WATCHLIST, SELL) e richiama in chat o visualizza</p>
+              </div>
+            </div>
+            <div class="flex items-center space-x-2">
+              <button id="btnRefreshStockHistory" type="button" class="btn-pill px-3 py-1.5 bg-gray-100 dark:bg-white/5 hover:bg-gray-200 dark:hover:bg-white/10 text-xs font-mono text-gray-700 dark:text-gray-300 transition flex items-center space-x-1 cursor-pointer">
+                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+                <span>Aggiorna</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Filter & Search Controls -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
+            <div class="lg:col-span-5 relative">
+              <input id="stockHistorySearchInput" type="search" placeholder="Cerca ticker, testo analisi, sintesi, modello..."
+                class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-violet-500/40" />
+            </div>
+            <div class="lg:col-span-2">
+              <select id="stockHistoryTickerFilter" class="w-full px-2.5 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white">
+                <option value="ALL">Tutti i Titoli</option>
+              </select>
+            </div>
+            <div class="lg:col-span-2">
+              <select id="stockHistoryCategoryFilter" class="w-full px-2.5 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white">
+                <option value="ALL">Tutte le Categorie</option>
+                <option value="GROWTH">🚀 Growth</option>
+                <option value="VALUE">💎 Value</option>
+                <option value="CICLICO">🔄 Ciclico</option>
+                <option value="DIFENSIVO">🛡️ Difensivo</option>
+              </select>
+            </div>
+            <div class="lg:col-span-2">
+              <select id="stockHistoryVerdictFilter" class="w-full px-2.5 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white">
+                <option value="ALL">Tutti i Rating</option>
+                <option value="STRONG BUY">STRONG BUY</option>
+                <option value="BUY">BUY</option>
+                <option value="ACCUMULATE">ACCUMULATE</option>
+                <option value="HOLD">HOLD</option>
+                <option value="WATCHLIST">WATCHLIST</option>
+                <option value="SELL">SELL</option>
+              </select>
+            </div>
+            <div class="lg:col-span-1 flex justify-end">
+              <button id="btnClearStockHistoryFilters" type="button" class="w-full px-2.5 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-white/5 dark:hover:bg-white/10 text-[11px] font-mono text-gray-600 dark:text-gray-300 transition cursor-pointer" title="Azzera filtri">
+                Reset
+              </button>
+            </div>
+          </div>
+
+          <!-- Stock History Results Container -->
+          <div id="stockAnalysesHistoryList" class="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
+            <div class="py-6 text-center text-xs font-mono text-gray-400">Caricamento analisi storicizzate...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========================================== -->
       <!-- SECTION 2: AI ADVISOR ASSESSMENT           -->
       <!-- ========================================== -->
       <section class="space-y-4">
@@ -350,6 +421,28 @@
         </div>
       </div>
 
+      <!-- Archive Filters -->
+      <div class="px-6 py-3 border-b border-gray-100 dark:border-white/5 bg-gray-50/60 dark:bg-white/[0.01] grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <input id="archiveSearchInput" type="search" placeholder="Cerca nei report (ticker, titolo, testo, modello)..."
+          class="px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs text-gray-900 dark:text-white placeholder-gray-400" />
+        <select id="archiveTypeFilter" class="px-2.5 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white">
+          <option value="ALL">Tutte le tipologie</option>
+          <option value="WATCHLIST_STOCK_ANALYSIS">🔎 Analisi Titolo Watchlist</option>
+          <option value="REPORT_SETTIMANALE">📰 Report Settimanale</option>
+          <option value="SCORECARD_QUANTITATIVA">📊 Scorecard</option>
+          <option value="CHAT_ADVISOR">💬 Chat Advisor</option>
+        </select>
+        <select id="archiveVerdictFilter" class="px-2.5 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white">
+          <option value="ALL">Tutti i Rating Titoli</option>
+          <option value="STRONG BUY">STRONG BUY</option>
+          <option value="BUY">BUY</option>
+          <option value="ACCUMULATE">ACCUMULATE</option>
+          <option value="HOLD">HOLD</option>
+          <option value="WATCHLIST">WATCHLIST</option>
+          <option value="SELL">SELL</option>
+        </select>
+      </div>
+
       <!-- Content Table / Cards Container -->
       <div id="archiveReportsListContainer" class="flex-1 overflow-y-auto p-4 space-y-4">
         <!-- Dynamically populated by renderAiReportsTable -->
@@ -367,6 +460,7 @@
         <div class="space-y-1 min-w-0">
           <div class="flex items-center space-x-2 flex-wrap gap-y-1">
             <span id="viewerReportTypeBadge"></span>
+            <span id="viewerReportVerdictBadge"></span>
             <span class="text-xs font-mono text-gray-400">📅 <span id="viewerReportDate">-</span></span>
             <span class="text-xs font-mono text-gray-400">🤖 <span id="viewerReportModel">-</span></span>
             <span class="text-xs font-mono text-gray-400">💼 <span id="viewerReportPortfolio">-</span></span>
@@ -423,7 +517,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261221_01"></script>
+  <script src="/ai_reports.js?v=20261221_02"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

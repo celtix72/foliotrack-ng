@@ -389,6 +389,10 @@ function createSchema(database) {
       portfolio_name TEXT DEFAULT 'Tutti i Portafogli',
       report_type TEXT NOT NULL DEFAULT 'REPORT_SETTIMANALE',
       report_title TEXT NOT NULL,
+      ticker TEXT DEFAULT NULL,
+      equity_category TEXT DEFAULT NULL,
+      verdict TEXT DEFAULT NULL,
+      verdict_summary TEXT DEFAULT NULL,
       model TEXT NOT NULL,
       provider TEXT NOT NULL,
       prompt TEXT NOT NULL,
@@ -618,6 +622,55 @@ function createSchema(database) {
           setAutoEqStmt.run(resolved.equityCategory, fundIndustry, a.id);
         }
       }
+    }
+  } catch {}
+
+  try { database.exec("ALTER TABLE ai_reports ADD COLUMN ticker TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE ai_reports ADD COLUMN equity_category TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE ai_reports ADD COLUMN verdict TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE ai_reports ADD COLUMN verdict_summary TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("CREATE INDEX IF NOT EXISTS idx_ai_reports_ticker ON ai_reports(ticker)"); } catch {}
+  try { database.exec("CREATE INDEX IF NOT EXISTS idx_ai_reports_type_verdict ON ai_reports(report_type, verdict)"); } catch {}
+
+  // Backfill structured stock analysis metadata (ticker, equity_category, verdict, verdict_summary)
+  try {
+    const { extractStockAnalysisVerdict } = require('./utils/watchlistAiPrompt');
+    const pendingRows = database.prepare(`
+      SELECT id, portfolio_name, report_title, prompt, content, metadata, ticker, equity_category, verdict, verdict_summary
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (ticker IS NULL OR verdict IS NULL OR verdict_summary IS NULL)
+    `).all();
+    const updStmt = database.prepare(`
+      UPDATE ai_reports
+      SET ticker = ?, equity_category = ?, verdict = ?, verdict_summary = ?
+      WHERE id = ?
+    `);
+    for (const r of pendingRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      let resolvedTicker = r.ticker || meta.ticker || null;
+      if (!resolvedTicker && r.portfolio_name) {
+        const pm = String(r.portfolio_name).match(/Watchlist\s*\(([^)]+)\)/i);
+        if (pm) resolvedTicker = pm[1].trim().toUpperCase();
+      }
+      if (!resolvedTicker && r.report_title) {
+        const tm = String(r.report_title).match(/Analisi\s+AI(?:\s+Titolo)?[:\s]+([A-Z0-9._-]+)/i);
+        if (tm) resolvedTicker = tm[1].trim().toUpperCase();
+      }
+      let resolvedCat = r.equity_category || meta.equityCategory || null;
+      if (!resolvedCat && r.prompt) {
+        const cm = String(r.prompt).match(/categoria\s+azionaria:\s*\*\*([A-Z]+)\*\*/i);
+        if (cm) resolvedCat = cm[1].toUpperCase();
+      }
+      const parsed = extractStockAnalysisVerdict(r.content || '', null);
+      updStmt.run(
+        resolvedTicker,
+        resolvedCat,
+        r.verdict || parsed.verdict,
+        r.verdict_summary || parsed.verdictSummary,
+        r.id
+      );
     }
   } catch {}
 

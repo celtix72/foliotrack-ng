@@ -16,6 +16,9 @@ const {
 const yahooFinance = require('../services/yahooFinance');
 const marketService = require('../services/marketService');
 const {
+  STOCK_RATINGS,
+  normalizeStockRating,
+  extractStockAnalysisVerdict,
   getWatchlistEquitiesList,
   buildWatchlistStockContext,
   buildWatchlistStockAnalysisPrompt
@@ -149,11 +152,35 @@ router.get('/prompts/weekly-report', (req, res) => {
 /**
  * Saves generated AI report into chronological archive table.
  */
-function saveAiReportRecord({ userId, portfolioId, portfolioName, reportType, reportTitle, model, provider, prompt, content, metadata }) {
+function saveAiReportRecord({
+  userId,
+  portfolioId,
+  portfolioName,
+  reportType,
+  reportTitle,
+  ticker = null,
+  equityCategory = null,
+  verdict = null,
+  verdictSummary = null,
+  model,
+  provider,
+  prompt,
+  content,
+  metadata
+}) {
   try {
+    const cleanTicker = ticker ? String(ticker).trim().toUpperCase() : null;
+    const cleanCat = equityCategory ? String(equityCategory).trim().toUpperCase() : null;
+    const cleanVerdict = verdict ? (normalizeStockRating(verdict) || String(verdict).trim().toUpperCase()) : null;
+    const cleanSummary = verdictSummary ? String(verdictSummary).trim() : null;
+
     const stmt = db.prepare(`
-      INSERT INTO ai_reports (user_id, portfolio_id, portfolio_name, report_type, report_title, model, provider, prompt, content, metadata, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+      INSERT INTO ai_reports (
+        user_id, portfolio_id, portfolio_name, report_type, report_title,
+        ticker, equity_category, verdict, verdict_summary,
+        model, provider, prompt, content, metadata, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
     `);
     const info = stmt.run(
       userId,
@@ -161,6 +188,10 @@ function saveAiReportRecord({ userId, portfolioId, portfolioName, reportType, re
       portfolioName || 'Tutti i Portafogli',
       reportType || 'CHAT_ADVISOR',
       reportTitle || 'Analisi AI Portfolio',
+      cleanTicker,
+      cleanCat,
+      cleanVerdict,
+      cleanSummary,
       model || 'gemini',
       provider || 'gemini',
       prompt || '',
@@ -176,32 +207,106 @@ function saveAiReportRecord({ userId, portfolioId, portfolioName, reportType, re
 
 /**
  * GET /api/ai/reports
- * Returns chronological list of all saved AI reports for current user.
+ * Returns chronological list of all saved AI reports for current user, with optional filters & search.
  */
 router.get('/reports', (req, res) => {
-  const { portfolioId } = req.query;
+  const {
+    portfolioId,
+    reportType,
+    ticker,
+    equityCategory,
+    verdict,
+    q,
+    search,
+    dateFrom,
+    dateTo
+  } = req.query;
   try {
-    let rows;
+    const conditions = ['user_id = ?'];
+    const params = [req.user.id];
+
     if (portfolioId && portfolioId !== 'all') {
-      rows = db.prepare(`
-        SELECT id, user_id, portfolio_id, portfolio_name, report_type, report_title, model, provider, prompt, content,
-               substr(content, 1, 240) as preview,
-               created_at
-        FROM ai_reports
-        WHERE user_id = ? AND (portfolio_id = ? OR portfolio_id = 'all')
-        ORDER BY id DESC
-      `).all(req.user.id, String(portfolioId));
-    } else {
-      rows = db.prepare(`
-        SELECT id, user_id, portfolio_id, portfolio_name, report_type, report_title, model, provider, prompt, content,
-               substr(content, 1, 240) as preview,
-               created_at
-        FROM ai_reports
-        WHERE user_id = ?
-        ORDER BY id DESC
-      `).all(req.user.id);
+      conditions.push("(portfolio_id = ? OR portfolio_id = 'all')");
+      params.push(String(portfolioId));
     }
-    return res.json({ success: true, reports: rows });
+
+    if (reportType && String(reportType).trim() && String(reportType).trim().toUpperCase() !== 'ALL') {
+      conditions.push('UPPER(report_type) = ?');
+      params.push(String(reportType).trim().toUpperCase());
+    }
+
+    if (ticker && String(ticker).trim() && String(ticker).trim().toUpperCase() !== 'ALL') {
+      const cleanTicker = String(ticker).trim().toUpperCase();
+      conditions.push("(UPPER(COALESCE(ticker, '')) = ? OR UPPER(report_title) LIKE ?)");
+      params.push(cleanTicker, `%${cleanTicker}%`);
+    }
+
+    if (equityCategory && String(equityCategory).trim() && String(equityCategory).trim().toUpperCase() !== 'ALL') {
+      conditions.push("UPPER(COALESCE(equity_category, '')) = ?");
+      params.push(String(equityCategory).trim().toUpperCase());
+    }
+
+    if (verdict && String(verdict).trim() && String(verdict).trim().toUpperCase() !== 'ALL') {
+      const normV = normalizeStockRating(verdict) || String(verdict).trim().toUpperCase();
+      conditions.push("UPPER(COALESCE(verdict, '')) = ?");
+      params.push(normV);
+    }
+
+    const keyword = String(q || search || '').trim();
+    if (keyword) {
+      const likeTerm = `%${keyword}%`;
+      conditions.push(`(
+        COALESCE(ticker, '') LIKE ? COLLATE NOCASE OR
+        COALESCE(report_title, '') LIKE ? COLLATE NOCASE OR
+        COALESCE(portfolio_name, '') LIKE ? COLLATE NOCASE OR
+        COALESCE(verdict, '') LIKE ? COLLATE NOCASE OR
+        COALESCE(verdict_summary, '') LIKE ? COLLATE NOCASE OR
+        COALESCE(content, '') LIKE ? COLLATE NOCASE OR
+        COALESCE(model, '') LIKE ? COLLATE NOCASE
+      )`);
+      params.push(likeTerm, likeTerm, likeTerm, likeTerm, likeTerm, likeTerm, likeTerm);
+    }
+
+    if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(String(dateFrom).trim())) {
+      conditions.push("substr(created_at, 1, 10) >= ?");
+      params.push(String(dateFrom).trim());
+    }
+    if (dateTo && /^\d{4}-\d{2}-\d{2}$/.test(String(dateTo).trim())) {
+      conditions.push("substr(created_at, 1, 10) <= ?");
+      params.push(String(dateTo).trim());
+    }
+
+    const rows = db.prepare(`
+      SELECT id, user_id, portfolio_id, portfolio_name, report_type, report_title,
+             ticker, equity_category, verdict, verdict_summary,
+             model, provider, prompt, content, metadata,
+             substr(content, 1, 240) as preview,
+             created_at
+      FROM ai_reports
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY id DESC
+    `).all(...params);
+
+    const tickerRows = db.prepare(`
+      SELECT DISTINCT UPPER(ticker) as ticker
+      FROM ai_reports
+      WHERE user_id = ? AND ticker IS NOT NULL AND TRIM(ticker) <> ''
+      ORDER BY ticker ASC
+    `).all(req.user.id);
+
+    const verdictRows = db.prepare(`
+      SELECT DISTINCT UPPER(verdict) as verdict
+      FROM ai_reports
+      WHERE user_id = ? AND verdict IS NOT NULL AND TRIM(verdict) <> ''
+    `).all(req.user.id);
+
+    return res.json({
+      success: true,
+      reports: rows,
+      availableTickers: tickerRows.map(r => r.ticker),
+      availableVerdicts: verdictRows.map(r => r.verdict),
+      supportedRatings: STOCK_RATINGS
+    });
   } catch (err) {
     console.error('[AI Reports GET Error]:', err.message);
     return res.status(500).json({ success: false, error: err.message });
@@ -317,13 +422,24 @@ router.post('/chat', async (req, res) => {
     // Automatically save generated report in chronological history
     let reportType = 'CHAT_ADVISOR';
     let reportTitle = prompt.trim().length > 60 ? (prompt.trim().slice(0, 57) + '...') : prompt.trim();
+    let stockTicker = null;
+    let stockCategory = null;
+    let stockVerdict = null;
+    let stockVerdictSummary = null;
+
     if (prompt.includes('analista finanziario senior') || prompt.includes('report settimanale') || prompt.includes('Tabella Riepilogativa delle Performance')) {
       reportType = 'REPORT_SETTIMANALE';
       reportTitle = 'Report Settimanale Performance & News';
     } else if (prompt.includes('RUOLO SPECIALISTICO') && prompt.includes('VALUTAZIONE DEL PREZZO ODIERNO')) {
       reportType = 'WATCHLIST_STOCK_ANALYSIS';
       const titleMatch = prompt.match(/Analizza il titolo \*\*([^*]+)\*\*/);
-      reportTitle = titleMatch ? `Analisi AI Titolo: ${titleMatch[1]}` : 'Analisi AI Titolo in Watchlist';
+      stockTicker = titleMatch ? titleMatch[1].trim().toUpperCase() : null;
+      const catMatch = prompt.match(/categoria\s+azionaria:\s*\*\*([A-Z]+)\*\*/i);
+      stockCategory = catMatch ? catMatch[1].trim().toUpperCase() : null;
+      reportTitle = stockTicker ? `Analisi AI ${stockTicker}${stockCategory ? ` (${stockCategory})` : ''}` : 'Analisi AI Titolo in Watchlist';
+      const parsedVerdict = extractStockAnalysisVerdict(result.message, null);
+      stockVerdict = parsedVerdict.verdict;
+      stockVerdictSummary = parsedVerdict.verdictSummary;
     } else if (prompt.includes('Rischio & Concentrazione') || prompt.includes('principali rischi')) {
       reportTitle = 'Analisi Rischio & Concentrazione';
     } else if (prompt.includes('Strategia Ribilanciamento') || prompt.includes('ribilanciare')) {
@@ -344,6 +460,10 @@ router.post('/chat', async (req, res) => {
       portfolioName: portfolio.name || 'Tutti i Portafogli',
       reportType,
       reportTitle,
+      ticker: stockTicker,
+      equityCategory: stockCategory,
+      verdict: stockVerdict,
+      verdictSummary: stockVerdictSummary,
       model: result.model || model,
       provider: result.provider || provider,
       prompt: prompt.trim(),
@@ -355,7 +475,11 @@ router.post('/chat', async (req, res) => {
       response: result.message,
       provider: result.provider,
       model: result.model,
-      reportId: savedId
+      reportId: savedId,
+      ticker: stockTicker,
+      equityCategory: stockCategory,
+      verdict: stockVerdict,
+      verdictSummary: stockVerdictSummary
     });
   } catch (err) {
     console.error('[AI Advisor Chat Error]:', err.message);
@@ -560,12 +684,18 @@ router.post('/watchlist-analyze', async (req, res) => {
       customBaseUrl
     });
 
+    const parsedVerdict = extractStockAnalysisVerdict(result.message, stockContext);
+
     const savedId = saveAiReportRecord({
       userId: req.user.id,
       portfolioId: 'watchlist',
       portfolioName: `Watchlist (${cleanTicker})`,
       reportType: 'WATCHLIST_STOCK_ANALYSIS',
       reportTitle: `Analisi AI ${cleanTicker} (${result.styleLabel || result.equityCategory})`,
+      ticker: cleanTicker,
+      equityCategory: result.equityCategory,
+      verdict: parsedVerdict.verdict,
+      verdictSummary: parsedVerdict.verdictSummary,
       model: result.model || model,
       provider: result.provider || resolvedProvider,
       prompt: result.prompt,
@@ -575,7 +705,9 @@ router.post('/watchlist-analyze', async (req, res) => {
         equityCategory: result.equityCategory,
         equityCategorySource: result.equityCategorySource,
         currentPrice: stockContext.priceContext?.currentPrice || null,
-        currency: stockContext.currency
+        currency: stockContext.currency,
+        verdict: parsedVerdict.verdict,
+        verdictSummary: parsedVerdict.verdictSummary
       }
     });
 
@@ -585,6 +717,8 @@ router.post('/watchlist-analyze', async (req, res) => {
       equityCategory: result.equityCategory,
       equityCategorySource: result.equityCategorySource,
       styleLabel: result.styleLabel,
+      verdict: parsedVerdict.verdict,
+      verdictSummary: parsedVerdict.verdictSummary,
       prompt: result.prompt,
       response: result.message,
       provider: result.provider,

@@ -754,12 +754,14 @@
 
     const timestamp = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
     const modelLabel = meta.model || 'Gemini Pro';
+    const verdictBadgeHtml = meta.verdict ? getVerdictBadge(meta.verdict) : '';
 
     msgDiv.innerHTML = `
-      <div class="flex items-center justify-between text-[10px] font-mono text-gray-400 px-1">
-        <span class="flex items-center space-x-1 text-emerald-600 dark:text-emerald-400 font-bold">
+      <div class="flex items-center justify-between text-[10px] font-mono text-gray-400 px-1 gap-2 flex-wrap">
+        <span class="flex items-center space-x-1.5 text-emerald-600 dark:text-emerald-400 font-bold flex-wrap gap-y-1">
           <span>✦</span>
-          <span>${modelLabel} • ${timestamp}</span>
+          <span>${escapeHtml(modelLabel)} • ${timestamp}</span>
+          ${verdictBadgeHtml}
         </span>
         <button class="copy-btn hover:text-emerald-500 flex items-center space-x-1 transition cursor-pointer" title="Copia risposta">
           <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
@@ -885,7 +887,11 @@
       }
 
       // Append model response
-      appendModelMessage(data.response, { model: data.model || model });
+      appendModelMessage(data.response, {
+        model: data.model || model,
+        verdict: data.verdict || null,
+        verdictSummary: data.verdictSummary || null
+      });
 
       // Save turns in session history
       chatHistory.push({ role: 'user', content: promptText });
@@ -895,6 +901,9 @@
       loadSavedReportsCount();
       if (typeof refreshActiveReportsList === 'function') {
         refreshActiveReportsList();
+      }
+      if ((data.verdict || data.ticker) && typeof loadStockAnalysesHistory === 'function') {
+        loadStockAnalysesHistory();
       }
 
     } catch (err) {
@@ -1095,11 +1104,18 @@
         updateWatchlistStyleBadgeForTicker(ticker);
       }
 
-      appendModelMessage(data.response, { model: `${data.model || model} • ${ticker} (${data.styleLabel || data.equityCategory})` });
+      appendModelMessage(data.response, {
+        model: `${data.model || model} • ${ticker} (${data.styleLabel || data.equityCategory})`,
+        verdict: data.verdict || null,
+        verdictSummary: data.verdictSummary || null
+      });
       chatHistory.push({ role: 'user', content: `Analisi titolo ${ticker} (${data.styleLabel || data.equityCategory})` });
       chatHistory.push({ role: 'model', content: data.response });
 
       loadSavedReportsCount();
+      if (typeof loadStockAnalysesHistory === 'function') {
+        loadStockAnalysesHistory();
+      }
       if (typeof refreshActiveReportsList === 'function') {
         refreshActiveReportsList();
       }
@@ -1139,22 +1155,236 @@
     return '<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300 border border-gray-200 dark:border-white/10">💬 Chat Advisor</span>';
   }
 
-  async function fetchAiReports(portfolioId = null) {
+  const STOCK_VERDICT_META = {
+    'STRONG BUY': { icon: '🟢', label: 'STRONG BUY', cls: 'bg-emerald-600 text-white border-emerald-500 shadow-xs' },
+    BUY: { icon: '🟢', label: 'BUY', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-500/30' },
+    ACCUMULATE: { icon: '🟣', label: 'ACCUMULATE', cls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-500/30' },
+    HOLD: { icon: '🟡', label: 'HOLD', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30' },
+    WATCHLIST: { icon: '🔵', label: 'WATCHLIST', cls: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border-blue-500/30' },
+    SELL: { icon: '🔴', label: 'SELL', cls: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-500/30' }
+  };
+
+  function getVerdictBadge(verdict) {
+    if (!verdict) return '';
+    const key = String(verdict).trim().toUpperCase();
+    const meta = STOCK_VERDICT_META[key] || {
+      icon: '🏷️',
+      label: key,
+      cls: 'bg-gray-100 text-gray-800 dark:bg-white/10 dark:text-gray-200 border-gray-300 dark:border-white/20'
+    };
+    return `<span class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-extrabold tracking-wide border shrink-0 ${meta.cls}"><span>${meta.icon}</span><span>${escapeHtml(meta.label)}</span></span>`;
+  }
+
+  let cachedStockHistoryReports = [];
+
+  async function fetchAiReports(portfolioId = null, filters = {}) {
     try {
-      const url = portfolioId && portfolioId !== 'all'
-        ? `/api/ai/reports?portfolioId=${encodeURIComponent(portfolioId)}`
-        : '/api/ai/reports';
+      const params = new URLSearchParams();
+      if (portfolioId && portfolioId !== 'all') params.set('portfolioId', portfolioId);
+      if (filters.reportType && filters.reportType !== 'ALL') params.set('reportType', filters.reportType);
+      if (filters.ticker && filters.ticker !== 'ALL') params.set('ticker', filters.ticker);
+      if (filters.equityCategory && filters.equityCategory !== 'ALL') params.set('equityCategory', filters.equityCategory);
+      if (filters.verdict && filters.verdict !== 'ALL') params.set('verdict', filters.verdict);
+      if (filters.q && String(filters.q).trim()) params.set('q', String(filters.q).trim());
+      if (filters.dateFrom) params.set('dateFrom', filters.dateFrom);
+      if (filters.dateTo) params.set('dateTo', filters.dateTo);
+
+      const qs = params.toString();
+      const url = qs ? `/api/ai/reports?${qs}` : '/api/ai/reports';
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && Array.isArray(data.reports)) {
-        cachedReportsList = data.reports;
-        return data.reports;
+        if (!qs || (filters && Object.keys(filters).length === 0)) {
+          cachedReportsList = data.reports;
+        }
+        return filters.includeMeta ? data : data.reports;
       }
-      return [];
+      return filters.includeMeta ? { reports: [], availableTickers: [] } : [];
     } catch (e) {
       console.warn('Errore fetchAiReports:', e);
-      return [];
+      return filters.includeMeta ? { reports: [], availableTickers: [] } : [];
     }
+  }
+
+  function populateStockHistoryTickerFilter(tickers = []) {
+    const sel = document.getElementById('stockHistoryTickerFilter');
+    if (!sel) return;
+    const prev = sel.value || 'ALL';
+    const isMobileCompact = Boolean(document.getElementById('mobileArchiveReportsList'));
+    sel.innerHTML = `<option value="ALL">${isMobileCompact ? 'Titolo' : 'Tutti i Titoli'}</option>`;
+    tickers.forEach(t => {
+      const opt = document.createElement('option');
+      opt.value = t;
+      opt.textContent = t;
+      sel.appendChild(opt);
+    });
+    if (prev === 'ALL' || tickers.includes(prev)) {
+      sel.value = prev;
+    }
+  }
+
+  function renderStockAnalysesHistory(reports = []) {
+    const listEl = document.getElementById('stockAnalysesHistoryList');
+    const countEl = document.getElementById('stockAnalysesHistoryCount');
+    if (countEl) countEl.textContent = String(reports.length);
+    if (!listEl) return;
+
+    if (!reports || reports.length === 0) {
+      listEl.innerHTML = `
+        <div class="p-6 text-center rounded-xl border border-dashed border-gray-200 dark:border-white/10 space-y-1.5">
+          <div class="text-2xl">🔎</div>
+          <div class="text-xs font-bold text-gray-800 dark:text-gray-200">Nessuna analisi titolo trovata</div>
+          <p class="text-[11px] font-mono text-gray-400">Esegui un'analisi dal selettore Watchlist in alto o modifica i filtri di ricerca.</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = reports.map(r => {
+      const cat = (r.equity_category || '').toUpperCase();
+      const catMeta = cat && WATCHLIST_STYLE_META[cat] ? WATCHLIST_STYLE_META[cat] : null;
+      const tickerLabel = r.ticker || (r.report_title || '').replace(/^Analisi AI\s+/i, '').split(/\s+/)[0] || 'TITOLO';
+      const summaryText = r.verdict_summary || (r.preview ? String(r.preview).replace(/[#*`>\n]+/g, ' ').trim().slice(0, 140) : '');
+
+      return `
+        <div class="p-3 sm:p-3.5 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50/50 dark:bg-white/[0.02] hover:border-violet-500/40 transition flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5" data-stock-report-id="${r.id}">
+          <div class="min-w-0 flex-1 space-y-1">
+            <div class="flex items-center flex-wrap gap-1.5">
+              <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-extrabold bg-gray-900 text-white dark:bg-white/15 dark:text-white">
+                ${escapeHtml(tickerLabel)}
+              </span>
+              ${getVerdictBadge(r.verdict)}
+              ${catMeta ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${catMeta.cls}">${catMeta.icon} ${catMeta.label}</span>` : ''}
+              <span class="text-[10px] font-mono text-gray-400">📅 ${formatReportDate(r.created_at)}</span>
+              <span class="text-[10px] font-mono text-gray-400 hidden md:inline">🤖 ${escapeHtml(r.model || '-')}</span>
+            </div>
+            <div class="text-xs font-semibold text-gray-900 dark:text-white truncate">
+              ${escapeHtml(r.report_title || `Analisi AI ${tickerLabel}`)}
+            </div>
+            ${summaryText ? `<p class="text-[11px] text-gray-600 dark:text-gray-300 line-clamp-2 leading-snug">${escapeHtml(summaryText)}</p>` : ''}
+          </div>
+          <div class="flex items-center space-x-1.5 shrink-0">
+            <button type="button" class="btn-view-stock-analysis btn-pill px-2.5 py-1.5 text-[11px] font-mono bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-white/10 transition cursor-pointer" data-report-id="${r.id}" title="Apri analisi completa">
+              👁️ Apri
+            </button>
+            <button type="button" class="btn-recall-stock-analysis btn-pill px-2.5 py-1.5 text-[11px] font-mono font-semibold bg-violet-600 hover:bg-violet-700 text-white transition cursor-pointer" data-report-id="${r.id}" title="Richiama questa analisi nella chat per continuare la conversazione">
+              💬 Richiama
+            </button>
+            <button type="button" class="btn-delete-stock-analysis btn-pill px-2 py-1.5 text-[11px] font-mono text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 border border-red-200/70 dark:border-red-900/30 transition cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">
+              🗑️
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.btn-view-stock-analysis').forEach(btn => {
+      btn.addEventListener('click', () => openAiReportViewer(btn.getAttribute('data-report-id')));
+    });
+    listEl.querySelectorAll('.btn-recall-stock-analysis').forEach(btn => {
+      btn.addEventListener('click', () => recallStockAnalysisIntoChat(btn.getAttribute('data-report-id')));
+    });
+    listEl.querySelectorAll('.btn-delete-stock-analysis').forEach(btn => {
+      btn.addEventListener('click', () => deleteAiReport(btn.getAttribute('data-report-id')));
+    });
+  }
+
+  async function recallStockAnalysisIntoChat(reportId) {
+    try {
+      let report = cachedStockHistoryReports.find(x => String(x.id) === String(reportId));
+      if (!report || !report.content) {
+        const res = await fetch(`/api/ai/reports/${reportId}`);
+        const data = await res.json();
+        if (!data.success || !data.report) {
+          showPromptFeedback(data.error || 'Impossibile richiamare l\'analisi.', true);
+          return;
+        }
+        report = data.report;
+      }
+
+      const tickerLabel = report.ticker || report.report_title || 'Titolo';
+      const recallUserLabel = `📌 Richiamo analisi storicizzata — ${tickerLabel} (${formatReportDate(report.created_at)})`;
+      appendUserMessage(recallUserLabel);
+      appendModelMessage(report.content || '', {
+        model: `${report.model || 'AI'} • ${tickerLabel} (Storico)`,
+        verdict: report.verdict || null,
+        verdictSummary: report.verdict_summary || null
+      });
+
+      chatHistory.push({ role: 'user', content: report.prompt || recallUserLabel });
+      chatHistory.push({ role: 'model', content: report.content || '' });
+
+      // Close modal if recalled from archive modal
+      document.getElementById('aiReportsArchiveModal')?.classList.add('hidden');
+
+      const thread = document.getElementById('aiChatThread');
+      if (thread) {
+        thread.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      if (report.ticker) {
+        const sel = document.getElementById('watchlistStockSelect');
+        if (sel && Array.from(sel.options).some(o => o.value === report.ticker)) {
+          sel.value = report.ticker;
+          updateWatchlistStyleBadgeForTicker(report.ticker);
+        }
+      }
+      showPromptFeedback(`Analisi ${tickerLabel} richiamata in chat.`);
+    } catch (err) {
+      showPromptFeedback(`Errore richiamo analisi: ${err.message}`, true);
+    }
+  }
+
+  async function loadStockAnalysesHistory() {
+    const listEl = document.getElementById('stockAnalysesHistoryList');
+    if (!listEl) return [];
+
+    const q = document.getElementById('stockHistorySearchInput')?.value || '';
+    const ticker = document.getElementById('stockHistoryTickerFilter')?.value || 'ALL';
+    const equityCategory = document.getElementById('stockHistoryCategoryFilter')?.value || 'ALL';
+    const verdict = document.getElementById('stockHistoryVerdictFilter')?.value || 'ALL';
+
+    const payload = await fetchAiReports(null, {
+      reportType: 'WATCHLIST_STOCK_ANALYSIS',
+      ticker,
+      equityCategory,
+      verdict,
+      q,
+      includeMeta: true
+    });
+
+    const reports = Array.isArray(payload?.reports) ? payload.reports : [];
+    cachedStockHistoryReports = reports;
+    if (Array.isArray(payload?.availableTickers)) {
+      populateStockHistoryTickerFilter(payload.availableTickers);
+    }
+    renderStockAnalysesHistory(reports);
+    return reports;
+  }
+
+  function initStockHistoryHandlers() {
+    const searchEl = document.getElementById('stockHistorySearchInput');
+    const tickerEl = document.getElementById('stockHistoryTickerFilter');
+    const catEl = document.getElementById('stockHistoryCategoryFilter');
+    const verdictEl = document.getElementById('stockHistoryVerdictFilter');
+    const refreshBtn = document.getElementById('btnRefreshStockHistory');
+    const clearBtn = document.getElementById('btnClearStockHistoryFilters');
+
+    let searchTimer = null;
+    searchEl?.addEventListener('input', () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => loadStockAnalysesHistory(), 220);
+    });
+    tickerEl?.addEventListener('change', loadStockAnalysesHistory);
+    catEl?.addEventListener('change', loadStockAnalysesHistory);
+    verdictEl?.addEventListener('change', loadStockAnalysesHistory);
+    refreshBtn?.addEventListener('click', loadStockAnalysesHistory);
+    clearBtn?.addEventListener('click', () => {
+      if (searchEl) searchEl.value = '';
+      if (tickerEl) tickerEl.value = 'ALL';
+      if (catEl) catEl.value = 'ALL';
+      if (verdictEl) verdictEl.value = 'ALL';
+      loadStockAnalysesHistory();
+    });
   }
 
   async function loadSavedReportsCount() {
@@ -1217,10 +1447,13 @@
 
                   <span class="text-gray-300 dark:text-white/10 hidden sm:inline">•</span>
 
-                  <!-- 2. Titolo del Report -->
-                  <span class="text-xs sm:text-sm font-bold text-gray-900 dark:text-white truncate">
-                    ${escapeHtml(r.report_title)}
-                  </span>
+                  <!-- 2. Titolo del Report + Verdetto -->
+                  <div class="flex items-center space-x-2 min-w-0">
+                    ${getVerdictBadge(r.verdict)}
+                    <span class="text-xs sm:text-sm font-bold text-gray-900 dark:text-white truncate">
+                      ${escapeHtml(r.report_title)}
+                    </span>
+                  </div>
                 </div>
 
                 <div class="flex items-center space-x-2 shrink-0">
@@ -1244,6 +1477,8 @@
                 <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-gray-100 dark:border-white/5 text-xs font-mono">
                   <div class="flex items-center space-x-2 flex-wrap gap-y-1">
                     ${getReportTypeBadge(r.report_type, r.report_title)}
+                    ${getVerdictBadge(r.verdict)}
+                    ${r.equity_category && WATCHLIST_STYLE_META[String(r.equity_category).toUpperCase()] ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${WATCHLIST_STYLE_META[String(r.equity_category).toUpperCase()].cls}">${WATCHLIST_STYLE_META[String(r.equity_category).toUpperCase()].icon} ${WATCHLIST_STYLE_META[String(r.equity_category).toUpperCase()].label}</span>` : ''}
                     <span class="px-2 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-[10px] text-gray-600 dark:text-gray-300">
                       💼 ${escapeHtml(r.portfolio_name || 'Tutti i portafogli')}
                     </span>
@@ -1253,6 +1488,9 @@
                   </div>
 
                   <div class="flex items-center space-x-1.5">
+                    <button type="button" class="btn-recall-archive-report btn-pill px-2.5 py-1 text-[11px] bg-violet-600 hover:bg-violet-700 text-white font-semibold flex items-center space-x-1 transition cursor-pointer" data-report-id="${r.id}" title="Richiama in chat">
+                      <span>💬 Richiama</span>
+                    </button>
                     <button type="button" class="btn-copy-report-content btn-pill px-2.5 py-1 text-[11px] bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 border border-gray-200/60 dark:border-white/10 flex items-center space-x-1 transition cursor-pointer" data-report-id="${r.id}">
                       <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/>
@@ -1334,6 +1572,15 @@
       });
     });
 
+    // Recall in chat
+    container.querySelectorAll('.btn-recall-archive-report').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-report-id');
+        if (id) recallStockAnalysisIntoChat(id);
+      });
+    });
+
     // Delete
     container.querySelectorAll('.btn-delete-report').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -1367,6 +1614,7 @@
       const modelEl = document.getElementById('viewerReportModel');
       const portEl = document.getElementById('viewerReportPortfolio');
       const typeEl = document.getElementById('viewerReportTypeBadge');
+      const verdictEl = document.getElementById('viewerReportVerdictBadge');
       const promptEl = document.getElementById('viewerReportPrompt');
       const contentEl = document.getElementById('viewerReportContent');
 
@@ -1375,6 +1623,7 @@
       if (modelEl) modelEl.textContent = `${r.model} (${r.provider})`;
       if (portEl) portEl.textContent = r.portfolio_name || 'Tutti i portafogli';
       if (typeEl) typeEl.innerHTML = getReportTypeBadge(r.report_type, r.report_title);
+      if (verdictEl) verdictEl.innerHTML = getVerdictBadge(r.verdict);
       if (promptEl) promptEl.textContent = r.prompt || '';
       if (contentEl) contentEl.innerHTML = renderMarkdown(r.content || '');
 
@@ -1405,6 +1654,7 @@
       }
 
       await loadSavedReportsCount();
+      await loadStockAnalysesHistory();
       await refreshActiveReportsList();
     } catch (err) {
       alert('Errore eliminazione: ' + err.message);
@@ -1416,7 +1666,12 @@
     const container = document.getElementById('archiveReportsListContainer') || document.getElementById('mobileArchiveReportsList');
     if (container) {
       const pSel = document.getElementById('reportPortfolioSelect')?.value || 'all';
-      const reports = await fetchAiReports(pSel);
+      const archiveFilters = {
+        q: document.getElementById('archiveSearchInput')?.value || '',
+        reportType: document.getElementById('archiveTypeFilter')?.value || 'ALL',
+        verdict: document.getElementById('archiveVerdictFilter')?.value || 'ALL'
+      };
+      const reports = await fetchAiReports(pSel, archiveFilters);
       renderAiReportsTable(container, reports, isMobile);
     }
 
@@ -1457,6 +1712,15 @@
     openArchiveBtn?.addEventListener('click', showArchive);
     closeArchiveBtn?.addEventListener('click', hideArchive);
     refreshArchiveBtn?.addEventListener('click', refreshActiveReportsList);
+
+    let archiveSearchTimer = null;
+    document.getElementById('archiveSearchInput')?.addEventListener('input', () => {
+      clearTimeout(archiveSearchTimer);
+      archiveSearchTimer = setTimeout(() => refreshActiveReportsList(), 220);
+    });
+    document.getElementById('archiveTypeFilter')?.addEventListener('change', refreshActiveReportsList);
+    document.getElementById('archiveVerdictFilter')?.addEventListener('change', refreshActiveReportsList);
+
     archiveModal?.addEventListener('click', (e) => {
       if (e.target === archiveModal) hideArchive();
     });
@@ -1648,6 +1912,8 @@
     // Archive Modal & Viewer Handlers
     initArchiveModalHandlers();
     loadSavedReportsCount();
+    initStockHistoryHandlers();
+    loadStockAnalysesHistory();
 
     // Check Gemini API Status
     await checkGeminiStatus();
@@ -1683,6 +1949,10 @@
     loadWatchlistStocksForAi,
     loadWatchlistStockPrompt,
     runWatchlistStockAnalysis,
+    getVerdictBadge,
+    loadStockAnalysesHistory,
+    renderStockAnalysesHistory,
+    recallStockAnalysisIntoChat,
     fetchAiReports,
     loadSavedReportsCount,
     renderAiReportsTable,

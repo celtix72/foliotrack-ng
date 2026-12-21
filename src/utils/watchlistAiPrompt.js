@@ -60,6 +60,128 @@ const STYLE_CONFIG = {
   }
 };
 
+const STOCK_RATINGS = ['STRONG BUY', 'BUY', 'ACCUMULATE', 'HOLD', 'WATCHLIST', 'SELL'];
+
+/**
+ * Normalizes a free-form rating/verdict phrase into one of the canonical stock ratings:
+ * STRONG BUY, BUY, ACCUMULATE, HOLD, WATCHLIST, SELL.
+ */
+function normalizeStockRating(raw) {
+  if (!raw) return null;
+  const cleaned = String(raw)
+    .toUpperCase()
+    .replace(/[*_`[\]()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+
+  if (/\bSTRONG[\s_-]*BUY\b|\bFORTE\s+ACQUISTO\b|\bACQUISTO\s+FORTE\b/.test(cleaned)) return 'STRONG BUY';
+  if (/\bSTRONG[\s_-]*SELL\b|\bSELL\b|\bVENDI\b|\bVENDITA\b|\bREDUCE\b|\bALLEGGER\w*\b|\bRIDU\w*\b|\bSOPRAVVALUTATO\b/.test(cleaned)) return 'SELL';
+  if (/\bACCUMULATE\b|\bACCUMUL\w*\b|\bBUY\s+ON\s+DIP\b|\bINGRESSO\s+GRADUALE\b/.test(cleaned)) return 'ACCUMULATE';
+  if (/\bWATCHLIST\b|\bOSSERV\w*\b|\bMONITOR\w*\b|\bATTENDERE\b|\bWAIT\b|\bWATCH\b/.test(cleaned)) return 'WATCHLIST';
+  if (/\bBUY\b|\bACQUIST\w*\b|\bSOTTOVALUTATO\b|\bOUTPERFORM\b/.test(cleaned)) return 'BUY';
+  if (/\bHOLD\b|\bMANTIEN\w*\b|\bMANTENERE\b|\bNEUTRAL\w*\b|\bPREZZO\s+EQUO\b|\bFAIR(?:\s+VALUE)?\b|\bEQUILIBRATO\b/.test(cleaned)) return 'HOLD';
+
+  return null;
+}
+
+/**
+ * Extracts structured rating (`verdict`) and 1-line summary (`verdictSummary`)
+ * from an AI or heuristic stock analysis markdown text.
+ */
+function extractStockAnalysisVerdict(responseText, stockContext = null) {
+  const text = String(responseText || '');
+  const stripMd = (s) => String(s || '').replace(/[*_`#]/g, '').replace(/\s+/g, ' ').trim();
+  const lines = text.split(/\r?\n/).map(stripMd).filter(Boolean);
+
+  let verdict = null;
+  let verdictSummary = '';
+
+  // Priority 1: Explicit Sintesi Operativa / Rating / Raccomandazione / Verdetto lines
+  const ratingLineRegex = /^(?:[-•\d.)\s]*)?(?:Sintesi\s+Operativa(?:\s*\/\s*Rating)?|Rating(?:\s+Operativo)?|Verdetto\s+Operativo|Raccomandazione(?:\s+Operativa)?)\s*:\s*(.+)$/i;
+  for (const line of lines) {
+    const m = line.match(ratingLineRegex);
+    if (m && m[1]) {
+      const candidate = normalizeStockRating(m[1]);
+      if (candidate) {
+        verdict = candidate;
+        const afterDash = m[1].split(/\s+[—–-]\s+/);
+        if (afterDash.length > 1) {
+          verdictSummary = afterDash.slice(1).join(' — ').trim();
+        } else {
+          verdictSummary = m[1]
+            .replace(/^(STRONG\s+BUY|BUY|ACCUMULATE|HOLD|WATCHLIST|SELL)\b[:\s—–-]*/i, '')
+            .trim();
+        }
+        break;
+      }
+    }
+  }
+
+  // Priority 2: Giudizio Esplicito / Giudizio Quantitativo / Verdetto Rapido
+  if (!verdict) {
+    const judgRegex = /(?:Giudizio\s+Esplicito(?:\s+sul\s+Prezzo)?|Giudizio\s+Quantitativo|Verdetto\s+Rapido)\s*:\s*(.+)$/i;
+    for (const line of lines) {
+      const m = line.match(judgRegex);
+      if (m && m[1]) {
+        const candidate = normalizeStockRating(m[1]);
+        if (candidate) {
+          verdict = candidate;
+          if (!verdictSummary) verdictSummary = m[1].trim();
+          break;
+        }
+      }
+    }
+  }
+
+  // Priority 3: Scan any line mentioning canonical rating tokens cleanly
+  if (!verdict) {
+    for (const line of lines) {
+      const tokMatch = line.match(/\b(STRONG\s+BUY|ACCUMULATE|WATCHLIST|SELL|BUY|HOLD)\b/i);
+      if (tokMatch) {
+        verdict = normalizeStockRating(tokMatch[1]);
+        if (verdict && !verdictSummary) {
+          verdictSummary = line;
+        }
+        if (verdict) break;
+      }
+    }
+  }
+
+  // Priority 4: Fallback from price/valuation keywords or context
+  if (!verdict) {
+    const upperAll = stripMd(text).toUpperCase();
+    if (upperAll.includes('SOTTOVALUTAT')) verdict = 'BUY';
+    else if (upperAll.includes('SOPRAVVALUTAT')) verdict = 'SELL';
+    else if (upperAll.includes('PREZZO EQUO') || upperAll.includes('FAIR VALUE')) verdict = 'HOLD';
+    else if (stockContext?.watchlist) verdict = 'WATCHLIST';
+    else verdict = 'HOLD';
+  }
+
+  // Build concise verdictSummary if still empty
+  if (!verdictSummary) {
+    const driverLine = lines.find(l => /Driver\s+Principali\s*:/i.test(l));
+    if (driverLine) {
+      verdictSummary = driverLine.replace(/^[-•\s]*Driver\s+Principali\s*:\s*/i, '').trim();
+    } else {
+      const fallbackLine = lines.find(l =>
+        !/^Analisi AI Titolo/i.test(l) &&
+        !/^Categoria Azionaria/i.test(l) &&
+        !/^⚠️/.test(l) &&
+        l.length >= 20
+      );
+      verdictSummary = fallbackLine || `${verdict} su analisi fondamentale e valutazione prezzo`;
+    }
+  }
+
+  verdictSummary = verdictSummary.replace(/\s+/g, ' ').trim();
+  if (verdictSummary.length > 180) {
+    verdictSummary = verdictSummary.slice(0, 177).trim() + '...';
+  }
+
+  return { verdict, verdictSummary };
+}
+
 function fmtNum(val, decimals = 2) {
   const n = Number(val);
   if (val === null || val === undefined || !isFinite(n)) return 'N/D';
@@ -655,14 +777,15 @@ ${historyBlock}
 ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
 
 ### FORMATO DI OUTPUT RICHIESTO (MARKDOWN)
-1. **Sintesi Profilo (${styleCfg.badge}) & Verdetto Rapido:** In 3-4 righe riassumi la tesi sul titolo e il giudizio complessivo.
-2. **Analisi Fondamentale Specifica (${styleCfg.label}):** Valuta crescita/valore/ciclicità/difensività con i multipli, margini, FCF, debito e dividendi riportati sopra.
-3. **Lettura Storico Pluriennale & Ultima Trimestrale:** Analizza l'evoluzione degli ultimi anni e l'andamento del prezzo rispetto all'ultima trimestrale (${qp && qp.changeSinceQuarterPct !== null ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'}).
-4. **VALUTAZIONE DEL PREZZO ODIERNO (${sym} ${fmtNum(pc.currentPrice)}):**
+1. **Sintesi Operativa / Rating:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Riassumi in una frase secca il perché della valutazione e il posizionamento operativo al prezzo odierno (${sym} ${fmtNum(pc.currentPrice)}).
+2. **Sintesi Profilo (${styleCfg.badge}) & Verdetto Rapido:** In 3-4 righe riassumi la tesi sul titolo e il giudizio complessivo.
+3. **Analisi Fondamentale Specifica (${styleCfg.label}):** Valuta crescita/valore/ciclicità/difensività con i multipli, margini, FCF, debito e dividendi riportati sopra.
+4. **Lettura Storico Pluriennale & Ultima Trimestrale:** Analizza l'evoluzione degli ultimi anni e l'andamento del prezzo rispetto all'ultima trimestrale (${qp && qp.changeSinceQuarterPct !== null ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'}).
+5. **VALUTAZIONE DEL PREZZO ODIERNO (${sym} ${fmtNum(pc.currentPrice)}):**
    - **Giudizio Esplicito sul Prezzo:** **[SOTTOVALUTATO / PREZZO EQUO (FAIR) / SOPRAVVALUTATO]**
    - **Fascia di Fair Value Stimata & Margine:** Indica una fascia numerica ragionata (es. *${sym} ... - ...*) motivando il calcolo in base allo stile **${styleCfg.label}**, ai multipli storici, al FCF e al target degli analisti.
    - **Livelli Operativi Watchlist:** Valuta se gli attuali livelli in watchlist (o eventuali aree di ingresso/alert BUY-SELL/Stop Loss/Take Profit) appaiono coerenti con l'analisi svolta.
-5. **Rischi Principali (max 3 punti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).`;
+6. **Rischi Principali (max 3 punti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).`;
 
   return {
     prompt,
@@ -738,12 +861,32 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
   if (score >= 2) verdict = 'POTENZIALMENTE SOTTOVALUTATO';
   else if (score <= -2) verdict = 'POTENZIALMENTE SOPRAVVALUTATO';
 
+  let operationalRating = 'HOLD';
+  let ratingNote = 'Valutazione equilibrata rispetto ai multipli correnti';
+  if (score >= 3) {
+    operationalRating = 'STRONG BUY';
+    ratingNote = 'Multipli a forte sconto rispetto ai fondamentali e al consenso';
+  } else if (score === 2) {
+    operationalRating = 'BUY';
+    ratingNote = 'Rapporto rischio/rendimento favorevole al prezzo odierno';
+  } else if (score === 1) {
+    operationalRating = 'ACCUMULATE';
+    ratingNote = 'Profilo interessante per ingressi graduali / PAC';
+  } else if (score === -1) {
+    operationalRating = 'WATCHLIST';
+    ratingNote = 'Monitorare in attesa di un ritracciamento verso prezzi migliori';
+  } else if (score <= -2) {
+    operationalRating = 'SELL';
+    ratingNote = 'Multipli tirati / premio eccessivo rispetto ai fondamentali';
+  }
+
   const y1 = ctx.historicalPeriods?.['1Y']?.changePct;
   const y3 = ctx.historicalPeriods?.['3Y']?.changePct;
 
   return `## 🔎 Analisi AI Titolo in Watchlist — ${ctx.ticker} (${ctx.name})
 
 **Categoria Azionaria:** ${styleCfg.badge} *(Sorgente: ${ctx.equityCategorySource === 'MANUAL' ? 'Manuale' : 'Automatica'})*
+**Sintesi Operativa / Rating:** **${operationalRating}** — ${ratingNote} (${valuationReasons[0] || verdict})
 
 ### 1. Sintesi Profilo & Prezzo Odierno
 - **Prezzo Odierno:** **${sym} ${fmtNum(pc.currentPrice)}** (1D: ${fmtPct(pc.dayChangePercent)})
@@ -767,6 +910,9 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
 
 module.exports = {
   STYLE_CONFIG,
+  STOCK_RATINGS,
+  normalizeStockRating,
+  extractStockAnalysisVerdict,
   getWatchlistEquitiesList,
   buildWatchlistStockContext,
   buildWatchlistStockAnalysisPrompt,

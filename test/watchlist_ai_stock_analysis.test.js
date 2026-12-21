@@ -13,6 +13,9 @@ process.env.ADMIN_PASSWORD = 'adminWatchlistAi123!';
 const { initDb, closeDb, getDb } = require('../src/db');
 const app = require('../src/app');
 const {
+  STOCK_RATINGS,
+  normalizeStockRating,
+  extractStockAnalysisVerdict,
   buildWatchlistStockContext,
   buildWatchlistStockAnalysisPrompt
 } = require('../src/utils/watchlistAiPrompt');
@@ -243,6 +246,8 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     const analyzeData = await analyzeRes.json();
     assert.equal(analyzeData.success, true);
     assert.equal(analyzeData.equityCategory, 'CICLICO');
+    assert.ok(STOCK_RATINGS.includes(analyzeData.verdict), `Expected canonical verdict, got ${analyzeData.verdict}`);
+    assert.ok(analyzeData.verdictSummary && analyzeData.verdictSummary.length > 5);
     assert.ok(analyzeData.response.includes('Analisi Specifica (Ciclico)'));
     assert.ok(analyzeData.response.includes('Valutazione del Prezzo Odierno'));
     assert.ok(analyzeData.reportId);
@@ -253,21 +258,170 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.equal(reportsRes.status, 200);
     const reportData = await reportsRes.json();
     assert.equal(reportData.report.report_type, 'WATCHLIST_STOCK_ANALYSIS');
+    assert.equal(reportData.report.ticker, 'MU');
+    assert.equal(reportData.report.equity_category, 'CICLICO');
+    assert.equal(reportData.report.verdict, analyzeData.verdict);
+    assert.ok(reportData.report.verdict_summary);
     assert.ok(reportData.report.report_title.includes('MU'));
   });
 
-  test('Frontend Desktop & Mobile AI Advisor views and ai_reports.js include watchlist stock selector and actions', () => {
+  test('normalizeStockRating & extractStockAnalysisVerdict support HOLD, STRONG BUY, BUY, SELL, WATCHLIST, ACCUMULATE', () => {
+    assert.equal(normalizeStockRating('STRONG BUY'), 'STRONG BUY');
+    assert.equal(normalizeStockRating('Forte Acquisto'), 'STRONG BUY');
+    assert.equal(normalizeStockRating('Accumulate'), 'ACCUMULATE');
+    assert.equal(normalizeStockRating('Piano di accumulo'), 'ACCUMULATE');
+    assert.equal(normalizeStockRating('BUY'), 'BUY');
+    assert.equal(normalizeStockRating('HOLD / Prezzo Equo'), 'HOLD');
+    assert.equal(normalizeStockRating('WATCHLIST (attendere ritracciamento)'), 'WATCHLIST');
+    assert.equal(normalizeStockRating('SELL / Sopravvalutato'), 'SELL');
+
+    const extracted = extractStockAnalysisVerdict(`
+## Analisi AI NVDA
+**Sintesi Operativa / Rating:** **ACCUMULATE** — Ingresso graduale su debolezze verso la media a 50 giorni.
+### 2. Fondamentali
+Ottimi margini.
+    `);
+    assert.equal(extracted.verdict, 'ACCUMULATE');
+    assert.ok(extracted.verdictSummary.includes('Ingresso graduale'));
+
+    const fallbackExtracted = extractStockAnalysisVerdict(`
+### Valutazione Prezzo
+- **Giudizio Esplicito sul Prezzo:** **POTENZIALMENTE SOTTOVALUTATO**
+    `);
+    assert.equal(fallbackExtracted.verdict, 'BUY');
+  });
+
+  test('GET /api/ai/reports filters and searches stored stock analyses by ticker, category, verdict, and keyword q', async () => {
+    const db = getDb();
+    const adminUser = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+    assert.ok(adminUser);
+
+    const ins = db.prepare(`
+      INSERT INTO ai_reports (
+        user_id, portfolio_id, portfolio_name, report_type, report_title,
+        ticker, equity_category, verdict, verdict_summary,
+        model, provider, prompt, content, created_at
+      ) VALUES (?, 'watchlist', ?, 'WATCHLIST_STOCK_ANALYSIS', ?, ?, ?, ?, ?, 'gemini-2.0-flash', 'gemini', 'prompt', ?, datetime('now', 'localtime'))
+    `);
+
+    ins.run(adminUser.id, 'Watchlist (ENEL.MI)', 'Analisi AI ENEL.MI (Difensivo)', 'ENEL.MI', 'DIFENSIVO', 'STRONG BUY', 'Dividendo sostenibile oltre il 6%', 'Report dettagliato su ENEL.MI utility regolata');
+    ins.run(adminUser.id, 'Watchlist (AAPL)', 'Analisi AI AAPL (Growth)', 'AAPL', 'GROWTH', 'HOLD', 'Multipli equi in attesa dei prossimi servizi', 'Analisi su ecosistema Services Apple');
+    ins.run(adminUser.id, 'Watchlist (TSLA)', 'Analisi AI TSLA (Growth)', 'TSLA', 'GROWTH', 'SELL', 'Valutazione tirata rispetto al FCF', 'Multipli troppo elevati sui margini auto');
+    ins.run(adminUser.id, 'Watchlist (STLAM.MI)', 'Analisi AI STLAM.MI (Ciclico)', 'STLAM.MI', 'CICLICO', 'WATCHLIST', 'Attendere stabilizzazione margini EU/NA', 'Titolo in watchlist ciclica');
+
+    // Filter by verdict = STRONG BUY
+    const strongBuyRes = await fetch(`${baseUrl}/api/ai/reports?reportType=WATCHLIST_STOCK_ANALYSIS&verdict=${encodeURIComponent('STRONG BUY')}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(strongBuyRes.status, 200);
+    const strongBuyData = await strongBuyRes.json();
+    assert.equal(strongBuyData.success, true);
+    assert.equal(strongBuyData.reports.length, 1);
+    assert.equal(strongBuyData.reports[0].ticker, 'ENEL.MI');
+    assert.equal(strongBuyData.reports[0].verdict, 'STRONG BUY');
+    assert.ok(strongBuyData.availableTickers.includes('ENEL.MI'));
+    assert.ok(strongBuyData.availableVerdicts.includes('SELL'));
+
+    // Filter by ticker + equityCategory
+    const growthSellRes = await fetch(`${baseUrl}/api/ai/reports?reportType=WATCHLIST_STOCK_ANALYSIS&equityCategory=GROWTH&verdict=SELL`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const growthSellData = await growthSellRes.json();
+    assert.equal(growthSellData.reports.length, 1);
+    assert.equal(growthSellData.reports[0].ticker, 'TSLA');
+
+    // Keyword search across summary/content
+    const qRes = await fetch(`${baseUrl}/api/ai/reports?reportType=WATCHLIST_STOCK_ANALYSIS&q=${encodeURIComponent('ecosistema')}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const qData = await qRes.json();
+    assert.equal(qData.reports.length, 1);
+    assert.equal(qData.reports[0].ticker, 'AAPL');
+    assert.equal(qData.reports[0].verdict, 'HOLD');
+  });
+
+  test('Frontend Desktop & Mobile AI Advisor views and ai_reports.js include watchlist selector, rating history, filters and chat recall', () => {
     const deskHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor.html'), 'utf8');
     const mobHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor_mobile.html'), 'utf8');
     const aiJs = fs.readFileSync(path.join(__dirname, '../public/ai_reports.js'), 'utf8');
 
-    for (const id of ['watchlistStockSelect', 'watchlistStockStyleBadge', 'btnLoadWatchlistPrompt', 'btnRunWatchlistAnalysis']) {
+    for (const id of [
+      'watchlistStockSelect',
+      'watchlistStockStyleBadge',
+      'btnLoadWatchlistPrompt',
+      'btnRunWatchlistAnalysis',
+      'stockAnalysesHistorySection',
+      'stockHistorySearchInput',
+      'stockHistoryTickerFilter',
+      'stockHistoryCategoryFilter',
+      'stockHistoryVerdictFilter',
+      'stockAnalysesHistoryList',
+      'archiveSearchInput',
+      'archiveVerdictFilter',
+      'viewerReportVerdictBadge'
+    ]) {
       assert.ok(deskHtml.includes(id), `Desktop ai_advisor.html missing ${id}`);
       assert.ok(mobHtml.includes(id), `Mobile ai_advisor_mobile.html missing ${id}`);
+    }
+    for (const rating of ['STRONG BUY', 'BUY', 'ACCUMULATE', 'HOLD', 'WATCHLIST', 'SELL']) {
+      assert.ok(deskHtml.includes(rating), `Desktop HTML missing rating ${rating}`);
+      assert.ok(mobHtml.includes(rating), `Mobile HTML missing rating ${rating}`);
+      assert.ok(aiJs.includes(rating), `ai_reports.js missing rating ${rating}`);
     }
     assert.ok(aiJs.includes('/api/ai/watchlist-stocks'));
     assert.ok(aiJs.includes('/api/ai/prompts/watchlist-stock'));
     assert.ok(aiJs.includes('/api/ai/watchlist-analyze'));
     assert.ok(aiJs.includes('WATCHLIST_STOCK_ANALYSIS'));
+    assert.ok(aiJs.includes('getVerdictBadge'));
+    assert.ok(aiJs.includes('loadStockAnalysesHistory'));
+    assert.ok(aiJs.includes('recallStockAnalysisIntoChat'));
+  });
+
+  test('Legacy DB startup migration upgrades existing ai_reports without ticker/verdict columns and backfills data', () => {
+    const Database = require('better-sqlite3');
+    const LEGACY_DB = path.join(__dirname, 'test_legacy_ai_reports.db');
+    for (const f of [LEGACY_DB, `${LEGACY_DB}-wal`, `${LEGACY_DB}-shm`]) {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+
+    try {
+      const raw = new Database(LEGACY_DB);
+      raw.exec(`
+        CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, password TEXT, role TEXT DEFAULT 'user');
+        INSERT INTO users (username, password, role) VALUES ('admin', 'x', 'admin');
+        CREATE TABLE ai_reports (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id INTEGER NOT NULL,
+          portfolio_id TEXT NOT NULL DEFAULT 'all',
+          portfolio_name TEXT DEFAULT 'Tutti i Portafogli',
+          report_type TEXT NOT NULL DEFAULT 'REPORT_SETTIMANALE',
+          report_title TEXT NOT NULL,
+          model TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          prompt TEXT NOT NULL,
+          content TEXT NOT NULL,
+          metadata TEXT DEFAULT NULL,
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+        INSERT INTO ai_reports (user_id, portfolio_id, portfolio_name, report_type, report_title, model, provider, prompt, content)
+        VALUES (1, 'watchlist', 'Watchlist (MSFT)', 'WATCHLIST_STOCK_ANALYSIS', 'Analisi AI MSFT (Growth)', 'gemini', 'gemini',
+                'La categoria azionaria: **GROWTH**.', '**Sintesi Operativa / Rating:** **BUY** — Crescita cloud solida');
+      `);
+      raw.close();
+
+      closeDb();
+      const upgraded = initDb(LEGACY_DB);
+      const row = upgraded.prepare("SELECT ticker, equity_category, verdict, verdict_summary FROM ai_reports WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'").get();
+      assert.equal(row.ticker, 'MSFT');
+      assert.equal(row.equity_category, 'GROWTH');
+      assert.equal(row.verdict, 'BUY');
+      assert.ok(row.verdict_summary.includes('Crescita cloud solida'));
+    } finally {
+      closeDb();
+      initDb(TEST_DB);
+      for (const f of [LEGACY_DB, `${LEGACY_DB}-wal`, `${LEGACY_DB}-shm`]) {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      }
+    }
   });
 });
