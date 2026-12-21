@@ -84,9 +84,26 @@ function classifyEquityStyleCategory(input = {}) {
   const nam = String(name || '').trim().toUpperCase();
   const textCombined = `${sec} ${ind}`;
   const identityText = `${tick} ${nam}`;
+  const baseSym = tick.split('.')[0];
+
+  const SEMICONDUCTOR_SYMBOLS = new Set([
+    'STM', 'STMMI', 'STMPA', 'MU', 'NVDA', 'AMD', 'INTC', 'ASML', '1ASML', 'TSM',
+    'AVGO', 'QCOM', 'TXN', 'NXPI', 'ON', 'ADI', 'MCHP', 'MRVL', 'AMAT', 'LRCX',
+    'KLAC', 'IFX', 'IFNNY', 'TPRO', 'SWKS', 'QRVO', 'MPWR', 'ARM', 'SNPS', 'CDNS',
+    'GFS', 'UMC', 'SLAB', 'WOLF', 'SOXX', 'ALGM'
+  ]);
+  const isSemiconductor = (
+    /SEMICONDUCTOR|SEMI\s*EQUIP|CHIPMAKER|FOUNDRY|WAFER|MICRON|STMICRO|INFINEON|TECHNOPROBE|ASML|NVIDIA|ADVANCED MICRO/i.test(textCombined) ||
+    /SEMICONDUCTOR|MICRON|STMICRO|INFINEON|TECHNOPROBE|ASML|NVIDIA|ADVANCED MICRO|TEXAS INSTRUMENTS|QUALCOMM|BROADCOM|APPLIED MATERIALS|LAM RESEARCH|TAIWAN SEMI/i.test(identityText) ||
+    SEMICONDUCTOR_SYMBOLS.has(baseSym)
+  );
+  let isCyclicalIndustry = isSemiconductor;
 
   // 1. GICS Sector & Yahoo Industry anchor
-  if (
+  if (isSemiconductor) {
+    scores.CICLICO += 7.0;
+    reasons.push(`settore semiconduttori ciclico (${industry || sector || tick})`);
+  } else if (
     sec === 'UTILITIES' ||
     sec === 'CONSUMER STAPLES' ||
     /UTILITY|UTILITIES|ELECTRIC|WATER|GAS REGULATED|CONSUMER DEFENSIVE|STAPLE|FOOD|BEVERAGE|TOBACCO|HOUSEHOLD|PERSONAL PRODUCTS|GROCERY/i.test(textCombined)
@@ -109,7 +126,7 @@ function classifyEquityStyleCategory(input = {}) {
   } else if (
     sec === 'INFORMATION TECHNOLOGY' ||
     sec === 'TECHNOLOGY' ||
-    /TECHNOLOGY|SOFTWARE|SEMICONDUCTOR|CLOUD|INTERNET|CYBER|IT SERVICES/i.test(textCombined)
+    /TECHNOLOGY|SOFTWARE|CLOUD|INTERNET|CYBER|IT SERVICES/i.test(textCombined)
   ) {
     scores.GROWTH += 4.5;
     reasons.push(`settore tech/growth (${sector || industry})`);
@@ -142,12 +159,13 @@ function classifyEquityStyleCategory(input = {}) {
     scores.DIFENSIVO += 2.2;
     reasons.push(`settore immobiliare (${sector || industry})`);
   } else if (sec === 'ENERGY' || /OIL|GAS|ENERGY/i.test(textCombined)) {
-    if (/INTEGRATED/i.test(ind) || /^(ENI|XOM|CVX|SHEL|TTE|BP)\b/i.test(tick.split('.')[0])) {
+    if (/INTEGRATED/i.test(ind) || /^(ENI|XOM|CVX|SHEL|TTE|BP)\b/i.test(baseSym)) {
       scores.VALUE += 3.2;
       scores.CICLICO += 1.5;
       reasons.push(`energy major value (${sector || industry})`);
     } else {
-      scores.CICLICO += 3.5;
+      isCyclicalIndustry = true;
+      scores.CICLICO += 3.8;
       scores.VALUE += 1.5;
       reasons.push(`settore energy ciclico (${sector || industry})`);
     }
@@ -157,7 +175,8 @@ function classifyEquityStyleCategory(input = {}) {
     sec === 'BASIC MATERIALS' ||
     /INDUSTRIAL|AEROSPACE|DEFENSE|MACHINERY|CONSTRUCTION|AIRLINE|LOGISTIC|TRANSPORT|MATERIAL|CHEMICAL|MINING|STEEL|METAL/i.test(textCombined)
   ) {
-    scores.CICLICO += 4.2;
+    isCyclicalIndustry = true;
+    scores.CICLICO += 4.5;
     reasons.push(`settore ciclico (${sector || industry})`);
   } else if (
     sec === 'CONSUMER DISCRETIONARY' ||
@@ -168,18 +187,21 @@ function classifyEquityStyleCategory(input = {}) {
       scores.GROWTH += 3.0;
       scores.CICLICO += 1.5;
     } else {
-      scores.CICLICO += 3.8;
+      isCyclicalIndustry = true;
+      scores.CICLICO += 4.0;
       reasons.push(`consumi ciclici (${sector || industry})`);
     }
   }
 
   // 2. Quantitative Valuation Multiples (P/E, Forward P/E, P/B, PEG, Revenue Growth)
+  // Note: cyclical industries (Semiconductors, Materials, Industrials, Autos) exhibit inverted P/E at cycle peaks/troughs,
+  // so valuation multiples should not override a strongly cyclical sector into VALUE/GROWTH.
   const effectivePe = parsePositiveNum(forwardPE) || parsePositiveNum(trailingPE) || parsePositiveNum(pe);
   const pb = parsePositiveNum(priceToBook);
   const peg = parsePositiveNum(pegRatio);
   const revCagr = computeRevenueCagrPct(revenueHistory);
 
-  if (effectivePe !== null) {
+  if (effectivePe !== null && !isCyclicalIndustry) {
     if (effectivePe >= 27) {
       scores.GROWTH += 3.0;
       reasons.push(`P/E elevato (${effectivePe.toFixed(1)}x)`);
@@ -193,7 +215,7 @@ function classifyEquityStyleCategory(input = {}) {
     }
   }
 
-  if (pb !== null) {
+  if (pb !== null && !isCyclicalIndustry) {
     if (pb >= 5.0) {
       scores.GROWTH += 1.5;
     } else if (pb <= 1.8) {
@@ -201,11 +223,11 @@ function classifyEquityStyleCategory(input = {}) {
     }
   }
 
-  if (peg !== null && effectivePe !== null && effectivePe >= 18 && peg <= 1.8) {
+  if (peg !== null && !isCyclicalIndustry && effectivePe !== null && effectivePe >= 18 && peg <= 1.8) {
     scores.GROWTH += 1.2;
   }
 
-  if (revCagr !== null) {
+  if (revCagr !== null && !isCyclicalIndustry) {
     if (revCagr >= 14) {
       scores.GROWTH += 2.2;
       reasons.push(`crescita ricavi ${revCagr.toFixed(0)}%/a`);
@@ -229,7 +251,7 @@ function classifyEquityStyleCategory(input = {}) {
     } else if (div >= 2.2) {
       scores.DIFENSIVO += 0.9;
       scores.VALUE += 0.9;
-    } else if (div < 0.8 && (effectivePe === null || effectivePe >= 18)) {
+    } else if (!isCyclicalIndustry && div < 0.8 && (effectivePe === null || effectivePe >= 18)) {
       scores.GROWTH += 0.9;
     }
   }
@@ -243,10 +265,10 @@ function classifyEquityStyleCategory(input = {}) {
     } else if (b <= 0.96) {
       scores.DIFENSIVO += 1.3;
     } else if (b >= 1.30) {
-      if (scores.GROWTH >= scores.CICLICO) {
-        scores.GROWTH += 1.4;
-      } else {
+      if (isCyclicalIndustry || scores.CICLICO >= scores.GROWTH) {
         scores.CICLICO += 1.8;
+      } else {
+        scores.GROWTH += 1.4;
       }
       reasons.push(`beta elevato (${b.toFixed(2)})`);
     } else if (b >= 1.15) {
@@ -255,7 +277,6 @@ function classifyEquityStyleCategory(input = {}) {
   }
 
   // 5. Fallback identity heuristics when sector/fundamentals are sparse
-  const baseSym = tick.split('.')[0];
   if (
     ['ENEL', 'TRN', 'SRG', 'HER', 'A2A', 'IG', 'JNJ', 'PG', 'KO', 'PEP', 'MRK', 'NOV', 'SAN', 'NESN', 'ULVR', 'SNY', 'AZN', 'GSK', 'DUK', 'NEE', 'SO'].includes(baseSym) ||
     /\b(PHARMA|UTILITIES|ELECTRIC|WATER|SNAM|TERNA|ENEL|FOODS?|BEVERAGE|HEALTH)\b/i.test(identityText)
@@ -263,8 +284,8 @@ function classifyEquityStyleCategory(input = {}) {
     scores.DIFENSIVO += 2.5;
   }
   if (
-    ['NVDA', 'MSFT', 'MSF', 'AAPL', 'GOOG', 'GOOGL', 'META', 'AMZN', 'MELI', 'ABNB', 'CRM', 'SE', 'IONQ', 'AMD', 'ASML', 'TSM', 'TSLA', 'NFLX', 'PLTR', 'ADBE', 'NOW', 'SNOW', 'PANW'].includes(baseSym) ||
-    /\b(TECH|SOFTWARE|MICROSOFT|NVIDIA|APPLE|META|AMAZON|MERCADOLIBRE|AIRBNB|SALESFORCE|IONQ|CLOUD|SEMI|ALPHABET)\b/i.test(identityText)
+    ['MSFT', 'MSF', 'AAPL', 'GOOG', 'GOOGL', 'META', 'AMZN', 'MELI', 'ABNB', 'CRM', 'SE', 'IONQ', 'TSLA', 'NFLX', 'PLTR', 'ADBE', 'NOW', 'SNOW', 'PANW'].includes(baseSym) ||
+    /\b(TECH|SOFTWARE|MICROSOFT|APPLE|META|AMAZON|MERCADOLIBRE|AIRBNB|SALESFORCE|IONQ|CLOUD|ALPHABET)\b/i.test(identityText)
   ) {
     scores.GROWTH += 2.5;
   }
@@ -275,7 +296,8 @@ function classifyEquityStyleCategory(input = {}) {
     scores.VALUE += 2.5;
   }
   if (
-    ['STLAM', 'STLA', 'RACE', 'PRY', 'LDO', 'FCT', 'MONC', 'MC', 'KER', 'RMS', 'BABA', 'JD', 'CAT', 'DE', 'BA', 'AIR', 'VW', 'BMW', 'MBG', 'P911', 'MU'].includes(baseSym) ||
+    isSemiconductor ||
+    ['STLAM', 'STLA', 'RACE', 'PRY', 'LDO', 'FCT', 'MONC', 'MC', 'KER', 'RMS', 'BABA', 'JD', 'CAT', 'DE', 'BA', 'AIR', 'VW', 'BMW', 'MBG', 'P911'].includes(baseSym) ||
     /\b(STELLANTIS|FERRARI|LEONARDO|PRYSMIAN|FINCANTIERI|MONCLER|LVMH|HERMES|AUTO|MOTORS?|MINING|STEEL|AIRLINES|INDUSTRIAL)\b/i.test(identityText)
   ) {
     scores.CICLICO += 2.5;

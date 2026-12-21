@@ -827,6 +827,7 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
   };
 
   let sector = existingAsset?.sector;
+  let industry = existingAsset?.industry || null;
   let region = existingAsset?.region;
   let country = existingAsset?.country;
 
@@ -856,6 +857,9 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
       }
 
       if (ap) {
+        if (ap.industry) {
+          industry = ap.industry;
+        }
         if (ap.sector || ap.industry) {
           sector = normalizeGicsSector(ap.sector, ap.industry);
         }
@@ -893,6 +897,7 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
         ticker: cleanSymbol,
         name: existingAsset?.name || cleanSymbol,
         sector,
+        industry,
         pe: existingAsset?.pe,
         forwardPE: existingAsset?.forwardPE,
         beta: existingAsset?.beta,
@@ -906,12 +911,13 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
       dbInstance.prepare(`
         UPDATE assets
         SET sector = ?,
+            industry = COALESCE(?, industry),
             region = ?,
             country = ?,
             equityCategory = CASE WHEN equityCategorySource = 'MANUAL' AND equityCategory IS NOT NULL THEN equityCategory ELSE ? END,
             updatedAt = datetime('now')
         WHERE ticker = ? OR id = ?
-      `).run(sector, region, country, equityCategory, cleanSymbol, existingAsset?.id || -1);
+      `).run(sector, industry, region, country, equityCategory, cleanSymbol, existingAsset?.id || -1);
     } catch (dbErr) {
       console.warn('[Enrichment DB Update Error]:', dbErr.message);
     }

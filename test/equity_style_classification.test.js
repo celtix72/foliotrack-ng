@@ -87,16 +87,28 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
       dividendYield: 5.8
     }).category, 'DIFENSIVO');
 
+    // Pure Growth software/tech vs Cyclical semiconductors (STM.MI, MU, NVDA, AMD.DE, 1ASML.MI)
     assert.equal(classifyEquityStyleCategory({
       type: 'EQUITY',
-      ticker: 'NVDA',
-      name: 'NVIDIA Corporation',
+      ticker: 'MSFT',
+      name: 'Microsoft Corporation',
       sector: 'Information Technology',
-      forwardPE: 35,
-      beta: 1.65,
-      dividendYield: 0.03,
-      revenueHistory: [{ year: 2022, revenue: 26e9 }, { year: 2025, revenue: 130e9 }]
+      industry: 'Software - Infrastructure',
+      forwardPE: 28,
+      dividendYield: 0.85,
+      revenueHistory: [{ year: 2022, revenue: 198e9 }, { year: 2025, revenue: 281e9 }]
     }).category, 'GROWTH');
+
+    for (const semi of [
+      { type: 'EQUITY', ticker: 'STM.MI', name: 'STMicroelectronics', sector: 'Information Technology', industry: 'Semiconductors', forwardPE: 30.5, dividendYield: 0.78 },
+      { type: 'EQUITY', ticker: 'STMMI.MI', name: 'STMICROELECTRONICS', sector: 'Information Technology', pe: 86.8, forwardPE: 30.6, dividendYield: 0.78 },
+      { type: 'EQUITY', ticker: 'MU', name: 'Micron Technology, Inc.', sector: 'Information Technology', industry: 'Semiconductors', pe: 7.6, forwardPE: 3.8, beta: 2.4, dividendYield: 0.08 },
+      { type: 'EQUITY', ticker: 'AMD.DE', name: 'ADVANCED MICRO DEVICES INC.', sector: 'Information Technology', industry: 'Semiconductors', pe: 109.1, beta: 2.54, dividendYield: 0 },
+      { type: 'EQUITY', ticker: '1ASML.MI', name: 'ASML', sector: 'Information Technology', industry: 'Semiconductor Equipment & Materials', pe: 47.2, beta: 1.33, dividendYield: 0.45 },
+      { type: 'EQUITY', ticker: 'NVDA', name: 'NVIDIA Corporation', sector: 'Information Technology', industry: 'Semiconductors', forwardPE: 35, beta: 1.65, dividendYield: 0.03 }
+    ]) {
+      assert.equal(classifyEquityStyleCategory(semi).category, 'CICLICO', `${semi.ticker} semiconductor must classify as CICLICO`);
+    }
 
     assert.equal(classifyEquityStyleCategory({
       type: 'EQUITY',
@@ -116,9 +128,10 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
       beta: 1.35
     }).category, 'CICLICO');
 
-    // Non-equities must NEVER receive an equity category
+    // Non-equities and FX pairs must NEVER receive an equity category
     for (const nonEq of [
       { type: 'ETF', ticker: 'VWCE.DE', name: 'Vanguard FTSE All-World', sector: 'Broad Market' },
+      { type: 'EQUITY', ticker: 'EURUSD=X', name: 'EUR/USD' },
       { type: 'BOND', ticker: 'IT0005583486', name: 'BTP Valore 2030', sector: 'Government' },
       { type: 'CRYPTO', ticker: 'BTC-USD', name: 'Bitcoin' },
       { type: 'COMMODITY', ticker: 'SGLD.MI', name: 'Invesco Physical Gold' },
@@ -134,7 +147,7 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     // Manual override preservation
     const manualRes = resolveEffectiveEquityCategory({
       type: 'EQUITY',
-      ticker: 'NVDA',
+      ticker: 'MSFT',
       sector: 'Information Technology',
       equityCategory: 'CICLICO',
       equityCategorySource: 'MANUAL'

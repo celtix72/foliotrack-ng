@@ -196,6 +196,7 @@ function createSchema(database) {
       country TEXT,
       region TEXT,
       sector TEXT,
+      industry TEXT DEFAULT NULL,
       equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO')),
       equityCategorySource TEXT NOT NULL DEFAULT 'AUTO' CHECK(equityCategorySource IN ('AUTO', 'MANUAL')),
       riskCategory TEXT DEFAULT 'MEDIUM' CHECK(riskCategory IN ('LOW', 'MEDIUM', 'HIGH')),
@@ -587,13 +588,14 @@ function createSchema(database) {
     `);
   } catch {}
 
+  try { database.exec("ALTER TABLE assets ADD COLUMN industry TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN equityCategory TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN equityCategorySource TEXT NOT NULL DEFAULT 'AUTO'"); } catch {}
 
-  // Ensure equityCategory is NULL for non-equity instruments and backfilled automatically for equities
+  // Ensure equityCategory is NULL for non-equity instruments and kept up-to-date automatically for AUTO equities
   try {
     const { isEquityAssetType, resolveEffectiveEquityCategory } = require('./utils/equityStyle');
-    const allAssets = database.prepare('SELECT id, ticker, name, type, sector, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets').all();
+    const allAssets = database.prepare('SELECT id, ticker, name, type, sector, industry, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets').all();
     const fundMap = new Map();
     try {
       const fRows = database.prepare('SELECT ticker, data FROM analysis_fundamentals_cache').all();
@@ -603,16 +605,17 @@ function createSchema(database) {
     } catch {}
 
     const clearNonEqStmt = database.prepare('UPDATE assets SET equityCategory = NULL WHERE id = ? AND equityCategory IS NOT NULL');
-    const setAutoEqStmt = database.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO' WHERE id = ?");
+    const setAutoEqStmt = database.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO', industry = COALESCE(industry, ?) WHERE id = ?");
 
     for (const a of allAssets) {
       if (!isEquityAssetType(a.type, a.ticker, a.name)) {
         clearNonEqStmt.run(a.id);
-      } else if (!a.equityCategory && a.equityCategorySource !== 'MANUAL') {
+      } else if (a.equityCategorySource !== 'MANUAL') {
         const fund = fundMap.get(String(a.ticker || '').toUpperCase()) || null;
+        const fundIndustry = (fund && fund.industry && fund.industry !== 'N/D') ? fund.industry : null;
         const resolved = resolveEffectiveEquityCategory(a, fund);
-        if (resolved.equityCategory) {
-          setAutoEqStmt.run(resolved.equityCategory, a.id);
+        if (resolved.equityCategory && (resolved.equityCategory !== a.equityCategory || (!a.industry && fundIndustry))) {
+          setAutoEqStmt.run(resolved.equityCategory, fundIndustry, a.id);
         }
       }
     }

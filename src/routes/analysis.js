@@ -222,7 +222,7 @@ router.get('/', async (req, res) => {
         equityCategory: eq.equityCategory,
         equityCategorySource: eq.equityCategorySource
       }, fund);
-      if (styleInfo.equityCategory && !eq.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
+      if (styleInfo.equityCategory && styleInfo.equityCategory !== eq.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
         try { persistAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
       }
 
@@ -280,7 +280,7 @@ router.get('/', async (req, res) => {
           equityCategory: w.equityCategory,
           equityCategorySource: w.equityCategorySource
         }, fund);
-        if (styleInfo.equityCategory && !w.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
+        if (styleInfo.equityCategory && styleInfo.equityCategory !== w.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
           try { persistAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
         }
 

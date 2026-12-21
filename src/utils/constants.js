@@ -284,7 +284,10 @@ function normalizeEquityStyleCategory(val) {
  */
 function isEquityAssetType(type, ticker = '', name = '') {
   const tick = String(ticker || '').trim().toUpperCase();
-  if (tick === 'CASH' || tick.startsWith('$CASH') || tick === 'EUR' || tick === 'USD') {
+  if (
+    tick === 'CASH' || tick.startsWith('$CASH') || tick === 'EUR' || tick === 'USD' ||
+    tick.endsWith('=X') || tick.endsWith('=F') || tick.startsWith('^')
+  ) {
     return false;
   }
   const norm = normalizeAssetType(type, ticker, name);
