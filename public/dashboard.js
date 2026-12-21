@@ -1823,7 +1823,7 @@
           <div class="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-gray-100 dark:border-white/5 shrink-0">
             <div class="flex items-center space-x-2 min-w-0">
               <span class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 shrink-0">Gain Settimanali</span>
-              ${renderTooltip("Grafico a colonne verde/rosso del guadagno o perdita netta generata dal portafoglio settimana per settimana (al netto di depositi e prelievi). Predefinito: ultime 8 settimane.", "Gain Settimanali")}
+              ${renderTooltip("Grafico a colonne verde/rosso del guadagno o perdita netta settimana per settimana (Lun–Ven, al netto di depositi e prelievi), ordinato con la settimana più recente a sinistra. Predefinito: ultime 8 settimane.", "Gain Settimanali (Lun–Ven)")}
               <span class="badge-profit text-[9px] sm:text-[10px] uppercase font-mono shrink-0">${isAgg ? 'Aggr.' : 'Conto'}</span>
               <span class="text-[10px] font-mono text-gray-400 truncate hidden sm:inline" title="${subtitle}">${subtitle}</span>
             </div>
@@ -4805,9 +4805,33 @@
     return d.toLocaleDateString('it-IT', { day: '2-digit', month: 'short', timeZone: 'UTC' });
   }
 
+  function isWeekdayIsoDate(dateStr) {
+    if (!dateStr || typeof dateStr !== 'string') return false;
+    const clean = dateStr.trim().slice(0, 10);
+    const d = new Date(`${clean}T12:00:00Z`);
+    if (isNaN(d.getTime())) return false;
+    const day = d.getUTCDay(); // 1=Mon..5=Fri
+    return day >= 1 && day <= 5;
+  }
+
+  function formatWeekdayRangeLabel(monStr, endStr) {
+    const m = new Date(`${monStr}T12:00:00Z`);
+    const e = new Date(`${endStr}T12:00:00Z`);
+    if (isNaN(m.getTime()) || isNaN(e.getTime())) return monStr;
+    if (monStr === endStr) return formatShortItalianDayMonth(monStr);
+    if (m.getUTCMonth() === e.getUTCMonth() && m.getUTCFullYear() === e.getUTCFullYear()) {
+      const d1 = String(m.getUTCDate()).padStart(2, '0');
+      const d2 = String(e.getUTCDate()).padStart(2, '0');
+      const monAbbr = e.toLocaleDateString('it-IT', { month: 'short', timeZone: 'UTC' });
+      return `${d1}–${d2} ${monAbbr}`;
+    }
+    return `${formatShortItalianDayMonth(monStr)}–${formatShortItalianDayMonth(endStr)}`;
+  }
+
   /**
-   * Aggregates a daily portfolio_history series into calendar weeks (Mon-Sun),
-   * computing pure investment gain (totalValue - netDeposits delta) and TWR % per week.
+   * Aggregates a daily portfolio_history series into trading weeks (Mon–Fri only),
+   * computing pure investment gain (totalValue - netDeposits delta) and TWR % per week,
+   * ordered with the most recent week first (leftmost on the chart).
    *
    * @param {Array<object>} dailySeries
    * @param {number} [weeksCount=8]
@@ -4816,8 +4840,9 @@
   function computeWeeklyGainsSeries(dailySeries, weeksCount = 8) {
     if (!Array.isArray(dailySeries) || dailySeries.length === 0) return [];
 
+    // Keep strictly Monday-Friday market days
     const sorted = [...dailySeries]
-      .filter(pt => pt && pt.date)
+      .filter(pt => pt && pt.date && isWeekdayIsoDate(pt.date))
       .sort((a, b) => String(a.date).localeCompare(String(b.date)));
     if (sorted.length === 0) return [];
 
@@ -4831,7 +4856,7 @@
       if (!bucket) {
         bucket = {
           weekStart: monday,
-          weekEnd: addUtcDays(monday, 6),
+          weekEnd: addUtcDays(monday, 4), // Friday
           points: []
         };
         bucketByMonday.set(monday, bucket);
@@ -4854,7 +4879,7 @@
       const endGain = (Number(lastPt.totalValue) || 0) - (Number(lastPt.netDeposits) || 0);
       const gainEur = Number((endGain - baseGain).toFixed(2));
 
-      // Chain daily TWR returns across points belonging to this week
+      // Chain daily TWR returns across points belonging to this Mon-Fri week
       let weekFactor = 1.0;
       let prevStepPt = prevWeekLastPt || firstPt;
       const startIdx = prevWeekLastPt ? 0 : 1;
@@ -4873,12 +4898,13 @@
       const isCurrentWeek = b.weekStart === latestMonday;
       const startLabel = formatShortItalianDayMonth(b.weekStart);
       const endLabel = formatShortItalianDayMonth(lastPt.date);
+      const shortRange = formatWeekdayRangeLabel(b.weekStart, lastPt.date);
 
       computedWeeks.push({
         weekStart: b.weekStart,
         weekEnd: b.weekEnd,
         lastDataDate: lastPt.date,
-        label: isCurrentWeek ? `${startLabel}*` : startLabel,
+        label: isCurrentWeek ? `${shortRange}*` : shortRange,
         rangeLabel: `${startLabel} – ${endLabel}`,
         isCurrentWeek,
         gainEur,
@@ -4888,7 +4914,8 @@
     }
 
     const limit = Math.max(1, Number(weeksCount) || 8);
-    return computedWeeks.slice(-limit);
+    // Most recent week on the left -> newest-to-oldest order
+    return computedWeeks.slice(-limit).reverse();
   }
 
   let weeklyGainsRequestSeq = 0;

@@ -78,12 +78,12 @@ describe('Dashboard Weekly Gains Bar Chart Widget (8 Weeks Default)', () => {
     assert.ok(api.DASHBOARD_MOBILE_LAYOUT.some(w => w.id === 'weeklyGains'), 'weeklyGains must exist in Mobile layout');
   });
 
-  test('computeWeeklyGainsSeries nets out mid-week cash flows and defaults to last 8 weeks', () => {
+  test('computeWeeklyGainsSeries uses Mon-Fri market days, ignores Sat/Sun, places newest week leftmost, and defaults to 8 weeks', () => {
     const { sandbox } = loadDashboardSandbox();
     const { computeWeeklyGainsSeries } = sandbox.window.FolioTrackDashboard;
 
-    // Generate 11 Monday-to-Friday weeks starting 2026-10-05
-    // Week 0 is baseline; Weeks 1..10 alternate +300, -150, +500, etc., with a +5000 mid-week deposit in Week 5
+    // Generate 11 full Mon-Sun weeks starting 2026-10-05;
+    // inject artificial Sat/Sun gain spikes (+9999 / -9999) which MUST be ignored for Mon-Fri calculation.
     const baseMonday = new Date('2026-10-05T12:00:00Z');
     const expectedWeeklyDeltas = [100, 300, -150, 500, -250, 400, -100, 220, 610, -80, 175];
     const dailySeries = [];
@@ -112,30 +112,46 @@ describe('Dashboard Weekly Gains Bar Chart Widget (8 Weeks Default)', () => {
           netDeposits: cumDeposits
         });
       }
+
+      // Add Saturday & Sunday snapshots with noisy valuation spikes that should NOT skew Mon-Fri weeks
+      for (const weekendDay of [5, 6]) {
+        const wkDt = new Date(baseMonday.getTime() + (w * 7 + weekendDay) * 86400000);
+        dailySeries.push({
+          date: wkDt.toISOString().split('T')[0],
+          totalValue: Number((cumDeposits + cumGain + (weekendDay === 5 ? 9999 : -9999)).toFixed(4)),
+          netDeposits: cumDeposits
+        });
+      }
     }
 
     const result8 = computeWeeklyGainsSeries(dailySeries);
     assert.equal(result8.length, 8, 'Must default to last 8 weeks');
+    // Most recent week must be leftmost (index 0) -> reversed chronological order
     assert.deepEqual(
       Array.from(result8, w => Math.round(w.gainEur)),
-      expectedWeeklyDeltas.slice(-8)
+      expectedWeeklyDeltas.slice(-8).reverse()
     );
+    // Verify Mon-Fri weekEnd (Friday = weekStart + 4 days)
+    assert.equal(result8[0].weekStart > result8[1].weekStart, true, 'Newest week must be at index 0 (left)');
+    assert.equal(result8[0].weekEnd, '2026-12-18'); // Friday of week 10
+    assert.equal(result8[0].lastDataDate, '2026-12-18');
 
     const result4 = computeWeeklyGainsSeries(dailySeries, 4);
     assert.equal(result4.length, 4);
     assert.deepEqual(
       Array.from(result4, w => Math.round(w.gainEur)),
-      expectedWeeklyDeltas.slice(-4)
+      expectedWeeklyDeltas.slice(-4).reverse()
     );
   });
 
-  test('WIDGET_RENDERERS.weeklyGains & renderWeeklyGainsChart render green/red columns and 8S active pill', async () => {
+  test('WIDGET_RENDERERS.weeklyGains & renderWeeklyGainsChart render green/red columns with newest week leftmost', async () => {
     let capturedChartConfig = null;
     const mockSeries = [
-      { date: '2026-11-30', totalValue: 10000, netDeposits: 10000 },
-      { date: '2026-12-04', totalValue: 10450, netDeposits: 10000 }, // Week 1: +450 (green)
-      { date: '2026-12-11', totalValue: 10250, netDeposits: 10000 }, // Week 2: -200 (red)
-      { date: '2026-12-18', totalValue: 10600, netDeposits: 10000 }  // Week 3: +350 (green)
+      { date: '2026-11-30', totalValue: 10000, netDeposits: 10000 }, // Mon
+      { date: '2026-12-04', totalValue: 10450, netDeposits: 10000 }, // Fri Week 1: +450 (green)
+      { date: '2026-12-06', totalValue: 19999, netDeposits: 10000 }, // Sun (ignored)
+      { date: '2026-12-11', totalValue: 10250, netDeposits: 10000 }, // Fri Week 2: -200 (red)
+      { date: '2026-12-18', totalValue: 10600, netDeposits: 10000 }  // Fri Week 3: +350 (green)
     ];
 
     const { sandbox, elements } = loadDashboardSandbox({
@@ -158,7 +174,8 @@ describe('Dashboard Weekly Gains Bar Chart Widget (8 Weeks Default)', () => {
     await api.renderWeeklyGainsChart('all', 8);
     assert.ok(capturedChartConfig, 'Chart.js bar chart must be created');
     assert.equal(capturedChartConfig.type, 'bar');
-    assert.deepEqual(Array.from(capturedChartConfig.data.datasets[0].data), [450, -200, 350]);
+    // Order: newest week (Week 3: +350) leftmost, then Week 2 (-200), then Week 1 (+450)
+    assert.deepEqual(Array.from(capturedChartConfig.data.datasets[0].data), [350, -200, 450]);
     assert.deepEqual(Array.from(capturedChartConfig.data.datasets[0].backgroundColor), [
       'rgba(16, 185, 129, 0.85)',
       'rgba(239, 68, 68, 0.85)',

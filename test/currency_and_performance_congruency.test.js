@@ -310,13 +310,13 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
 
     assert.ok(sw.includes("const CACHE_NAME = 'foliotrack-pwa-v4'"), 'SW cache version must be bumped');
     assert.ok(sw.includes('isAppScriptOrStyle'), 'SW must serve app JS/CSS network-first');
-    assert.ok(htmlDesktop.includes('/dashboard.js?v=20261219_01') && htmlDesktop.includes('/chart_range_selector.js?v=20261205_02'));
-    assert.ok(htmlMobile.includes('/dashboard.js?v=20261219_01') && htmlMobile.includes('/chart_range_selector.js?v=20261205_02'));
+    assert.ok(htmlDesktop.includes('/dashboard.js?v=20261221_01') && htmlDesktop.includes('/chart_range_selector.js?v=20261205_02'));
+    assert.ok(htmlMobile.includes('/dashboard.js?v=20261221_01') && htmlMobile.includes('/chart_range_selector.js?v=20261205_02'));
     assert.ok(dashJs.includes('perfChartRequestSeq'), 'renderPerformanceChart must guard against out-of-order responses');
     assert.ok(dashJs.includes('_isCashFlowOverlay') && dashJs.includes('perfCashFlowMarkers'), 'Dashboard NAV chart must render cash-flow overlay and markers');
     assert.ok(dashJs.includes('FolioTrackChartBrush') && dashJs.includes('btn-reset-perf-range'), 'Dashboard performance chart must support mouse range selection & reset');
-    assert.ok(perfHtml.includes('/chart_cashflows.js') && perfHtml.includes('/chart_range_selector.js?v=20261205_02') && perfHtml.includes('/cumulative_drawdown_chart.js') && perfHtml.includes('/dashboard.js?v=20261219_01'), 'Performance desktop view must include cash-flow overlay, range selector, and cumulative drawdown script');
-    assert.ok(perfMobHtml.includes('/chart_cashflows.js') && perfMobHtml.includes('/chart_range_selector.js?v=20261205_02') && perfMobHtml.includes('/cumulative_drawdown_chart.js') && perfMobHtml.includes('/dashboard.js?v=20261219_01'), 'Performance mobile view must include cash-flow overlay, range selector, and cumulative drawdown script');
+    assert.ok(perfHtml.includes('/chart_cashflows.js') && perfHtml.includes('/chart_range_selector.js?v=20261205_02') && perfHtml.includes('/cumulative_drawdown_chart.js') && perfHtml.includes('/dashboard.js?v=20261221_01'), 'Performance desktop view must include cash-flow overlay, range selector, and cumulative drawdown script');
+    assert.ok(perfMobHtml.includes('/chart_cashflows.js') && perfMobHtml.includes('/chart_range_selector.js?v=20261205_02') && perfMobHtml.includes('/cumulative_drawdown_chart.js') && perfMobHtml.includes('/dashboard.js?v=20261221_01'), 'Performance mobile view must include cash-flow overlay, range selector, and cumulative drawdown script');
     assert.ok(cumDdJs.includes('FolioTrackCashFlows.buildOverlay') && cumDdJs.includes('FolioTrackChartBrush.attach'), 'Cumulative drawdown chart controller must integrate cash-flow overlay and range brush');
     assert.ok(!histHtml.includes('id="performanceChart"') && !histMobHtml.includes('id="mPerformanceChart"'), 'History views must no longer embed cumulative drawdown charts');
 
