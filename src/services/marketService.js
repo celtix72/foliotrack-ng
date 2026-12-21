@@ -6,6 +6,7 @@ const { recalculatePortfolio } = require('../routes/portfolios');
 const { broadcastMarketUpdate } = require('./marketEvents');
 const { resolveAssetTaxInfo } = require('../utils/taxEngine');
 const { isManualAssetType, normalizeAssetType } = require('../utils/constants');
+const { isEquityAssetType, resolveEffectiveEquityCategory } = require('../utils/equityStyle');
 const { getCurrencyRate } = require('../utils/finance');
 
 /**
@@ -241,6 +242,28 @@ async function fetchUnifiedQuote(ticker, exchange, forcedSource = null) {
       `);
 
       upsertQuote.run(symbol, dateStr, quote.currentPrice, quote.volume || 0, usedSource);
+
+      // Auto-classify equity style category when applicable (preserving manual overrides)
+      try {
+        const savedRow = db.prepare('SELECT id, ticker, name, type, sector, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get(symbol);
+        if (savedRow) {
+          if (!isEquityAssetType(savedRow.type, savedRow.ticker, savedRow.name)) {
+            if (savedRow.equityCategory !== null) {
+              db.prepare('UPDATE assets SET equityCategory = NULL WHERE id = ?').run(savedRow.id);
+            }
+          } else if (savedRow.equityCategorySource !== 'MANUAL' || !savedRow.equityCategory) {
+            let cachedFund = null;
+            try {
+              const fRow = db.prepare('SELECT data FROM analysis_fundamentals_cache WHERE ticker = ?').get(symbol);
+              if (fRow?.data) cachedFund = JSON.parse(fRow.data);
+            } catch {}
+            const resolvedStyle = resolveEffectiveEquityCategory(savedRow, cachedFund);
+            if (resolvedStyle.equityCategory && resolvedStyle.equityCategory !== savedRow.equityCategory) {
+              db.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO' WHERE id = ?").run(resolvedStyle.equityCategory, savedRow.id);
+            }
+          }
+        }
+      } catch {}
     } catch (err) {
       console.warn(`[Market DB Save Error] for ${symbol}:`, err.message);
     }

@@ -10,8 +10,118 @@
   let allAssets = [];
   let activeFilter = 'all';
   let activeMarketFilter = 'all';
+  let activeCategoryFilter = 'all';
   const collapsedMarketGroups = new Set();
   let searchQuery = '';
+
+  const EQUITY_STYLE_META = {
+    DIFENSIVO: {
+      label: 'Difensivo',
+      icon: '🛡️',
+      badgeClass: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-500/30'
+    },
+    GROWTH: {
+      label: 'Growth',
+      icon: '🚀',
+      badgeClass: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-500/30'
+    },
+    VALUE: {
+      label: 'Value',
+      icon: '💎',
+      badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30'
+    },
+    CICLICO: {
+      label: 'Ciclico',
+      icon: '🔄',
+      badgeClass: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-500/30'
+    }
+  };
+
+  function isEquityItem(item) {
+    const t = String(item?.type || 'EQUITY').trim().toUpperCase();
+    return t === 'EQUITY' || t === 'STOCK';
+  }
+
+  function renderEquityCategoryBadge(category, source) {
+    if (!category || !EQUITY_STYLE_META[category]) return '';
+    const meta = EQUITY_STYLE_META[category];
+    const srcTag = source === 'MANUAL' ? ' • Man.' : ' • Auto';
+    return `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold border ${meta.badgeClass}" title="Categoria azionaria: ${meta.label}${srcTag}">${meta.icon} ${meta.label}</span>`;
+  }
+
+  function renderEquityCategorySelect(item) {
+    if (!isEquityItem(item)) {
+      return '<span class="text-[10px] text-gray-400 font-mono">-</span>';
+    }
+    const cat = item.equityCategory || '';
+    const src = item.equityCategorySource === 'MANUAL' ? 'Manuale' : 'Auto';
+    const meta = EQUITY_STYLE_META[cat] || { badgeClass: 'bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300 border-gray-300 dark:border-white/15', icon: '•', label: 'Auto' };
+    const titleText = `Categoria: ${meta.label} (${src})${item.equityCategoryReason ? ' — ' + item.equityCategoryReason : ''}`;
+
+    return `
+      <select data-action="category-select" data-ticker="${escapeHtml(item.ticker)}"
+        onclick="event.stopPropagation()"
+        title="${escapeHtml(titleText)}"
+        class="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border cursor-pointer focus:outline-none focus:ring-1 focus:ring-emerald-500 ${meta.badgeClass}">
+        <option value="DIFENSIVO" ${cat === 'DIFENSIVO' ? 'selected' : ''}>🛡️ Difensivo${cat === 'DIFENSIVO' && item.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
+        <option value="GROWTH" ${cat === 'GROWTH' ? 'selected' : ''}>🚀 Growth${cat === 'GROWTH' && item.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
+        <option value="VALUE" ${cat === 'VALUE' ? 'selected' : ''}>💎 Value${cat === 'VALUE' && item.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
+        <option value="CICLICO" ${cat === 'CICLICO' ? 'selected' : ''}>🔄 Ciclico${cat === 'CICLICO' && item.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
+        <option value="AUTO">🤖 Ricalcola Auto</option>
+      </select>
+    `;
+  }
+
+  async function updateAssetEquityCategory(ticker, categoryValue) {
+    if (!ticker || !categoryValue) return;
+    const cleanTicker = ticker.toUpperCase();
+    try {
+      const res = await fetch(`/api/analysis/${encodeURIComponent(cleanTicker)}/category`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ equityCategory: categoryValue })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Errore aggiornamento categoria');
+      }
+      const item = allAssets.find(x => x.ticker.toUpperCase() === cleanTicker);
+      if (item) {
+        item.equityCategory = data.equityCategory;
+        item.equityCategorySource = data.equityCategorySource;
+        item.equityCategoryReason = data.equityCategoryReason;
+      }
+      updateCategoryFilterCounts();
+      renderDesktopTable();
+      renderMobileList();
+      if (typeof window.showToast === 'function') {
+        const meta = EQUITY_STYLE_META[data.equityCategory];
+        const lbl = meta ? `${meta.icon} ${meta.label}` : (data.equityCategory || '-');
+        window.showToast(`${cleanTicker}: categoria ${lbl} (${data.equityCategorySource === 'MANUAL' ? 'Manuale' : 'Auto'})`);
+      }
+    } catch (err) {
+      alert(`Impossibile aggiornare categoria per ${cleanTicker}: ${err.message}`);
+      renderDesktopTable();
+      renderMobileList();
+    }
+  }
+
+  function updateCategoryFilterCounts() {
+    const counts = {
+      DIFENSIVO: allAssets.filter(x => x.equityCategory === 'DIFENSIVO').length,
+      GROWTH: allAssets.filter(x => x.equityCategory === 'GROWTH').length,
+      VALUE: allAssets.filter(x => x.equityCategory === 'VALUE').length,
+      CICLICO: allAssets.filter(x => x.equityCategory === 'CICLICO').length
+    };
+    if (document.getElementById('countCatDifensivo')) document.getElementById('countCatDifensivo').textContent = counts.DIFENSIVO;
+    if (document.getElementById('countCatGrowth')) document.getElementById('countCatGrowth').textContent = counts.GROWTH;
+    if (document.getElementById('countCatValue')) document.getElementById('countCatValue').textContent = counts.VALUE;
+    if (document.getElementById('countCatCiclico')) document.getElementById('countCatCiclico').textContent = counts.CICLICO;
+    if (document.getElementById('mCountCatDifensivo')) document.getElementById('mCountCatDifensivo').textContent = counts.DIFENSIVO;
+    if (document.getElementById('mCountCatGrowth')) document.getElementById('mCountCatGrowth').textContent = counts.GROWTH;
+    if (document.getElementById('mCountCatValue')) document.getElementById('mCountCatValue').textContent = counts.VALUE;
+    if (document.getElementById('mCountCatCiclico')) document.getElementById('mCountCatCiclico').textContent = counts.CICLICO;
+  }
 
   const MARKET_GROUPS = [
     {
@@ -539,6 +649,11 @@
         return false;
       }
 
+      // 1c. Equity style category filter (DIFENSIVO / GROWTH / VALUE / CICLICO)
+      if (activeCategoryFilter !== 'all' && item.equityCategory !== activeCategoryFilter) {
+        return false;
+      }
+
       // 2. Search query
       if (searchQuery) {
         const q = searchQuery.toLowerCase();
@@ -612,6 +727,8 @@
       if (document.getElementById('mCountMarketEurope')) document.getElementById('mCountMarketEurope').textContent = europeCount;
       if (document.getElementById('mCountMarketUsaOther')) document.getElementById('mCountMarketUsaOther').textContent = usaOtherCount;
 
+      updateCategoryFilterCounts();
+
       if (mTotalCount) mTotalCount.textContent = `${allAssets.length} titoli (${openCount} open, ${closeCount} close)`;
 
       // Render view
@@ -674,6 +791,7 @@
           ${renderEyeIcon(a.isMonitored, a.ticker)}
         </td>
         <td class="px-2.5 py-1.5 whitespace-nowrap">${originBadge}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap" onclick="event.stopPropagation()">${renderEquityCategorySelect(a)}</td>
         <td class="px-2.5 py-1.5 whitespace-nowrap text-right font-bold text-xs text-gray-900 dark:text-white font-mono">
           <div>${fmtPrice(a.currentPrice, cur)}</div>
           ${(a.preMarketPrice && Number(a.preMarketPrice) > 0) ? `
@@ -731,7 +849,7 @@
     if (items.length === 0) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="14" class="px-6 py-10 text-center text-gray-400 font-mono text-xs">
+          <td colspan="15" class="px-6 py-10 text-center text-gray-400 font-mono text-xs">
             Nessun titolo azionario trovato per i filtri selezionati.
           </td>
         </tr>
@@ -745,7 +863,7 @@
       const countText = `${group.items.length} titol${group.items.length === 1 ? 'o' : 'i'}`;
       const headerRow = `
         <tr data-market-group="${group.key}" class="${group.rowBgClass} cursor-pointer select-none transition">
-          <td colspan="14" class="px-3 py-1.5">
+          <td colspan="15" class="px-3 py-1.5">
             <div class="flex items-center justify-between">
               <div class="flex items-center space-x-2">
                 <span class="text-sm leading-none">${group.flag}</span>
@@ -793,6 +911,14 @@
         else if (action === 'fundamentals') openFundamentalsModal(ticker);
         else if (action === 'targets') openEditTargetsModal(ticker);
         else if (action === 'delete') removeWatchlistAsset(ticker);
+      });
+    });
+
+    tbody.querySelectorAll('select[data-action="category-select"]').forEach(sel => {
+      sel.addEventListener('change', (e) => {
+        e.stopPropagation();
+        const ticker = sel.getAttribute('data-ticker');
+        if (ticker) updateAssetEquityCategory(ticker, sel.value);
       });
     });
   }
@@ -863,6 +989,7 @@
         <!-- Line 3: SL & TP & Alert Levels & Action Buttons -->
         <div class="flex items-center justify-between pt-0.5 text-[10px] font-mono border-t border-gray-100 dark:border-white/5 gap-1" onclick="event.stopPropagation()">
           <div class="flex items-center flex-wrap gap-1">
+            ${renderEquityCategorySelect(a)}
             ${alertStatusBadge}
             ${slStatusBadge || '<span class="text-gray-500 text-[9px]">SL: -</span>'}
             ${tpStatusBadge || '<span class="text-gray-500 text-[9px]">TP: -</span>'}
@@ -958,6 +1085,14 @@
         else if (action === 'delete') removeWatchlistAsset(ticker);
       });
     });
+
+    container.querySelectorAll('select[data-action="category-select"]').forEach(sel => {
+      sel.addEventListener('change', (e) => {
+        e.stopPropagation();
+        const ticker = sel.getAttribute('data-ticker');
+        if (ticker) updateAssetEquityCategory(ticker, sel.value);
+      });
+    });
   }
 
   // Open Fundamentals Modal Dialog
@@ -1025,6 +1160,10 @@
         originBadgeHtml = `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-500/30">WATCHLIST</span>`;
       }
 
+      const styleBadgeHtml = assetInfo.equityCategory
+        ? `<span>•</span>${renderEquityCategoryBadge(assetInfo.equityCategory, assetInfo.equityCategorySource)}`
+        : '';
+
       modalSubtitle.innerHTML = `
         <span>${f.sector || 'N/D'}</span>
         <span>•</span>
@@ -1032,6 +1171,7 @@
         ${f.country ? `<span>•</span><span>${f.country}</span>` : ''}
         <span>•</span>
         ${originBadgeHtml}
+        ${styleBadgeHtml}
       `;
 
       if (modalSource) {
@@ -2026,6 +2166,7 @@
     const alertTypeInput = document.getElementById('editAlertTypeInput');
     const alertPriceInput = document.getElementById('editAlertPriceInput');
     const analysisUrlInput = document.getElementById('editAnalysisUrlInput');
+    const equityCatInput = document.getElementById('editEquityCategoryInput');
     const notesInput = document.getElementById('editNotesInput');
 
     if (tickerEl) tickerEl.textContent = ticker;
@@ -2035,6 +2176,11 @@
     if (alertTypeInput) alertTypeInput.value = asset && asset.alertType ? asset.alertType : '';
     if (alertPriceInput) alertPriceInput.value = asset && asset.alertPrice !== null && asset.alertPrice !== undefined ? asset.alertPrice : '';
     if (analysisUrlInput) analysisUrlInput.value = asset && asset.analysisUrl ? asset.analysisUrl : '';
+    if (equityCatInput) {
+      equityCatInput.value = (asset && asset.equityCategorySource === 'MANUAL' && asset.equityCategory)
+        ? asset.equityCategory
+        : 'AUTO';
+    }
     if (notesInput) notesInput.value = asset && asset.notes ? asset.notes : '';
 
     modal.showModal();
@@ -2430,6 +2576,7 @@
         const alertType = document.getElementById('addAlertTypeInput')?.value || null;
         const alertPrice = document.getElementById('addAlertPriceInput')?.value || null;
         const analysisUrl = document.getElementById('addAnalysisUrlInput')?.value.trim() || null;
+        const equityCategory = document.getElementById('addEquityCategoryInput')?.value || 'AUTO';
         const notes = document.getElementById('addNotesInput')?.value.trim();
 
         if (!ticker) return;
@@ -2441,7 +2588,7 @@
           const res = await fetch('/api/analysis/watchlist', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ticker, name, stopLoss, takeProfit, alertType, alertPrice, analysisUrl, notes })
+            body: JSON.stringify({ ticker, name, stopLoss, takeProfit, alertType, alertPrice, analysisUrl, equityCategory, notes })
           });
           const data = await res.json();
 
@@ -2474,6 +2621,7 @@
         const alertType = document.getElementById('editAlertTypeInput')?.value || null;
         const alertPrice = document.getElementById('editAlertPriceInput')?.value || null;
         const analysisUrl = document.getElementById('editAnalysisUrlInput')?.value.trim() || null;
+        const equityCategory = document.getElementById('editEquityCategoryInput')?.value || 'AUTO';
         const notes = document.getElementById('editNotesInput')?.value.trim();
 
         try {
@@ -2485,6 +2633,11 @@
           const data = await res.json();
 
           if (res.ok && data.success) {
+            await fetch(`/api/analysis/${encodeURIComponent(currentTargetTicker)}/category`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ equityCategory })
+            });
             document.getElementById('editTargetsModal')?.close();
             await loadAnalysisData();
           } else {
@@ -2641,6 +2794,36 @@
             b.className = 'm-market-btn px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-white';
           } else {
             b.className = 'm-market-btn px-2 py-0.5 rounded text-[10px] font-bold bg-gray-200 dark:bg-white/10 text-gray-700 dark:text-gray-300';
+          }
+        });
+        renderMobileList();
+      });
+    });
+
+    // Equity Style Category Filter Buttons (Desktop)
+    document.querySelectorAll('.analysis-category-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeCategoryFilter = btn.getAttribute('data-category') || 'all';
+        document.querySelectorAll('.analysis-category-btn').forEach(b => {
+          if (b === btn) {
+            b.className = 'analysis-category-btn px-2 py-1 rounded-lg bg-slate-700 text-white font-semibold text-[11px] transition';
+          } else {
+            b.className = 'analysis-category-btn px-2 py-1 rounded-lg bg-gray-200/70 dark:bg-white/5 hover:bg-gray-300 dark:hover:bg-white/10 text-gray-700 dark:text-gray-300 font-semibold text-[11px] transition';
+          }
+        });
+        renderDesktopTable();
+      });
+    });
+
+    // Equity Style Category Filter Buttons (Mobile)
+    document.querySelectorAll('.m-category-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        activeCategoryFilter = btn.getAttribute('data-m-category') || 'all';
+        document.querySelectorAll('.m-category-btn').forEach(b => {
+          if (b === btn) {
+            b.className = 'm-category-btn px-2 py-0.5 rounded text-[10px] font-bold bg-slate-700 text-white';
+          } else {
+            b.className = 'm-category-btn px-2 py-0.5 rounded text-[10px] font-bold bg-gray-200 dark:bg-white/10 text-gray-700 dark:text-gray-300';
           }
         });
         renderMobileList();

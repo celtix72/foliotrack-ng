@@ -254,6 +254,43 @@ const TRANSACTION_TYPES = [
 
 const RISK_CATEGORIES = ['LOW', 'MEDIUM', 'HIGH'];
 
+const EQUITY_STYLE_CATEGORIES = ['DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO'];
+
+/**
+ * Normalizes an equity style category string into one of:
+ * 'DIFENSIVO' | 'GROWTH' | 'VALUE' | 'CICLICO' | null
+ *
+ * @param {string} [val]
+ * @returns {'DIFENSIVO'|'GROWTH'|'VALUE'|'CICLICO'|null}
+ */
+function normalizeEquityStyleCategory(val) {
+  if (!val) return null;
+  const clean = String(val).trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (['DIFENSIVO', 'DIFENSIVI', 'DEFENSIVE', 'DEFENSIVO'].includes(clean)) return 'DIFENSIVO';
+  if (['GROWTH', 'CRESCITA'].includes(clean)) return 'GROWTH';
+  if (['VALUE', 'VALORE'].includes(clean)) return 'VALUE';
+  if (['CICLICO', 'CICLICI', 'CYCLICAL', 'CYCLICALS'].includes(clean)) return 'CICLICO';
+  return null;
+}
+
+/**
+ * Checks whether an asset represents an individual equity / stock
+ * (excludes ETF, BOND, CRYPTO, COMMODITY, CASH, MUTUAL_FUND and manual non-equity instruments).
+ *
+ * @param {string} [type]
+ * @param {string} [ticker]
+ * @param {string} [name]
+ * @returns {boolean}
+ */
+function isEquityAssetType(type, ticker = '', name = '') {
+  const tick = String(ticker || '').trim().toUpperCase();
+  if (tick === 'CASH' || tick.startsWith('$CASH') || tick === 'EUR' || tick === 'USD') {
+    return false;
+  }
+  const norm = normalizeAssetType(type, ticker, name);
+  return norm === 'EQUITY' || norm === 'STOCK';
+}
+
 const CURRENCIES = ['EUR', 'USD', 'CHF', 'GBP'];
 
 const REGIONS = [
@@ -334,6 +371,9 @@ module.exports = {
   PORTFOLIO_TYPES,
   TRANSACTION_TYPES,
   RISK_CATEGORIES,
+  EQUITY_STYLE_CATEGORIES,
+  normalizeEquityStyleCategory,
+  isEquityAssetType,
   CURRENCIES,
   REGIONS
 };

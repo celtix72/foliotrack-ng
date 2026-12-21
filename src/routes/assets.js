@@ -5,7 +5,10 @@ const {
   GICS_SECTORS,
   ASSET_TYPES,
   MANUAL_ASSET_TYPES,
+  EQUITY_STYLE_CATEGORIES,
   normalizeAssetType,
+  normalizeEquityStyleCategory,
+  isEquityAssetType,
   isManualAssetType,
   getDefaultRiskCategory,
   PORTFOLIO_TYPES,
@@ -13,6 +16,7 @@ const {
   REGIONS,
   CURRENCIES
 } = require('../utils/constants');
+const { resolveEffectiveEquityCategory } = require('../utils/equityStyle');
 const {
   fetchUnifiedQuote,
   fetchUnifiedHistorical,
@@ -37,6 +41,7 @@ router.get('/taxonomy', (req, res) => {
       assetTypes: ASSET_TYPES,
       portfolioTypes: PORTFOLIO_TYPES,
       riskCategories: RISK_CATEGORIES,
+      equityCategories: EQUITY_STYLE_CATEGORIES,
       regions: REGIONS,
       currencies: CURRENCIES,
       dataSources: ['YAHOO', 'BORSA_ITALIANA', 'GOOGLE', 'MANUAL', 'DELISTED']
@@ -50,11 +55,12 @@ router.get('/taxonomy', (req, res) => {
  */
 router.get('/classifications', (req, res) => {
   try {
-    const assets = db.prepare('SELECT ticker, name, type, sector, region, currentPrice FROM assets ORDER BY ticker ASC').all();
+    const assets = db.prepare('SELECT ticker, name, type, sector, region, currentPrice, equityCategory FROM assets ORDER BY ticker ASC').all();
 
     const byType = {};
     const bySector = {};
     const byRegion = {};
+    const byEquityCategory = {};
 
     for (const a of assets) {
       const t = a.type || 'EQUITY';
@@ -72,6 +78,12 @@ router.get('/classifications', (req, res) => {
       if (!byRegion[r]) byRegion[r] = { count: 0, tickers: [] };
       byRegion[r].count++;
       byRegion[r].tickers.push(a.ticker);
+
+      if (isEquityAssetType(t, a.ticker, a.name) && a.equityCategory) {
+        if (!byEquityCategory[a.equityCategory]) byEquityCategory[a.equityCategory] = { count: 0, tickers: [] };
+        byEquityCategory[a.equityCategory].count++;
+        byEquityCategory[a.equityCategory].tickers.push(a.ticker);
+      }
     }
 
     return res.json({
@@ -80,7 +92,8 @@ router.get('/classifications', (req, res) => {
       classifications: {
         byType,
         bySector,
-        byRegion
+        byRegion,
+        byEquityCategory
       }
     });
   } catch (err) {
@@ -280,7 +293,8 @@ router.post('/', (req, res) => {
     stopLoss = null,
     dividendYield = 0.0,
     dataSource = 'YAHOO',
-    pe = null
+    pe = null,
+    equityCategory
   } = req.body || {};
 
   if (!ticker || typeof ticker !== 'string') {
@@ -290,6 +304,32 @@ router.post('/', (req, res) => {
   const cleanTicker = ticker.toUpperCase().trim();
   const cleanName = (name || cleanTicker).trim();
   const cleanType = normalizeAssetType(type, cleanTicker, cleanName);
+  const isEquity = isEquityAssetType(cleanType, cleanTicker, cleanName);
+
+  let nextEquityCategory = null;
+  let nextEquityCategorySource = 'AUTO';
+  if (equityCategory !== undefined && equityCategory !== null && String(equityCategory).trim() !== '' && String(equityCategory).trim().toUpperCase() !== 'AUTO') {
+    const normStyle = normalizeEquityStyleCategory(equityCategory);
+    if (!normStyle) {
+      return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, CICLICO, AUTO.' });
+    }
+    if (!isEquity) {
+      return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Ciclico è consentita solo per asset azionari.' });
+    }
+    nextEquityCategory = normStyle;
+    nextEquityCategorySource = 'MANUAL';
+  } else if (isEquity) {
+    nextEquityCategory = resolveEffectiveEquityCategory({
+      ticker: cleanTicker,
+      name: cleanName,
+      type: cleanType,
+      sector,
+      pe: pe ? Number(pe) : null,
+      dividendYield: Number(dividendYield) || 0.0
+    }).equityCategory;
+    nextEquityCategorySource = 'AUTO';
+  }
+
   const isManualType = isManualAssetType(cleanType, cleanTicker, cleanName);
   const cleanRisk = (riskCategory !== undefined && riskCategory !== null && String(riskCategory).trim() !== '')
     ? String(riskCategory).toUpperCase().trim()
@@ -303,9 +343,9 @@ router.post('/', (req, res) => {
   const stmt = db.prepare(`
     INSERT INTO assets (
       ticker, name, type, exchange, currency, currentPrice,
-      sector, region, country, riskCategory, targetPrice, stopLoss, dividendYield,
+      sector, region, country, equityCategory, equityCategorySource, riskCategory, targetPrice, stopLoss, dividendYield,
       dataSource, pe, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
     ON CONFLICT(ticker) DO UPDATE SET
       name = excluded.name,
       type = excluded.type,
@@ -315,6 +355,16 @@ router.post('/', (req, res) => {
       sector = excluded.sector,
       region = excluded.region,
       country = excluded.country,
+      equityCategory = CASE
+        WHEN excluded.equityCategorySource = 'MANUAL' THEN excluded.equityCategory
+        WHEN assets.equityCategorySource = 'MANUAL' AND excluded.equityCategory IS NOT NULL THEN assets.equityCategory
+        ELSE excluded.equityCategory
+      END,
+      equityCategorySource = CASE
+        WHEN excluded.equityCategorySource = 'MANUAL' THEN 'MANUAL'
+        WHEN assets.equityCategorySource = 'MANUAL' AND excluded.equityCategory IS NOT NULL THEN 'MANUAL'
+        ELSE 'AUTO'
+      END,
       riskCategory = excluded.riskCategory,
       targetPrice = excluded.targetPrice,
       stopLoss = excluded.stopLoss,
@@ -334,6 +384,8 @@ router.post('/', (req, res) => {
     sector,
     region,
     country,
+    nextEquityCategory,
+    nextEquityCategorySource,
     cleanRisk,
     targetPrice ? Number(targetPrice) : null,
     stopLoss ? Number(stopLoss) : null,
@@ -384,11 +436,13 @@ router.put('/:ticker', (req, res) => {
     stopLoss,
     dividendYield,
     dataSource,
-    pe
+    pe,
+    equityCategory
   } = req.body || {};
 
   const cleanName = name !== undefined ? String(name).trim() : existing.name;
   const cleanType = type !== undefined ? normalizeAssetType(type, ticker, cleanName) : existing.type;
+  const isEquity = isEquityAssetType(cleanType, ticker, cleanName);
   const isManualType = isManualAssetType(cleanType, ticker, cleanName);
   const cleanExchange = exchange !== undefined ? String(exchange).trim() : existing.exchange;
   const cleanCurrency = currency !== undefined ? String(currency).toUpperCase() : existing.currency;
@@ -405,6 +459,31 @@ router.put('/:ticker', (req, res) => {
   const cleanStop = stopLoss !== undefined ? (stopLoss ? Number(stopLoss) : null) : existing.stopLoss;
   const cleanDiv = dividendYield !== undefined ? Number(dividendYield) || 0.0 : existing.dividendYield;
   const cleanPe = pe !== undefined ? (pe ? Number(pe) : null) : existing.pe;
+
+  let nextEqCat = isEquity ? existing.equityCategory : null;
+  let nextEqSrc = isEquity ? (existing.equityCategorySource || 'AUTO') : 'AUTO';
+
+  if (equityCategory !== undefined) {
+    const rawCat = equityCategory === null ? '' : String(equityCategory).trim().toUpperCase();
+    if (!rawCat || rawCat === 'AUTO') {
+      nextEqSrc = 'AUTO';
+      nextEqCat = isEquity
+        ? resolveEffectiveEquityCategory({ ...existing, type: cleanType, name: cleanName, sector: cleanSector, pe: cleanPe, dividendYield: cleanDiv, equityCategorySource: 'AUTO' }).equityCategory
+        : null;
+    } else {
+      const normCat = normalizeEquityStyleCategory(rawCat);
+      if (!normCat) {
+        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, CICLICO, AUTO.' });
+      }
+      if (!isEquity) {
+        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Ciclico è consentita solo per asset azionari.' });
+      }
+      nextEqCat = normCat;
+      nextEqSrc = 'MANUAL';
+    }
+  } else if (isEquity && nextEqSrc !== 'MANUAL') {
+    nextEqCat = resolveEffectiveEquityCategory({ ...existing, type: cleanType, name: cleanName, sector: cleanSector, pe: cleanPe, dividendYield: cleanDiv, equityCategorySource: 'AUTO' }).equityCategory;
+  }
 
   let cleanSource = existing.dataSource || 'YAHOO';
   if (isManualType) {
@@ -427,6 +506,8 @@ router.put('/:ticker', (req, res) => {
         sector = ?,
         region = ?,
         country = ?,
+        equityCategory = ?,
+        equityCategorySource = ?,
         riskCategory = ?,
         targetPrice = ?,
         stopLoss = ?,
@@ -448,6 +529,8 @@ router.put('/:ticker', (req, res) => {
     cleanSector,
     cleanRegion,
     cleanCountry,
+    nextEqCat,
+    nextEqSrc,
     cleanRisk,
     cleanTarget,
     cleanStop,
@@ -472,11 +555,11 @@ router.put('/:ticker', (req, res) => {
 
 /**
  * PUT /api/assets/:ticker/classification
- * Rapidly updates type, sector, and region for an asset.
+ * Rapidly updates type, sector, region, and equityCategory (for EQUITY assets) for an asset.
  */
 router.put('/:ticker/classification', (req, res) => {
   const ticker = req.params.ticker.toUpperCase().trim();
-  const { type, sector, region } = req.body || {};
+  const { type, sector, region, equityCategory } = req.body || {};
 
   const existing = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(ticker);
   if (!existing) {
@@ -487,16 +570,52 @@ router.put('/:ticker/classification', (req, res) => {
   const cleanSector = sector !== undefined ? String(sector) : existing.sector;
   const cleanRegion = region !== undefined ? String(region) : existing.region;
   const isManualType = isManualAssetType(cleanType, ticker, existing.name);
+  const isEquity = isEquityAssetType(cleanType, ticker, existing.name);
+
+  let nextEqCat = isEquity ? existing.equityCategory : null;
+  let nextEqSrc = isEquity ? (existing.equityCategorySource || 'AUTO') : 'AUTO';
+
+  if (equityCategory !== undefined) {
+    const rawCat = equityCategory === null ? '' : String(equityCategory).trim().toUpperCase();
+    if (!rawCat || rawCat === 'AUTO') {
+      nextEqSrc = 'AUTO';
+      let cachedFund = null;
+      try {
+        const fRow = db.prepare('SELECT data FROM analysis_fundamentals_cache WHERE ticker = ?').get(ticker);
+        if (fRow?.data) cachedFund = JSON.parse(fRow.data);
+      } catch {}
+      nextEqCat = isEquity
+        ? resolveEffectiveEquityCategory({ ...existing, type: cleanType, sector: cleanSector, equityCategorySource: 'AUTO' }, cachedFund).equityCategory
+        : null;
+    } else {
+      const normCat = normalizeEquityStyleCategory(rawCat);
+      if (!normCat) {
+        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, CICLICO, AUTO.' });
+      }
+      if (!isEquity) {
+        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Ciclico è consentita solo per asset azionari.' });
+      }
+      nextEqCat = normCat;
+      nextEqSrc = 'MANUAL';
+    }
+  } else if (!isEquity) {
+    nextEqCat = null;
+    nextEqSrc = 'AUTO';
+  } else if (nextEqSrc !== 'MANUAL' || !nextEqCat) {
+    nextEqCat = resolveEffectiveEquityCategory({ ...existing, type: cleanType, sector: cleanSector, equityCategorySource: 'AUTO' }).equityCategory;
+  }
 
   db.prepare(`
     UPDATE assets
     SET type = ?,
         sector = ?,
         region = ?,
+        equityCategory = ?,
+        equityCategorySource = ?,
         dataSource = CASE WHEN ? THEN 'MANUAL' ELSE dataSource END,
         updatedAt = datetime('now')
     WHERE ticker = ?
-  `).run(cleanType, cleanSector, cleanRegion, isManualType ? 1 : 0, ticker);
+  `).run(cleanType, cleanSector, cleanRegion, nextEqCat, nextEqSrc, isManualType ? 1 : 0, ticker);
 
   const updated = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(ticker);
   return res.json({

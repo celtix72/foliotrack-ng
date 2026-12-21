@@ -155,6 +155,12 @@
                     <span class="sort-icon text-gray-400 text-[10px]"></span>
                   </div>
                 </th>
+                <th class="px-3 py-2 cursor-pointer select-none hover:text-emerald-600 dark:hover:text-emerald-400 transition" data-holding-sort="equityCategory" title="Solo per azioni: Difensivo, Growth, Value, Ciclico">
+                  <div class="inline-flex items-center space-x-1">
+                    <span>Cat. Az.</span>
+                    <span class="sort-icon text-gray-400 text-[10px]"></span>
+                  </div>
+                </th>
                 <th class="px-3 py-2 cursor-pointer select-none hover:text-emerald-600 dark:hover:text-emerald-400 transition" data-holding-sort="sector">
                   <div class="inline-flex items-center space-x-1">
                     <span>Settore GICS</span>
@@ -207,7 +213,7 @@
             </thead>
             <tbody id="holdingsTbody" class="divide-y divide-gray-200/50 dark:divide-white/5 tabular-nums">
               <tr>
-                <td colspan="10" class="px-6 py-8 text-center text-gray-400">Caricamento posizioni in corso...</td>
+                <td colspan="11" class="px-6 py-8 text-center text-gray-400">Caricamento posizioni in corso...</td>
               </tr>
             </tbody>
           </table>
@@ -342,7 +348,7 @@
   <script src="/header_indices.js"></script>
   <script src="/transaction_modal.js?v=20261221_02"></script>
   <script src="/bulk_import.js"></script>
-  <script src="/asset_drawer.js?v=20261114_01"></script>
+  <script src="/asset_drawer.js?v=20261221_03"></script>
 
   <script>
     const pathParts = window.location.pathname.split('/');
@@ -546,12 +552,40 @@
       if (badge) badge.textContent = `${sorted.length} titoli`;
     }
 
+    const EQUITY_STYLE_META = {
+      DIFENSIVO: { label: 'Difensivo', icon: '🛡️', cls: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-500/30' },
+      GROWTH: { label: 'Growth', icon: '🚀', cls: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-500/30' },
+      VALUE: { label: 'Value', icon: '💎', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30' },
+      CICLICO: { label: 'Ciclico', icon: '🔄', cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-500/30' }
+    };
+
+    function renderHoldingCategoryCell(h) {
+      const t = String(h.type || '').toUpperCase().trim();
+      if (t !== 'EQUITY' && t !== 'STOCK') {
+        return '<span class="text-gray-400 font-mono text-[11px]">-</span>';
+      }
+      const cat = h.equityCategory || '';
+      const src = h.equityCategorySource === 'MANUAL' ? 'Manuale' : 'Auto';
+      const meta = EQUITY_STYLE_META[cat] || { label: 'Auto', icon: '•', cls: 'bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300 border-gray-300 dark:border-white/15' };
+      return `
+        <select data-holding-eq-cat="${h.ticker}" onclick="event.stopPropagation()"
+          title="Categoria Azionaria (${src}) - clicca per cambiare"
+          class="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border cursor-pointer focus:outline-none focus:ring-1 focus:ring-emerald-500 ${meta.cls}">
+          <option value="DIFENSIVO" ${cat === 'DIFENSIVO' ? 'selected' : ''}>🛡️ Difensivo${cat === 'DIFENSIVO' && h.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
+          <option value="GROWTH" ${cat === 'GROWTH' ? 'selected' : ''}>🚀 Growth${cat === 'GROWTH' && h.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
+          <option value="VALUE" ${cat === 'VALUE' ? 'selected' : ''}>💎 Value${cat === 'VALUE' && h.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
+          <option value="CICLICO" ${cat === 'CICLICO' ? 'selected' : ''}>🔄 Ciclico${cat === 'CICLICO' && h.equityCategorySource === 'AUTO' ? ' (A)' : ''}</option>
+          <option value="AUTO">🤖 Auto</option>
+        </select>
+      `;
+    }
+
     function renderHoldingsTable(holdings) {
       const tbody = document.getElementById('holdingsTbody');
       if (!holdings || holdings.length === 0) {
         tbody.innerHTML = `
           <tr>
-            <td colspan="10" class="px-6 py-10 text-center text-gray-400 font-mono">
+            <td colspan="11" class="px-6 py-10 text-center text-gray-400 font-mono">
               Nessuna posizione aperta. Clicca su "+ Nuovo Movimento" o "Importa CSV" per iniziare.
             </td>
           </tr>
@@ -580,6 +614,9 @@
               <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-gray-100 dark:bg-white/5 text-gray-600 dark:text-gray-300">
                 ${h.type || 'EQUITY'}
               </span>
+            </td>
+            <td class="px-3 py-1.5 whitespace-nowrap" onclick="event.stopPropagation()">
+              ${renderHoldingCategoryCell(h)}
             </td>
             <td class="px-3 py-1.5 whitespace-nowrap text-gray-500 font-sans text-xs">
               ${h.sector || 'Unclassified'}
@@ -614,11 +651,33 @@
 
       // Add click listeners to rows to open drawer
       document.querySelectorAll('#holdingsTbody tr[data-holding-idx]').forEach(tr => {
-        tr.addEventListener('click', () => {
+        tr.addEventListener('click', (e) => {
+          if (e.target.closest('select[data-holding-eq-cat]')) return;
           const idx = parseInt(tr.getAttribute('data-holding-idx'), 10);
           const holding = holdings[idx];
           if (holding && window.AssetDrawer) {
             window.AssetDrawer.open(holding, portfolioId);
+          }
+        });
+      });
+
+      document.querySelectorAll('#holdingsTbody select[data-holding-eq-cat]').forEach(sel => {
+        sel.addEventListener('change', async (e) => {
+          e.stopPropagation();
+          const ticker = sel.getAttribute('data-holding-eq-cat');
+          if (!ticker) return;
+          try {
+            const res = await fetch(`/api/assets/${encodeURIComponent(ticker)}/classification`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ equityCategory: sel.value })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) throw new Error(data.error || 'Errore aggiornamento');
+            await loadPortfolioDetail();
+          } catch (err) {
+            alert('Errore aggiornamento categoria: ' + err.message);
+            await loadPortfolioDetail();
           }
         });
       });

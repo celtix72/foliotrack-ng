@@ -113,6 +113,8 @@
                   <span id="drawerAssetTypeBadge" class="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 uppercase">
                     EQUITY
                   </span>
+                  <span id="drawerEquityCategoryBadge" class="hidden px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border">
+                  </span>
                   <span id="drawerRiskBadge" class="hidden px-1.5 py-0.5 rounded text-[10px] font-bold font-mono">
                   </span>
                   <span id="drawerCurrencyBadge" class="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
@@ -361,6 +363,19 @@
                   <div class="p-1.5 rounded-md bg-white dark:bg-white/[0.03] border border-gray-100 dark:border-white/5">
                     <span class="text-gray-400 block text-[9px]">DIV. YIELD</span>
                     <strong id="drawerDivYield" class="text-gray-900 dark:text-white block truncate">0,0%</strong>
+                  </div>
+                  <div id="drawerEquityCategoryWrap" class="hidden p-1.5 rounded-md bg-white dark:bg-white/[0.03] border border-gray-100 dark:border-white/5 col-span-2">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-gray-400 text-[9px] shrink-0">CAT. AZIONARIA</span>
+                      <span id="drawerEquityCategorySource" class="text-[9px] text-gray-400">Auto</span>
+                    </div>
+                    <select id="drawerEquityCategorySelect" class="mt-1 w-full px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#141416] text-gray-900 dark:text-white text-[11px] font-bold font-mono focus:outline-none focus:ring-1 focus:ring-emerald-500">
+                      <option value="DIFENSIVO">🛡️ Difensivo</option>
+                      <option value="GROWTH">🚀 Growth</option>
+                      <option value="VALUE">💎 Value</option>
+                      <option value="CICLICO">🔄 Ciclico</option>
+                      <option value="AUTO">🤖 Ricalcola Automaticamente</option>
+                    </select>
                   </div>
                 </div>
               </div>
@@ -983,6 +998,34 @@
       if (e.target.id === 'asset-drawer-backdrop') close();
     });
 
+    const eqCatSelect = document.getElementById('drawerEquityCategorySelect');
+    if (eqCatSelect) {
+      eqCatSelect.addEventListener('change', async (e) => {
+        if (!currentAssetData || !currentAssetData.ticker) return;
+        const ticker = currentAssetData.ticker;
+        const nextVal = e.target.value;
+        try {
+          const res = await fetch(`/api/assets/${encodeURIComponent(ticker)}/classification`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ equityCategory: nextVal })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success || !data.asset) {
+            throw new Error(data.error || 'Errore aggiornamento categoria');
+          }
+          currentAssetData.equityCategory = data.asset.equityCategory;
+          currentAssetData.equityCategorySource = data.asset.equityCategorySource;
+          updateDrawerEquityCategoryUI(currentAssetData);
+          if (typeof window.loadPortfolioDetail === 'function') window.loadPortfolioDetail();
+          if (typeof window.refreshDashboard === 'function') window.refreshDashboard();
+        } catch (err) {
+          alert('Impossibile aggiornare categoria azionaria: ' + err.message);
+          updateDrawerEquityCategoryUI(currentAssetData);
+        }
+      });
+    }
+
     // Range selector
     document.getElementById('chartRangeButtons').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-range]');
@@ -1048,6 +1091,43 @@
     }
   }
 
+  const DRAWER_EQUITY_STYLE_META = {
+    DIFENSIVO: { text: '🛡️ Difensivo', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-500/30' },
+    GROWTH: { text: '🚀 Growth', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-500/30' },
+    VALUE: { text: '💎 Value', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30' },
+    CICLICO: { text: '🔄 Ciclico', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-500/30' }
+  };
+
+  function updateDrawerEquityCategoryUI(holding) {
+    const badge = document.getElementById('drawerEquityCategoryBadge');
+    const wrap = document.getElementById('drawerEquityCategoryWrap');
+    const sel = document.getElementById('drawerEquityCategorySelect');
+    const srcEl = document.getElementById('drawerEquityCategorySource');
+    const normT = String(holding?.type || '').toUpperCase().trim();
+    const isEquity = normT === 'EQUITY' || normT === 'STOCK';
+
+    if (!isEquity) {
+      if (badge) badge.classList.add('hidden');
+      if (wrap) wrap.classList.add('hidden');
+      return;
+    }
+
+    const cat = holding.equityCategory || '';
+    const src = holding.equityCategorySource === 'MANUAL' ? 'Manuale' : 'Auto';
+    if (badge) {
+      const meta = DRAWER_EQUITY_STYLE_META[cat];
+      if (meta) {
+        badge.textContent = meta.text;
+        badge.className = meta.cls;
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+    if (wrap) wrap.classList.remove('hidden');
+    if (srcEl) srcEl.textContent = src;
+    if (sel && cat) sel.value = cat;
+  }
+
   function open(holding, portfolioId = null) {
     if (!holding || !holding.ticker) return;
 
@@ -1079,6 +1159,7 @@
       typeBadgeText = 'Fondo Pensione';
     }
     document.getElementById('drawerAssetTypeBadge').textContent = typeBadgeText;
+    updateDrawerEquityCategoryUI(holding);
 
     const riskBadge = document.getElementById('drawerRiskBadge');
     if (riskBadge) {
@@ -1331,6 +1412,11 @@
           if (a.dividendYield) document.getElementById('drawerDivYield').textContent = fmtPercent(a.dividendYield);
           if (a.sector) document.getElementById('drawerSector').textContent = a.sector;
           if (a.country || a.region) document.getElementById('drawerRegion').textContent = a.country || a.region;
+          if (a.equityCategory !== undefined) {
+            currentAssetData.equityCategory = a.equityCategory;
+            currentAssetData.equityCategorySource = a.equityCategorySource || 'AUTO';
+            updateDrawerEquityCategoryUI(currentAssetData);
+          }
 
           const pmPrice = Number(a.preMarketPrice) || 0;
           if (pmPrice > 0) {

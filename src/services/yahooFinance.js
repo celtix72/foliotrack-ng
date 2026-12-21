@@ -880,14 +880,38 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
     region = norm.region;
   }
 
+  const { isEquityAssetType, classifyEquityStyleCategory } = require('../utils/equityStyle');
+
   // Update in database if dbInstance is provided
+  let equityCategory = null;
+  if (isEquityAssetType(existingAsset?.type || 'EQUITY', cleanSymbol, existingAsset?.name)) {
+    if (existingAsset?.equityCategorySource === 'MANUAL' && existingAsset?.equityCategory) {
+      equityCategory = existingAsset.equityCategory;
+    } else {
+      equityCategory = classifyEquityStyleCategory({
+        type: existingAsset?.type || 'EQUITY',
+        ticker: cleanSymbol,
+        name: existingAsset?.name || cleanSymbol,
+        sector,
+        pe: existingAsset?.pe,
+        forwardPE: existingAsset?.forwardPE,
+        beta: existingAsset?.beta,
+        dividendYield: existingAsset?.dividendYield
+      }).category;
+    }
+  }
+
   if (dbInstance && (existingAsset?.id || cleanSymbol)) {
     try {
       dbInstance.prepare(`
         UPDATE assets
-        SET sector = ?, region = ?, country = ?, updatedAt = datetime('now')
+        SET sector = ?,
+            region = ?,
+            country = ?,
+            equityCategory = CASE WHEN equityCategorySource = 'MANUAL' AND equityCategory IS NOT NULL THEN equityCategory ELSE ? END,
+            updatedAt = datetime('now')
         WHERE ticker = ? OR id = ?
-      `).run(sector, region, country, cleanSymbol, existingAsset?.id || -1);
+      `).run(sector, region, country, equityCategory, cleanSymbol, existingAsset?.id || -1);
     } catch (dbErr) {
       console.warn('[Enrichment DB Update Error]:', dbErr.message);
     }
@@ -897,7 +921,8 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
     ticker: cleanSymbol,
     sector,
     region,
-    country
+    country,
+    equityCategory
   };
 }
 

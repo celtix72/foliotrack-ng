@@ -10,6 +10,12 @@ const {
   sanitizeAnalysisUrl,
   evaluateWatchlistAlertTrigger
 } = require('../utils/watchlistAlerts');
+const {
+  EQUITY_STYLE_CATEGORIES,
+  normalizeEquityStyleCategory,
+  isEquityAssetType,
+  resolveEffectiveEquityCategory
+} = require('../utils/equityStyle');
 
 router.use(requireAuth);
 
@@ -90,6 +96,13 @@ router.get('/', async (req, res) => {
         COALESCE(MAX(a.currency), 'USD') as currency,
         MAX(a.country) as country,
         MAX(a.region) as region,
+        MAX(a.sector) as sector,
+        MAX(a.pe) as pe,
+        MAX(a.forwardPE) as forwardPE,
+        MAX(a.beta) as beta,
+        MAX(a.dividendYield) as dividendYield,
+        MAX(a.equityCategory) as equityCategory,
+        MAX(a.equityCategorySource) as equityCategorySource,
         MAX(a.previousClose) as previousClose,
         MAX(a.preMarketPrice) as preMarketPrice,
         MAX(a.preMarketChange) as preMarketChange,
@@ -144,6 +157,13 @@ router.get('/', async (req, res) => {
           COALESCE(a.currency, 'EUR') as currency,
           a.country,
           a.region,
+          a.sector,
+          a.pe,
+          a.forwardPE,
+          a.beta,
+          a.dividendYield,
+          a.equityCategory,
+          a.equityCategorySource,
           a.previousClose,
           a.preMarketPrice,
           a.preMarketChange,
@@ -176,6 +196,8 @@ router.get('/', async (req, res) => {
 
     const itemsMap = new Map();
 
+    const persistAutoCatStmt = db.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO' WHERE ticker = ? AND (equityCategorySource IS NULL OR equityCategorySource != 'MANUAL')");
+
     // Add portfolio equities
     // Origin is 'OPEN' if remaining position > 0, or 'CLOSE' if historical trades exist but net position is 0
     for (const eq of portfolioEquities) {
@@ -188,11 +210,30 @@ router.get('/', async (req, res) => {
 
       const resolvedCountry = eq.country || (fund && fund.country && fund.country !== 'N/D' ? fund.country : '') || '';
       const resolvedRegion = eq.region || '';
+      const styleInfo = resolveEffectiveEquityCategory({
+        ticker: sym,
+        name: eq.name,
+        type: eq.type || 'EQUITY',
+        sector: eq.sector,
+        pe: eq.pe,
+        forwardPE: eq.forwardPE,
+        beta: eq.beta,
+        dividendYield: eq.dividendYield,
+        equityCategory: eq.equityCategory,
+        equityCategorySource: eq.equityCategorySource
+      }, fund);
+      if (styleInfo.equityCategory && !eq.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
+        try { persistAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
+      }
 
       itemsMap.set(sym, {
         ticker: sym,
         name: eq.name,
         type: eq.type || 'EQUITY',
+        sector: (fund && fund.sector && fund.sector !== 'N/D') ? fund.sector : (eq.sector || null),
+        equityCategory: styleInfo.equityCategory,
+        equityCategorySource: styleInfo.equityCategorySource,
+        equityCategoryReason: styleInfo.equityCategoryReason,
         currentPrice: Number(eq.currentPrice) || 0.0,
         currency: eq.currency || 'USD',
         country: resolvedCountry || null,
@@ -227,11 +268,30 @@ router.get('/', async (req, res) => {
         const fund = fundamentalsCacheMap.get(sym);
         const resolvedCountry = w.country || (fund && fund.country && fund.country !== 'N/D' ? fund.country : '') || '';
         const resolvedRegion = w.region || '';
+        const styleInfo = resolveEffectiveEquityCategory({
+          ticker: sym,
+          name: w.assetName || w.watchlistName || sym,
+          type: w.type || 'EQUITY',
+          sector: w.sector,
+          pe: w.pe,
+          forwardPE: w.forwardPE,
+          beta: w.beta,
+          dividendYield: w.dividendYield,
+          equityCategory: w.equityCategory,
+          equityCategorySource: w.equityCategorySource
+        }, fund);
+        if (styleInfo.equityCategory && !w.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
+          try { persistAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
+        }
 
         itemsMap.set(sym, {
           ticker: sym,
           name: w.assetName || w.watchlistName || sym,
           type: w.type || 'EQUITY',
+          sector: (fund && fund.sector && fund.sector !== 'N/D') ? fund.sector : (w.sector || null),
+          equityCategory: styleInfo.equityCategory,
+          equityCategorySource: styleInfo.equityCategorySource,
+          equityCategoryReason: styleInfo.equityCategoryReason,
           currentPrice: Number(w.currentPrice) || 0.0,
           currency: w.currency || 'EUR',
           country: resolvedCountry || null,
@@ -326,6 +386,12 @@ router.get('/', async (req, res) => {
       italyCount: assets.filter(x => x.marketArea === 'ITALY').length,
       europeCount: assets.filter(x => x.marketArea === 'EUROPE').length,
       usaOtherCount: assets.filter(x => x.marketArea === 'USA_OTHER').length,
+      categoryCounts: {
+        DIFENSIVO: assets.filter(x => x.equityCategory === 'DIFENSIVO').length,
+        GROWTH: assets.filter(x => x.equityCategory === 'GROWTH').length,
+        VALUE: assets.filter(x => x.equityCategory === 'VALUE').length,
+        CICLICO: assets.filter(x => x.equityCategory === 'CICLICO').length
+      },
       gainers1mCount: assets.filter(x => x.variations['1M'] !== null && x.variations['1M'] > 0).length,
       gainers1yCount: assets.filter(x => x.variations['1Y'] !== null && x.variations['1Y'] > 0).length
     };
@@ -394,6 +460,38 @@ router.get('/:ticker/fundamentals', async (req, res) => {
       } catch (cacheErr) {
         console.warn('[Analysis] Cache save error:', cacheErr.message);
       }
+
+      // Refine automatic equity style classification using newly fetched fundamentals (unless MANUAL override)
+      try {
+        const assetRow = db.prepare('SELECT id, ticker, name, type, sector, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get(ticker);
+        if (assetRow && isEquityAssetType(assetRow.type, assetRow.ticker, assetRow.name) && assetRow.equityCategorySource !== 'MANUAL') {
+          const nextSector = (liveFundamentals.sector && liveFundamentals.sector !== 'N/D')
+            ? yahooFinance.normalizeGicsSector(liveFundamentals.sector, liveFundamentals.industry)
+            : assetRow.sector;
+          const styleInfo = resolveEffectiveEquityCategory({
+            ...assetRow,
+            sector: nextSector,
+            pe: liveFundamentals.trailingPE ?? assetRow.pe,
+            forwardPE: liveFundamentals.forwardPE ?? assetRow.forwardPE,
+            beta: liveFundamentals.beta ?? assetRow.beta,
+            dividendYield: liveFundamentals.dividendYield ?? assetRow.dividendYield
+          }, liveFundamentals);
+          db.prepare(`
+            UPDATE assets
+            SET sector = COALESCE(?, sector),
+                beta = COALESCE(?, beta),
+                equityCategory = COALESCE(?, equityCategory),
+                equityCategorySource = 'AUTO',
+                updatedAt = datetime('now')
+            WHERE id = ?
+          `).run(
+            (nextSector && nextSector !== 'Unclassified') ? nextSector : null,
+            liveFundamentals.beta ?? null,
+            styleInfo.equityCategory,
+            assetRow.id
+          );
+        }
+      } catch {}
 
       return res.json({
         success: true,
@@ -482,7 +580,7 @@ function parseWatchlistAlertPayload(body = {}, currentPrice = null) {
  * Adds or tracks a new stock in the analysis section with optional SL/TP, BUY/SELL alert, notes, and analysis link.
  */
 router.post('/watchlist', async (req, res) => {
-  const { ticker, name, notes } = req.body || {};
+  const { ticker, name, notes, equityCategory } = req.body || {};
   const cleanTicker = (ticker || '').trim().toUpperCase();
 
   if (!cleanTicker) {
@@ -501,6 +599,47 @@ router.post('/watchlist', async (req, res) => {
       } catch (qErr) {
         console.warn('[Analysis Watchlist] Quote lookup warning:', qErr.message);
       }
+    }
+
+    if (!existingAsset) {
+      // Ensure a baseline EQUITY catalog entry exists so category & classification persist
+      try {
+        db.prepare(`
+          INSERT OR IGNORE INTO assets (ticker, name, type, currency, dataSource, updatedAt)
+          VALUES (?, ?, 'EQUITY', 'USD', 'YAHOO', datetime('now'))
+        `).run(cleanTicker, name || cleanTicker);
+        existingAsset = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(cleanTicker);
+      } catch {}
+    }
+
+    const isEquity = isEquityAssetType(existingAsset?.type || 'EQUITY', cleanTicker, name || existingAsset?.name);
+    let resolvedStyle = { equityCategory: null, equityCategorySource: null };
+
+    if (equityCategory !== undefined && equityCategory !== null && String(equityCategory).trim() !== '' && String(equityCategory).trim().toUpperCase() !== 'AUTO') {
+      const normCat = normalizeEquityStyleCategory(equityCategory);
+      if (!normCat) {
+        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, CICLICO, AUTO.' });
+      }
+      if (!isEquity) {
+        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Ciclico è consentita solo per asset azionari.' });
+      }
+      db.prepare(`
+        UPDATE assets
+        SET equityCategory = ?, equityCategorySource = 'MANUAL', updatedAt = datetime('now')
+        WHERE ticker = ?
+      `).run(normCat, cleanTicker);
+      resolvedStyle = { equityCategory: normCat, equityCategorySource: 'MANUAL' };
+    } else if (isEquity && existingAsset && (!existingAsset.sector || existingAsset.sector === 'Unclassified' || !existingAsset.equityCategory)) {
+      try {
+        await yahooFinance.enrichEquityClassification(cleanTicker, existingAsset, db);
+        existingAsset = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(cleanTicker);
+      } catch {}
+      resolvedStyle = resolveEffectiveEquityCategory(existingAsset);
+      if (resolvedStyle.equityCategory && existingAsset && !existingAsset.equityCategory) {
+        db.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO' WHERE ticker = ?").run(resolvedStyle.equityCategory, cleanTicker);
+      }
+    } else if (isEquity && existingAsset) {
+      resolvedStyle = resolveEffectiveEquityCategory(existingAsset);
     }
 
     const parsed = parseWatchlistAlertPayload(req.body || {}, existingAsset?.currentPrice);
@@ -560,7 +699,9 @@ router.post('/watchlist', async (req, res) => {
       alertType: parsed.alertType,
       alertPrice: parsed.alertPrice,
       analysisUrl: parsed.analysisUrl !== undefined ? parsed.analysisUrl : null,
-      notes: cleanNotes
+      notes: cleanNotes,
+      equityCategory: resolvedStyle.equityCategory,
+      equityCategorySource: resolvedStyle.equityCategorySource
     });
   } catch (err) {
     console.error('[Analysis Watchlist Post Error]', err);
@@ -747,6 +888,93 @@ router.put('/:ticker/notes', async (req, res) => {
   } catch (err) {
     console.error('[Analysis Notes PUT Error]', err);
     res.status(500).json({ success: false, error: 'Errore salvataggio nota di investimento: ' + err.message });
+  }
+});
+
+/**
+ * PUT /api/analysis/:ticker/category
+ * Manually sets (or resets to AUTO) the equity style category for an equity asset:
+ * DIFENSIVO | GROWTH | VALUE | CICLICO | AUTO
+ */
+router.put('/:ticker/category', (req, res) => {
+  const ticker = (req.params.ticker || '').trim().toUpperCase();
+  if (!ticker) {
+    return res.status(400).json({ success: false, error: 'Ticker obbligatorio' });
+  }
+
+  const rawCat = req.body?.equityCategory !== undefined ? req.body.equityCategory : req.body?.category;
+  const rawUpper = rawCat === null || rawCat === undefined ? '' : String(rawCat).trim().toUpperCase();
+  if (!rawUpper) {
+    return res.status(400).json({ success: false, error: 'Categoria obbligatoria (DIFENSIVO, GROWTH, VALUE, CICLICO o AUTO).' });
+  }
+
+  try {
+    const db = getDb();
+    let asset = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(ticker);
+    if (!asset) {
+      const watchRow = db.prepare('SELECT name FROM analysis_watchlist WHERE ticker = ?').get(ticker);
+      if (!watchRow) {
+        return res.status(404).json({ success: false, error: `Titolo '${ticker}' non trovato.` });
+      }
+      db.prepare(`
+        INSERT INTO assets (ticker, name, type, currency, dataSource, updatedAt)
+        VALUES (?, ?, 'EQUITY', 'USD', 'YAHOO', datetime('now'))
+      `).run(ticker, watchRow.name || ticker);
+      asset = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(ticker);
+    }
+
+    if (!isEquityAssetType(asset.type, asset.ticker, asset.name)) {
+      return res.status(400).json({
+        success: false,
+        error: 'La categorizzazione Difensivo/Growth/Value/Ciclico è consentita solo per asset azionari.'
+      });
+    }
+
+    let nextCat = null;
+    let nextSource = 'AUTO';
+    let nextReason = null;
+
+    if (rawUpper === 'AUTO') {
+      let cachedFund = null;
+      try {
+        const fRow = db.prepare('SELECT data FROM analysis_fundamentals_cache WHERE ticker = ?').get(ticker);
+        if (fRow?.data) cachedFund = JSON.parse(fRow.data);
+      } catch {}
+      const resolved = resolveEffectiveEquityCategory({ ...asset, equityCategorySource: 'AUTO' }, cachedFund);
+      nextCat = resolved.equityCategory;
+      nextSource = 'AUTO';
+      nextReason = resolved.equityCategoryReason;
+    } else {
+      const normCat = normalizeEquityStyleCategory(rawUpper);
+      if (!normCat) {
+        return res.status(400).json({
+          success: false,
+          error: 'Categoria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, CICLICO, AUTO.'
+        });
+      }
+      nextCat = normCat;
+      nextSource = 'MANUAL';
+      nextReason = 'Impostata manualmente';
+    }
+
+    db.prepare(`
+      UPDATE assets
+      SET equityCategory = ?,
+          equityCategorySource = ?,
+          updatedAt = datetime('now')
+      WHERE ticker = ?
+    `).run(nextCat, nextSource, ticker);
+
+    return res.json({
+      success: true,
+      ticker,
+      equityCategory: nextCat,
+      equityCategorySource: nextSource,
+      equityCategoryReason: nextReason
+    });
+  } catch (err) {
+    console.error('[Analysis Category PUT Error]', err);
+    return res.status(500).json({ success: false, error: 'Errore aggiornamento categoria azionaria: ' + err.message });
   }
 });
 

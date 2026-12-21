@@ -159,7 +159,7 @@
   <script src="/header_indices.js"></script>
   <script src="/transaction_modal.js?v=20261221_02"></script>
   <script src="/bulk_import.js"></script>
-  <script src="/asset_drawer.js?v=20261114_01"></script>
+  <script src="/asset_drawer.js?v=20261221_03"></script>
 
   <script>
     const pathParts = window.location.pathname.split('/');
@@ -306,6 +306,13 @@
       }
     }
 
+    const EQUITY_CAT_BADGES = {
+      DIFENSIVO: { text: '🛡️ Difensivo', cls: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300' },
+      GROWTH: { text: '🚀 Growth', cls: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300' },
+      VALUE: { text: '💎 Value', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' },
+      CICLICO: { text: '🔄 Ciclico', cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300' }
+    };
+
     function renderMobileHoldings(holdings) {
       const container = document.getElementById('mHoldingsContainer');
       if (!holdings || holdings.length === 0) {
@@ -317,13 +324,18 @@
         const pnl = h.unrealizedPnl !== undefined ? h.unrealizedPnl : (h.unrealizedPnL || 0);
         const pnlPct = h.unrealizedPnlPercent !== undefined ? h.unrealizedPnlPercent : (h.unrealizedPnLPercent || 0);
         const pnlBadge = pnl >= 0 ? 'badge-profit' : 'badge-loss';
+        const isEq = (h.type === 'EQUITY' || h.type === 'STOCK');
+        const eqMeta = isEq && h.equityCategory ? EQUITY_CAT_BADGES[h.equityCategory] : null;
+        const eqBadgeHtml = eqMeta
+          ? `<span class="ml-1 text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${eqMeta.cls}">${eqMeta.text}</span>`
+          : '';
 
         return `
           <div class="signature-card p-2.5 space-y-1.5 cursor-pointer active:scale-[0.99] transition" data-m-holding-idx="${idx}">
             <div class="flex items-center justify-between">
               <div>
                 <span class="font-bold text-sm font-mono text-gray-900 dark:text-white">${h.ticker}</span>
-                <span class="ml-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-gray-500">${h.type || 'EQUITY'}</span>
+                <span class="ml-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-gray-500">${h.type || 'EQUITY'}</span>${eqBadgeHtml}
                 <div class="text-[11px] text-gray-500 truncate max-w-[180px]">${h.name || '-'}</div>
               </div>
               <div class="text-right">

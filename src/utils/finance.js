@@ -8,6 +8,7 @@ const {
   getAssetTypeLabel
 } = require('./constants');
 const { resolveAssetTaxInfo } = require('./taxEngine');
+const { resolveEffectiveEquityCategory } = require('./equityStyle');
 
 /**
  * Calculates Extended Internal Rate of Return (XIRR) using the Newton-Raphson method
@@ -719,6 +720,11 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
       const normType = normalizeAssetType(asset.type, ticker, asset.name);
       const macroClass = getMacroAssetClass(normType, ticker, asset.name);
       const isLiq = macroClass === 'LIQUIDITA';
+      const equityStyle = resolveEffectiveEquityCategory({
+        ...asset,
+        type: normType,
+        ticker
+      });
 
       holdings.push({
         ticker,
@@ -794,6 +800,8 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         updatedAt: asset.updatedAt || null,
         quantity: pos.quantity,
         dividendYield: asset.dividendYield || 0.0,
+        equityCategory: equityStyle.equityCategory,
+        equityCategorySource: equityStyle.equityCategorySource,
         riskCategory: (isManualAssetType(normType, ticker, asset.name) && (!asset.riskCategory || asset.riskCategory === 'MEDIUM'))
           ? getDefaultRiskCategory(normType, ticker, asset.name, asset.sector)
           : (asset.riskCategory || getDefaultRiskCategory(normType, ticker, asset.name, asset.sector)),

@@ -196,6 +196,8 @@ function createSchema(database) {
       country TEXT,
       region TEXT,
       sector TEXT,
+      equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO')),
+      equityCategorySource TEXT NOT NULL DEFAULT 'AUTO' CHECK(equityCategorySource IN ('AUTO', 'MANUAL')),
       riskCategory TEXT DEFAULT 'MEDIUM' CHECK(riskCategory IN ('LOW', 'MEDIUM', 'HIGH')),
       targetPrice REAL,
       stopLoss REAL,
@@ -583,6 +585,37 @@ function createSchema(database) {
       WHERE type IN ('DEPOSITO_VINCOLATO', 'BUONO_POSTALE', 'TFR', 'FONDO_PENSIONE', 'CASH')
         AND (riskCategory IS NULL OR riskCategory = 'MEDIUM');
     `);
+  } catch {}
+
+  try { database.exec("ALTER TABLE assets ADD COLUMN equityCategory TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE assets ADD COLUMN equityCategorySource TEXT NOT NULL DEFAULT 'AUTO'"); } catch {}
+
+  // Ensure equityCategory is NULL for non-equity instruments and backfilled automatically for equities
+  try {
+    const { isEquityAssetType, resolveEffectiveEquityCategory } = require('./utils/equityStyle');
+    const allAssets = database.prepare('SELECT id, ticker, name, type, sector, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets').all();
+    const fundMap = new Map();
+    try {
+      const fRows = database.prepare('SELECT ticker, data FROM analysis_fundamentals_cache').all();
+      for (const fr of fRows) {
+        try { fundMap.set(String(fr.ticker || '').toUpperCase(), JSON.parse(fr.data)); } catch {}
+      }
+    } catch {}
+
+    const clearNonEqStmt = database.prepare('UPDATE assets SET equityCategory = NULL WHERE id = ? AND equityCategory IS NOT NULL');
+    const setAutoEqStmt = database.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO' WHERE id = ?");
+
+    for (const a of allAssets) {
+      if (!isEquityAssetType(a.type, a.ticker, a.name)) {
+        clearNonEqStmt.run(a.id);
+      } else if (!a.equityCategory && a.equityCategorySource !== 'MANUAL') {
+        const fund = fundMap.get(String(a.ticker || '').toUpperCase()) || null;
+        const resolved = resolveEffectiveEquityCategory(a, fund);
+        if (resolved.equityCategory) {
+          setAutoEqStmt.run(resolved.equityCategory, a.id);
+        }
+      }
+    }
   } catch {}
 
   seedCurrencies(database);

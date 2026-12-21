@@ -1,0 +1,306 @@
+const { test, describe, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+
+const TEST_DB = path.join(__dirname, 'test_equity_style.db');
+process.env.DB_PATH = TEST_DB;
+process.env.JWT_SECRET = 'test-secret-equity-style-categories-123';
+process.env.ADMIN_USERNAME = 'admin';
+process.env.ADMIN_PASSWORD = 'adminEquityStyle123!';
+
+const { initDb, closeDb, getDb } = require('../src/db');
+const app = require('../src/app');
+const {
+  EQUITY_STYLE_CATEGORIES,
+  normalizeEquityStyleCategory,
+  isEquityAssetType,
+  classifyEquityStyleCategory,
+  resolveEffectiveEquityCategory
+} = require('../src/utils/equityStyle');
+
+describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () => {
+  let server;
+  let baseUrl;
+  let authToken;
+  let portfolioId;
+
+  before(async () => {
+    for (const f of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`]) {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+    initDb(TEST_DB);
+
+    await new Promise((resolve) => {
+      server = http.createServer(app);
+      server.listen(0, '127.0.0.1', () => {
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+        resolve();
+      });
+    });
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'adminEquityStyle123!' })
+    });
+    assert.equal(loginRes.status, 200);
+    const loginData = await loginRes.json();
+    authToken = loginData.token;
+
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({ name: 'Azionario Italia & USA', type: 'Investimento', currency: 'EUR', initialCash: 25000 })
+    });
+    const pData = await pRes.json();
+    portfolioId = pData.portfolio.id;
+  });
+
+  after(async () => {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    closeDb();
+    for (const f of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`]) {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+  });
+
+  test('Unit: classifyEquityStyleCategory auto-classifies equities into DIFENSIVO, GROWTH, VALUE, CICLICO and returns null for non-equities', () => {
+    assert.deepEqual(EQUITY_STYLE_CATEGORIES, ['DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO']);
+    assert.equal(normalizeEquityStyleCategory('difensivi'), 'DIFENSIVO');
+    assert.equal(normalizeEquityStyleCategory('Ciclici'), 'CICLICO');
+    assert.equal(normalizeEquityStyleCategory('growth'), 'GROWTH');
+    assert.equal(normalizeEquityStyleCategory('value'), 'VALUE');
+    assert.equal(normalizeEquityStyleCategory('UNKNOWN'), null);
+
+    // Equities
+    assert.equal(classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'ENEL.MI',
+      name: 'Enel S.p.A.',
+      sector: 'Utilities',
+      beta: 0.72,
+      dividendYield: 5.8
+    }).category, 'DIFENSIVO');
+
+    assert.equal(classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'NVDA',
+      name: 'NVIDIA Corporation',
+      sector: 'Information Technology',
+      forwardPE: 35,
+      beta: 1.65,
+      dividendYield: 0.03,
+      revenueHistory: [{ year: 2022, revenue: 26e9 }, { year: 2025, revenue: 130e9 }]
+    }).category, 'GROWTH');
+
+    assert.equal(classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'ISP.MI',
+      name: 'Intesa Sanpaolo',
+      sector: 'Financials',
+      pe: 8.5,
+      dividendYield: 6.5
+    }).category, 'VALUE');
+
+    assert.equal(classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'STLAM.MI',
+      name: 'Stellantis N.V.',
+      sector: 'Consumer Discretionary',
+      industry: 'Auto Manufacturers',
+      beta: 1.35
+    }).category, 'CICLICO');
+
+    // Non-equities must NEVER receive an equity category
+    for (const nonEq of [
+      { type: 'ETF', ticker: 'VWCE.DE', name: 'Vanguard FTSE All-World', sector: 'Broad Market' },
+      { type: 'BOND', ticker: 'IT0005583486', name: 'BTP Valore 2030', sector: 'Government' },
+      { type: 'CRYPTO', ticker: 'BTC-USD', name: 'Bitcoin' },
+      { type: 'COMMODITY', ticker: 'SGLD.MI', name: 'Invesco Physical Gold' },
+      { type: 'DEPOSITO_VINCOLATO', ticker: 'CD_IFIS', name: 'Conto Deposito IFIS' },
+      { type: 'BUONO_POSTALE', ticker: 'BP_35', name: 'Buono Postale' },
+      { type: 'TFR', ticker: 'TFR', name: 'TFR Azienda' },
+      { type: 'FONDO_PENSIONE', ticker: 'PENSIONE_COMETA', name: 'Fondo Cometa' }
+    ]) {
+      assert.equal(isEquityAssetType(nonEq.type, nonEq.ticker, nonEq.name), false);
+      assert.equal(classifyEquityStyleCategory(nonEq).category, null, `${nonEq.ticker} (${nonEq.type}) must return null`);
+    }
+
+    // Manual override preservation
+    const manualRes = resolveEffectiveEquityCategory({
+      type: 'EQUITY',
+      ticker: 'NVDA',
+      sector: 'Information Technology',
+      equityCategory: 'CICLICO',
+      equityCategorySource: 'MANUAL'
+    });
+    assert.equal(manualRes.equityCategory, 'CICLICO');
+    assert.equal(manualRes.equityCategorySource, 'MANUAL');
+  });
+
+  test('Integration: portfolio holdings and watchlist equities auto-categorize, ignore non-equities, and support manual overrides + AUTO reset', async () => {
+    // 1. Taxonomy API advertises equityCategories
+    const taxRes = await fetch(`${baseUrl}/api/assets/taxonomy`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(taxRes.status, 200);
+    const taxData = await taxRes.json();
+    assert.deepEqual(taxData.taxonomy.equityCategories, ['DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO']);
+
+    // 2. Create Equities + Non-Equity assets directly via /api/assets
+    const createAsset = async (payload) => {
+      const r = await fetch(`${baseUrl}/api/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify(payload)
+      });
+      return r.json();
+    };
+
+    const enelRes = await createAsset({
+      ticker: 'ENEL.MI', name: 'Enel', type: 'EQUITY', currency: 'EUR', currentPrice: 7.0,
+      sector: 'Utilities', dividendYield: 6.0, dataSource: 'MANUAL'
+    });
+    assert.equal(enelRes.asset.equityCategory, 'DIFENSIVO');
+    assert.equal(enelRes.asset.equityCategorySource, 'AUTO');
+
+    const ispRes = await createAsset({
+      ticker: 'ISP.MI', name: 'Intesa Sanpaolo', type: 'EQUITY', currency: 'EUR', currentPrice: 3.8,
+      sector: 'Financials', pe: 8.5, dividendYield: 6.5, dataSource: 'MANUAL'
+    });
+    assert.equal(ispRes.asset.equityCategory, 'VALUE');
+
+    const stlaRes = await createAsset({
+      ticker: 'STLAM.MI', name: 'Stellantis', type: 'EQUITY', currency: 'EUR', currentPrice: 12.5,
+      sector: 'Industrials', dataSource: 'MANUAL'
+    });
+    assert.equal(stlaRes.asset.equityCategory, 'CICLICO');
+
+    const vwceRes = await createAsset({
+      ticker: 'VWCE.DE', name: 'Vanguard FTSE All-World ETF', type: 'ETF', currency: 'EUR', currentPrice: 130.0,
+      sector: 'Broad Market', dataSource: 'MANUAL'
+    });
+    assert.equal(vwceRes.asset.equityCategory, null, 'ETF must have null equityCategory');
+
+    // 3. Buy ENEL.MI and VWCE.DE into portfolio -> holdings preserve equityCategory ONLY on ENEL.MI
+    for (const tx of [
+      { portfolioId, type: 'BUY', assetTicker: 'ENEL.MI', date: '2026-10-01', quantity: 100, price: 7.0 },
+      { portfolioId, type: 'BUY', assetTicker: 'VWCE.DE', date: '2026-10-02', quantity: 10, price: 130.0 }
+    ]) {
+      const txRes = await fetch(`${baseUrl}/api/transactions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify(tx)
+      });
+      assert.equal(txRes.status, 201);
+    }
+
+    const pGet = await fetch(`${baseUrl}/api/portfolios/${portfolioId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const pJson = await pGet.json();
+    const holdings = pJson.portfolio.metrics.holdings;
+    const enelHolding = holdings.find(h => h.ticker === 'ENEL.MI');
+    const vwceHolding = holdings.find(h => h.ticker === 'VWCE.DE');
+    assert.equal(enelHolding.equityCategory, 'DIFENSIVO');
+    assert.equal(enelHolding.equityCategorySource, 'AUTO');
+    assert.equal(vwceHolding.equityCategory, null);
+
+    // 4. Add MSFT to Watchlist via POST /api/analysis/watchlist (insert baseline asset without quote network dependency)
+    await createAsset({
+      ticker: 'MSFT', name: 'Microsoft Corporation', type: 'EQUITY', currency: 'USD', currentPrice: 420.0,
+      sector: 'Information Technology', pe: 34, dataSource: 'MANUAL'
+    });
+    const wAddRes = await fetch(`${baseUrl}/api/analysis/watchlist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ ticker: 'MSFT', name: 'Microsoft Corporation' })
+    });
+    assert.equal(wAddRes.status, 201);
+    const wAddData = await wAddRes.json();
+    assert.equal(wAddData.equityCategory, 'GROWTH');
+    assert.equal(wAddData.equityCategorySource, 'AUTO');
+
+    // 5. Verify GET /api/analysis lists portfolio & watchlist equities with categories and categoryCounts
+    const analysisRes = await fetch(`${baseUrl}/api/analysis`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(analysisRes.status, 200);
+    const analysisData = await analysisRes.json();
+    const enelItem = analysisData.assets.find(a => a.ticker === 'ENEL.MI');
+    const msftItem = analysisData.assets.find(a => a.ticker === 'MSFT');
+    assert.equal(enelItem.equityCategory, 'DIFENSIVO');
+    assert.equal(msftItem.equityCategory, 'GROWTH');
+    assert.ok(analysisData.stats.categoryCounts.DIFENSIVO >= 1);
+    assert.ok(analysisData.stats.categoryCounts.GROWTH >= 1);
+
+    // 6. Manual override on MSFT via PUT /api/analysis/MSFT/category -> persists MANUAL across updates
+    const manualPut = await fetch(`${baseUrl}/api/analysis/MSFT/category`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ equityCategory: 'VALUE' })
+    });
+    assert.equal(manualPut.status, 200);
+    const manualData = await manualPut.json();
+    assert.equal(manualData.equityCategory, 'VALUE');
+    assert.equal(manualData.equityCategorySource, 'MANUAL');
+
+    // Changing sector without resetting equityCategory must preserve MANUAL value
+    const clsPut = await fetch(`${baseUrl}/api/assets/MSFT/classification`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ sector: 'Information Technology' })
+    });
+    assert.equal(clsPut.status, 200);
+    const clsData = await clsPut.json();
+    assert.equal(clsData.asset.equityCategory, 'VALUE');
+    assert.equal(clsData.asset.equityCategorySource, 'MANUAL');
+
+    // 7. Attempting to assign equityCategory to non-equity ETF VWCE.DE must be rejected (400)
+    const badEtfPut = await fetch(`${baseUrl}/api/assets/VWCE.DE/classification`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ equityCategory: 'GROWTH' })
+    });
+    assert.equal(badEtfPut.status, 400);
+
+    // 8. Resetting MSFT back to AUTO recomputes GROWTH from sector/PE
+    const autoResetPut = await fetch(`${baseUrl}/api/analysis/MSFT/category`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ equityCategory: 'AUTO' })
+    });
+    assert.equal(autoResetPut.status, 200);
+    const autoResetData = await autoResetPut.json();
+    assert.equal(autoResetData.equityCategory, 'GROWTH');
+    assert.equal(autoResetData.equityCategorySource, 'AUTO');
+
+    // Direct DB verification: ETF remains NULL while MSFT is GROWTH/AUTO
+    const db = getDb();
+    assert.equal(db.prepare('SELECT equityCategory FROM assets WHERE ticker = ?').get('VWCE.DE').equityCategory, null);
+    assert.equal(db.prepare('SELECT equityCategory FROM assets WHERE ticker = ?').get('MSFT').equityCategory, 'GROWTH');
+  });
+
+  test('Frontend views & scripts expose category filters, selectors, and equity-only guards', () => {
+    const analysisHtml = fs.readFileSync(path.join(__dirname, '../private_views/analysis.html'), 'utf8');
+    const analysisMobileHtml = fs.readFileSync(path.join(__dirname, '../private_views/analysis_mobile.html'), 'utf8');
+    const analysisJs = fs.readFileSync(path.join(__dirname, '../public/analysis.js'), 'utf8');
+    const detailHtml = fs.readFileSync(path.join(__dirname, '../private_views/portfolio_detail.html'), 'utf8');
+    const drawerJs = fs.readFileSync(path.join(__dirname, '../public/asset_drawer.js'), 'utf8');
+
+    for (const cat of ['DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO']) {
+      assert.ok(analysisHtml.includes(cat), `Desktop analysis.html missing ${cat}`);
+      assert.ok(analysisMobileHtml.includes(cat), `Mobile analysis_mobile.html missing ${cat}`);
+      assert.ok(analysisJs.includes(cat), `analysis.js missing ${cat}`);
+      assert.ok(detailHtml.includes(cat), `portfolio_detail.html missing ${cat}`);
+      assert.ok(drawerJs.includes(cat), `asset_drawer.js missing ${cat}`);
+    }
+    assert.ok(analysisJs.includes('/api/analysis/${encodeURIComponent(cleanTicker)}/category'));
+    assert.ok(drawerJs.includes('drawerEquityCategorySelect'));
+  });
+});
