@@ -1968,44 +1968,65 @@
     return { referenceLabel, rows };
   }
 
+  function formatCompactMultiple(rawMultiple) {
+    const str = String(rawMultiple || '').trim();
+    if (!str || /^n\/d$/i.test(str) || str === '-') return '-';
+    const multMatch = str.match(/(\d+(?:[.,]\d+)?)\s*x\b/i);
+    if (multMatch) {
+      const cleanNum = multMatch[1].replace(/[.,]0+$/, '');
+      return `${cleanNum}x`;
+    }
+    const pctMatch = str.match(/(\d+(?:[.,]\d+)?)\s*%/);
+    if (pctMatch) {
+      const cleanNum = pctMatch[1].replace(/[.,]0+$/, '');
+      return `${cleanNum}%`;
+    }
+    return str.length > 8 ? `${str.slice(0, 8)}…` : str;
+  }
+
   function renderCompactSensitivityMatrix(matrix) {
     if (!matrix || !Array.isArray(matrix.rows) || matrix.rows.length === 0) return '';
 
-    const keyStyle = {
-      BEAR: 'text-rose-600 dark:text-rose-400',
-      BASE: 'text-amber-600 dark:text-amber-400',
-      BULL: 'text-emerald-600 dark:text-emerald-400'
+    const keyMeta = {
+      BEAR: { icon: '↓', cls: 'text-rose-600 dark:text-rose-400' },
+      BASE: { icon: '=', cls: 'text-amber-600 dark:text-amber-400' },
+      BULL: { icon: '↑', cls: 'text-emerald-600 dark:text-emerald-400' }
     };
 
+    const refLabel = String(matrix.referenceLabel || 'Scarto')
+      .replace(/^Scarto\s+vs\s+/i, 'vs ')
+      .trim() || 'Scarto';
+
     const bodyHtml = matrix.rows.map(row => {
+      const meta = keyMeta[row.key] || { icon: row.label?.slice(0, 1) || '-', cls: 'text-gray-700 dark:text-gray-300' };
       const deltaStr = String(row.delta || '-').trim();
       const isPos = deltaStr.startsWith('+');
       const isNeg = deltaStr.startsWith('-');
       const deltaCls = isPos
         ? 'text-emerald-600 dark:text-emerald-400 font-bold'
         : (isNeg ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-gray-600 dark:text-gray-300 font-semibold');
+      const compactMult = formatCompactMultiple(row.multiple);
+      const tooltipText = row.assumptions ? `${row.label}: ${row.assumptions}` : row.label;
 
       return `
-        <tr class="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]" title="${escapeHtml(row.assumptions || row.label)}">
-          <td class="px-2 py-1 font-semibold whitespace-nowrap ${keyStyle[row.key] || 'text-gray-800 dark:text-gray-200'}">${escapeHtml(row.label)}</td>
-          <td class="px-2 py-1 text-gray-500 dark:text-gray-400 hidden lg:table-cell max-w-[240px] truncate">${escapeHtml(row.assumptions || '-')}</td>
-          <td class="px-2 py-1 text-right text-gray-600 dark:text-gray-300 whitespace-nowrap">${escapeHtml(row.multiple || '-')}</td>
-          <td class="px-2 py-1 text-right font-bold text-gray-900 dark:text-white whitespace-nowrap">${escapeHtml(row.fairValue || '-')}</td>
-          <td class="px-2 py-1 text-right whitespace-nowrap ${deltaCls}">${escapeHtml(deltaStr)}</td>
+        <tr class="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]" title="${escapeHtml(tooltipText)}">
+          <td class="px-2 py-0.5 text-center font-extrabold text-xs leading-tight whitespace-nowrap ${meta.cls}">${meta.icon}</td>
+          <td class="px-2 py-0.5 text-right text-gray-500 dark:text-gray-400 whitespace-nowrap">${escapeHtml(compactMult)}</td>
+          <td class="px-2 py-0.5 text-right font-bold text-gray-900 dark:text-white whitespace-nowrap">${escapeHtml(row.fairValue || '-')}</td>
+          <td class="px-2 py-0.5 text-right whitespace-nowrap ${deltaCls}">${escapeHtml(deltaStr)}</td>
         </tr>
       `;
     }).join('');
 
     return `
-      <div class="stock-history-sensitivity-wrap mt-2 overflow-x-auto rounded-lg border border-gray-200/80 dark:border-white/10 bg-white/90 dark:bg-[#111114]">
-        <table class="w-full text-[10px] font-mono border-collapse">
+      <div class="stock-history-sensitivity-wrap mt-1.5 inline-block max-w-full overflow-x-auto rounded-lg border border-gray-200/80 dark:border-white/10 bg-white/90 dark:bg-[#111114]">
+        <table class="text-[10px] font-mono border-collapse leading-tight">
           <thead>
             <tr class="border-b border-gray-200/70 dark:border-white/10 text-gray-400 uppercase text-[9px] bg-gray-50/70 dark:bg-white/[0.02]">
-              <th class="text-left px-2 py-1 font-semibold">Scenario</th>
-              <th class="text-left px-2 py-1 font-semibold hidden lg:table-cell">Assunzioni</th>
-              <th class="text-right px-2 py-1 font-semibold">Mult.</th>
-              <th class="text-right px-2 py-1 font-semibold">Fair Value</th>
-              <th class="text-right px-2 py-1 font-semibold">${escapeHtml(matrix.referenceLabel || 'Scarto')}</th>
+              <th class="text-center px-2 py-0.5 font-semibold" title="Scenario (↓ Bear, = Base, ↑ Bull)">Sc.</th>
+              <th class="text-right px-2 py-0.5 font-semibold">Mult.</th>
+              <th class="text-right px-2 py-0.5 font-semibold">Fair Value</th>
+              <th class="text-right px-2 py-0.5 font-semibold">${escapeHtml(refLabel)}</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-gray-100 dark:divide-white/5">
@@ -2791,6 +2812,7 @@
     loadStockAnalysesHistory,
     renderStockAnalysesHistory,
     extractStockSensitivityScenarios,
+    formatCompactMultiple,
     renderCompactSensitivityMatrix,
     recallStockAnalysisIntoChat,
     fetchAiReports,

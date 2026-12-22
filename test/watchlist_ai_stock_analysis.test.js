@@ -487,6 +487,7 @@ Ottimi margini.
     assert.ok(aiJs.includes('openAiConsole') && aiJs.includes('setAiConsoleOutput'));
     assert.ok(aiJs.includes('setAiConsoleThinking') && aiJs.includes('aiConsoleLiveThinkingLine'));
     assert.ok(aiJs.includes('extractStockSensitivityScenarios') && aiJs.includes('renderCompactSensitivityMatrix'));
+    assert.ok(aiJs.includes('formatCompactMultiple') && aiJs.includes("icon: '↓'") && aiJs.includes("icon: '='") && aiJs.includes("icon: '↑'"));
   });
 
   test('Stock AI Scheduler API & Paced Queue Engine use gemini-flash-latest, stagger jobs, retry on failure, and persist COMPLETED/recurring runs', async () => {
