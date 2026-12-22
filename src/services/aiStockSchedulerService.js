@@ -7,7 +7,7 @@
 const { getDb } = require('../db');
 const yahooFinance = require('./yahooFinance');
 const marketService = require('./marketService');
-const { DEFAULT_STOCK_ANALYSIS_MODEL, analyzeWatchlistStockWithAi } = require('./aiService');
+const { DEFAULT_STOCK_ANALYSIS_MODEL, analyzeWatchlistStockWithAi, buildOpenRouterRequestOptions } = require('./aiService');
 const {
   resolveProviderApiKey,
   getConfiguredStockAnalysisLlms,
@@ -18,7 +18,8 @@ const {
   normalizeStockRating,
   extractStockAnalysisVerdict,
   getWatchlistEquitiesList,
-  buildWatchlistStockContext
+  buildWatchlistStockContext,
+  buildWatchlistStockAnalysisPrompt
 } = require('../utils/watchlistAiPrompt');
 
 const STOCK_ANALYSIS_MODEL = DEFAULT_STOCK_ANALYSIS_MODEL || 'gemini-flash-latest';
@@ -387,6 +388,7 @@ async function processDueStockAiSchedules({
       FROM ai_stock_schedules
       WHERE enabled = 1
         AND status IN ('PENDING', 'RETRY_WAIT')
+        AND (batch_job_id IS NULL OR batch_job_id = 0)
         AND next_run_at <= ?
       ORDER BY next_run_at ASC, id ASC
       LIMIT ?
@@ -439,6 +441,364 @@ async function runSingleStockScheduleNow({
   return executeScheduleRow(row, { dbInstance, analyzerFn, contextBuilderFn });
 }
 
+const VALID_BATCH_ACTIVE_STATUSES = ['SUBMITTED', 'VALIDATING', 'IN_PROGRESS'];
+
+/**
+ * Submits an asynchronous Batch request for one or more watchlist tickers to OpenRouter `/api/v1/batches`,
+ * creating a persisted `ai_batch_jobs` booking so Stock History displays reserved tables immediately.
+ * Automatically degrades to paced `service_tier: 'flex'` schedules if the selected provider/model
+ * does not support `/api/v1/batches`.
+ */
+async function submitWatchlistBatchJob({
+  dbInstance = getDb(),
+  userId,
+  tickers = [],
+  provider = null,
+  model = null,
+  apiKey = null,
+  frequency = 'ONCE',
+  runHour = 22,
+  runMinute = 15,
+  dayOfWeek = null,
+  contextBuilderFn = null,
+  fetchFn = null
+} = {}) {
+  const cleanTickers = Array.from(new Set(
+    (Array.isArray(tickers) ? tickers : [tickers])
+      .map(t => String(t || '').trim().toUpperCase())
+      .filter(Boolean)
+  ));
+  if (cleanTickers.length === 0) {
+    throw new Error('Seleziona almeno un ticker azionario per la richiesta Batch.');
+  }
+
+  const configured = getConfiguredStockAnalysisLlms(dbInstance, userId);
+  const fallbackSlot = configured[0] || { provider: 'gemini', model: STOCK_ANALYSIS_MODEL };
+  const resolvedModelRaw = String(model || fallbackSlot.model || STOCK_ANALYSIS_MODEL).trim();
+  const resolvedProvider = String(provider || fallbackSlot.provider || inferProviderForModel(resolvedModelRaw, 'gemini')).trim().toLowerCase();
+  const orOpts = resolvedProvider === 'openrouter'
+    ? buildOpenRouterRequestOptions({ model: resolvedModelRaw, reasoningEffort: 'medium', isAsyncSchedule: true })
+    : { model: resolvedModelRaw, reasoning: null };
+  const cleanModel = orOpts.model;
+  const resolvedKey = resolveProviderApiKey(userId, resolvedProvider, apiKey);
+  if (!resolvedKey) {
+    const err = new Error(`Chiave API ${resolvedProvider.toUpperCase()} mancante per inviare il Batch.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const buildCtx = contextBuilderFn || ((t) => buildWatchlistStockContext({
+    dbInstance,
+    ticker: t,
+    yahooFinance,
+    marketService,
+    skipLive: false
+  }));
+
+  const items = [];
+  const orRequests = [];
+  for (const ticker of cleanTickers) {
+    const ctx = await buildCtx(ticker);
+    const built = buildWatchlistStockAnalysisPrompt(ctx);
+    const customId = `ft_${userId}_${Date.now()}_${ticker}`;
+    const systemText = `Sei "FolioTrack AI Advisor", analista azionario istituzionale senior indipendente e rigorosamente neutrale (privo di bias rialzista). Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA (${built.equityCategory}) rispettando fedelmente disciplina Step 0 e Matrice Bear/Base/Bull.`;
+    items.push({
+      customId,
+      ticker,
+      equityCategory: built.equityCategory,
+      equityCategorySource: built.equityCategorySource,
+      styleLabel: built.styleLabel,
+      currentPrice: ctx?.priceContext?.currentPrice || null,
+      currency: ctx?.currency || 'USD',
+      prompt: built.prompt,
+      status: 'PENDING',
+      reportId: null
+    });
+    const reqBody = {
+      messages: [
+        { role: 'system', content: systemText },
+        { role: 'user', content: built.prompt }
+      ],
+      temperature: 0.3
+    };
+    if (orOpts.reasoning) reqBody.reasoning = orOpts.reasoning;
+    orRequests.push({ custom_id: customId, body: reqBody });
+  }
+
+  // OpenRouter Batch API submission when provider === 'openrouter'
+  if (resolvedProvider === 'openrouter') {
+    const httpFetch = fetchFn || global.fetch;
+    try {
+      const batchRes = await httpFetch('https://openrouter.ai/api/v1/batches', {
+        signal: AbortSignal.timeout(30000),
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${resolvedKey}`,
+          'HTTP-Referer': 'https://foliotrack.app',
+          'X-Title': 'FolioTrack NG'
+        },
+        body: JSON.stringify({
+          endpoint: '/api/v1/chat/completions',
+          model: cleanModel,
+          completion_window: '24h',
+          requests: orRequests
+        })
+      });
+
+      if (batchRes.ok) {
+        const batchData = await batchRes.json();
+        const extId = batchData?.id || batchData?.data?.id || null;
+        if (extId) {
+          const batchInfo = dbInstance.prepare(`
+            INSERT INTO ai_batch_jobs (user_id, provider, model, external_batch_id, status, request_count, items_json, created_at, updated_at)
+            VALUES (?, 'openrouter', ?, ?, 'SUBMITTED', ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+          `).run(userId, cleanModel, String(extId), items.length, JSON.stringify(items));
+
+          const batchJob = dbInstance.prepare('SELECT * FROM ai_batch_jobs WHERE id = ?').get(batchInfo.lastInsertRowid);
+          return {
+            mode: 'OPENROUTER_BATCH',
+            batchJob,
+            schedules: [],
+            count: items.length
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[AI Batch] OpenRouter /batches unavailable, falling back to async flex queue:', err.message);
+    }
+  }
+
+  // Graceful fallback (or Gemini / non-batch providers): paced async flex queue that also shows reserved cards in history
+  const createdSchedules = createOrQueueStockSchedules({
+    dbInstance,
+    userId,
+    tickers: cleanTickers,
+    provider: resolvedProvider,
+    model: cleanModel,
+    frequency,
+    runHour,
+    runMinute,
+    dayOfWeek,
+    delaySeconds: 2,
+    staggerSeconds: 20
+  });
+
+  return {
+    mode: 'ASYNC_FLEX_QUEUE',
+    batchJob: null,
+    schedules: createdSchedules,
+    count: createdSchedules.length
+  };
+}
+
+/**
+ * Polls non-terminal OpenRouter Batch jobs and archives completed stock analyses into `ai_reports`.
+ */
+async function pollPendingBatchJobs({
+  dbInstance = getDb(),
+  userId = null,
+  fetchFn = null
+} = {}) {
+  const httpFetch = fetchFn || global.fetch;
+  const activeJobs = userId !== null
+    ? dbInstance.prepare(`SELECT * FROM ai_batch_jobs WHERE user_id = ? AND status IN ('SUBMITTED', 'VALIDATING', 'IN_PROGRESS') ORDER BY id ASC`).all(userId)
+    : dbInstance.prepare(`SELECT * FROM ai_batch_jobs WHERE status IN ('SUBMITTED', 'VALIDATING', 'IN_PROGRESS') ORDER BY id ASC`).all();
+
+  const summary = { checked: activeJobs.length, completed: 0, archivedReports: 0 };
+  if (activeJobs.length === 0) return summary;
+
+  for (const job of activeJobs) {
+    if (!job.external_batch_id) continue;
+    const apiKey = resolveProviderApiKey(job.user_id, job.provider);
+    if (!apiKey) continue;
+
+    try {
+      const res = await httpFetch(`https://openrouter.ai/api/v1/batches/${encodeURIComponent(job.external_batch_id)}`, {
+        signal: AbortSignal.timeout(20000),
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'HTTP-Referer': 'https://foliotrack.app',
+          'X-Title': 'FolioTrack NG'
+        }
+      });
+      if (!res.ok) continue;
+
+      const data = await res.json();
+      const rawStatus = String(data?.status || data?.data?.status || '').toUpperCase();
+      let items = [];
+      try { items = JSON.parse(job.items_json || '[]'); } catch { items = []; }
+
+      if (rawStatus === 'COMPLETED') {
+        let outputRows = Array.isArray(data?.results)
+          ? data.results
+          : (Array.isArray(data?.data?.results) ? data.data.results : []);
+
+        if (outputRows.length === 0) {
+          try {
+            const resItems = await httpFetch(`https://openrouter.ai/api/v1/batches/${encodeURIComponent(job.external_batch_id)}/results?limit=100`, {
+              signal: AbortSignal.timeout(20000),
+              headers: { Authorization: `Bearer ${apiKey}` }
+            });
+            if (resItems.ok) {
+              const paged = await resItems.json();
+              outputRows = Array.isArray(paged?.results) ? paged.results : (Array.isArray(paged?.data) ? paged.data : []);
+            }
+          } catch {}
+        }
+
+        const itemMap = new Map(items.map(it => [it.customId, it]));
+        for (const entry of outputRows) {
+          const cid = entry?.custom_id || entry?.customId;
+          const item = itemMap.get(cid);
+          if (!item || item.reportId) continue;
+
+          const body = entry?.response?.body || entry?.body || entry?.result || entry;
+          const text = body?.choices?.[0]?.message?.content || body?.message?.content || '';
+          if (!text) continue;
+
+          const saved = saveWatchlistStockReport({
+            dbInstance,
+            userId: job.user_id,
+            ticker: item.ticker,
+            result: {
+              provider: job.provider,
+              model: job.model,
+              equityCategory: item.equityCategory,
+              equityCategorySource: item.equityCategorySource,
+              styleLabel: item.styleLabel,
+              prompt: item.prompt,
+              message: text
+            },
+            stockContext: {
+              equityCategory: item.equityCategory,
+              equityCategorySource: item.equityCategorySource,
+              currency: item.currency || 'USD',
+              priceContext: { currentPrice: item.currentPrice || null }
+            }
+          });
+          item.status = 'COMPLETED';
+          item.reportId = saved.reportId;
+          item.verdict = saved.verdict;
+          summary.archivedReports += 1;
+        }
+
+        dbInstance.prepare(`
+          UPDATE ai_batch_jobs
+          SET status = 'COMPLETED', items_json = ?, completed_at = datetime('now', 'localtime'), updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(JSON.stringify(items), job.id);
+        summary.completed += 1;
+      } else if (['FAILED', 'EXPIRED', 'CANCELLED'].includes(rawStatus)) {
+        const errMsg = data?.error?.message || data?.last_error || `Batch terminato con stato ${rawStatus}`;
+        dbInstance.prepare(`
+          UPDATE ai_batch_jobs
+          SET status = ?, last_error = ?, updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(rawStatus, String(errMsg).slice(0, 500), job.id);
+      } else if (VALID_BATCH_ACTIVE_STATUSES.includes(rawStatus) && rawStatus !== job.status) {
+        dbInstance.prepare(`
+          UPDATE ai_batch_jobs
+          SET status = ?, updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(rawStatus, job.id);
+      }
+    } catch (err) {
+      console.warn(`[AI Batch Poll] Errore polling batch #${job.id}:`, err.message);
+    }
+  }
+
+  return summary;
+}
+
+/**
+ * Returns active pending/reserved Batch and Scheduled Stock Analysis items so the UI
+ * can render reserved "prenotata" sensitivity tables in Stock Analysis History before completion.
+ */
+function getReservedStockBatchAnalyses(dbInstance = getDb(), userId, filters = {}) {
+  const tickerFilter = filters.ticker && filters.ticker !== 'ALL' ? String(filters.ticker).trim().toUpperCase() : null;
+  const catFilter = filters.equityCategory && filters.equityCategory !== 'ALL' ? String(filters.equityCategory).trim().toUpperCase() : null;
+  const qFilter = filters.q ? String(filters.q).trim().toLowerCase() : '';
+
+  const assetMetaStmt = dbInstance.prepare('SELECT currentPrice, currency, equityCategory FROM assets WHERE UPPER(ticker) = ?');
+  const reserved = [];
+  const seenKeys = new Set();
+
+  // 1. Active OpenRouter Batch Jobs
+  const batchJobs = dbInstance.prepare(`
+    SELECT * FROM ai_batch_jobs
+    WHERE user_id = ? AND status IN ('SUBMITTED', 'VALIDATING', 'IN_PROGRESS')
+    ORDER BY id DESC
+  `).all(userId);
+
+  for (const job of batchJobs) {
+    let items = [];
+    try { items = JSON.parse(job.items_json || '[]'); } catch { items = []; }
+    for (const item of items) {
+      if (item.status === 'COMPLETED' || item.reportId) continue;
+      const t = String(item.ticker || '').trim().toUpperCase();
+      if (!t) continue;
+      const cat = String(item.equityCategory || '').trim().toUpperCase() || null;
+      if (tickerFilter && t !== tickerFilter) continue;
+      if (catFilter && cat !== catFilter) continue;
+      if (qFilter && !(`${t} ${job.model} batch ${job.external_batch_id || ''}`).toLowerCase().includes(qFilter)) continue;
+
+      seenKeys.add(`BATCH:${job.id}:${t}`);
+      reserved.push({
+        reservationId: `batch-${job.id}-${t}`,
+        reservationType: 'BATCH',
+        batchJobId: job.id,
+        externalBatchId: job.external_batch_id || null,
+        ticker: t,
+        equity_category: cat,
+        model: job.model,
+        provider: job.provider,
+        status: job.status,
+        created_at: job.created_at,
+        currentPrice: item.currentPrice || null,
+        currency: item.currency || 'USD',
+        prompt: item.prompt || ''
+      });
+    }
+  }
+
+  // 2. Active pending/running queued schedules (e.g., async ONCE / scheduled batch fallback)
+  const schedRows = dbInstance.prepare(`
+    SELECT * FROM ai_stock_schedules
+    WHERE user_id = ? AND enabled = 1 AND status IN ('PENDING', 'RUNNING', 'RETRY_WAIT')
+    ORDER BY next_run_at ASC, id DESC
+  `).all(userId);
+
+  for (const s of schedRows) {
+    const t = String(s.ticker || '').trim().toUpperCase();
+    if (!t) continue;
+    if (s.batch_job_id && seenKeys.has(`BATCH:${s.batch_job_id}:${t}`)) continue;
+    const asset = assetMetaStmt.get(t);
+    const cat = asset?.equityCategory ? String(asset.equityCategory).trim().toUpperCase() : null;
+    if (tickerFilter && t !== tickerFilter) continue;
+    if (catFilter && cat !== catFilter) continue;
+    if (qFilter && !(`${t} ${s.model} batch coda`).toLowerCase().includes(qFilter)) continue;
+
+    reserved.push({
+      reservationId: `sched-${s.id}`,
+      reservationType: 'SCHEDULE',
+      scheduleId: s.id,
+      ticker: t,
+      equity_category: cat,
+      model: s.model,
+      provider: s.provider,
+      status: s.status,
+      frequency: s.frequency,
+      created_at: s.created_at,
+      scheduled_for: s.next_run_at,
+      currentPrice: asset?.currentPrice || null,
+      currency: asset?.currency || 'USD'
+    });
+  }
+
+  return reserved;
+}
+
 module.exports = {
   STOCK_ANALYSIS_MODEL,
   VALID_FREQUENCIES,
@@ -450,5 +810,8 @@ module.exports = {
   getBatchWatchlistTickers,
   executeScheduleRow,
   processDueStockAiSchedules,
-  runSingleStockScheduleNow
+  runSingleStockScheduleNow,
+  submitWatchlistBatchJob,
+  pollPendingBatchJobs,
+  getReservedStockBatchAnalyses
 };

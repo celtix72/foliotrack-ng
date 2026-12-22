@@ -424,6 +424,7 @@ function createSchema(database) {
       last_report_id INTEGER DEFAULT NULL,
       last_verdict TEXT DEFAULT NULL,
       last_error TEXT DEFAULT NULL,
+      batch_job_id INTEGER DEFAULT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -432,6 +433,24 @@ function createSchema(database) {
 
     CREATE INDEX IF NOT EXISTS idx_ai_stock_schedules_due ON ai_stock_schedules(enabled, status, next_run_at);
     CREATE INDEX IF NOT EXISTS idx_ai_stock_schedules_user ON ai_stock_schedules(user_id, ticker);
+
+    CREATE TABLE IF NOT EXISTS ai_batch_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      provider TEXT NOT NULL DEFAULT 'openrouter',
+      model TEXT NOT NULL,
+      external_batch_id TEXT DEFAULT NULL,
+      status TEXT NOT NULL DEFAULT 'SUBMITTED' CHECK(status IN ('SUBMITTED', 'VALIDATING', 'IN_PROGRESS', 'COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED')),
+      request_count INTEGER NOT NULL DEFAULT 0,
+      items_json TEXT DEFAULT NULL,
+      last_error TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      completed_at TEXT DEFAULT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ai_batch_jobs_user_status ON ai_batch_jobs(user_id, status);
 
     CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_user_ack ON dashboard_alerts(user_id, is_acknowledged, event_date);
     CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_ticker ON dashboard_alerts(ticker);
@@ -800,6 +819,7 @@ function createSchema(database) {
 
   // Recover any interrupted scheduled AI stock jobs after restart
   try { database.exec("ALTER TABLE ai_stock_schedules ADD COLUMN provider TEXT NOT NULL DEFAULT 'gemini'"); } catch {}
+  try { database.exec("ALTER TABLE ai_stock_schedules ADD COLUMN batch_job_id INTEGER DEFAULT NULL"); } catch {}
   try {
     database.prepare(`
       UPDATE ai_stock_schedules

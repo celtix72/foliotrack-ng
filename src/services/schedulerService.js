@@ -12,7 +12,7 @@ const {
   checkPortfolioChangeNotification
 } = require('./notificationService');
 const { scrapePortfolioNews } = require('./newsService');
-const { processDueStockAiSchedules } = require('./aiStockSchedulerService');
+const { processDueStockAiSchedules, pollPendingBatchJobs } = require('./aiStockSchedulerService');
 
 let schedulerInterval = null;
 let isTickRunning = false;
@@ -22,6 +22,7 @@ let lastBackupDate = null;
 let lastDigestDate = null;
 let lastQuotesSyncTime = null;
 let lastNewsSyncTime = null;
+let lastBatchPollTime = null;
 let cachedFrequencyMinutes = null;
 
 /**
@@ -271,7 +272,7 @@ async function runScheduledTick() {
       // Non-blocking
     }
   }
-  // 6. Scheduled Stock AI Analyses queue (runs paced with gemini-flash-latest + retry backoff)
+  // 6. Scheduled Stock AI Analyses queue + Async OpenRouter Batch polling
   try {
     const aiQueueRes = await processDueStockAiSchedules({
       dbInstance: getDb(),
@@ -281,6 +282,14 @@ async function runScheduledTick() {
     if (aiQueueRes.processed > 0) {
       const okCount = aiQueueRes.results.filter(r => r.success).length;
       console.log(`[Scheduler] Analisi AI titoli eseguite in coda: ${okCount}/${aiQueueRes.processed}`);
+    }
+    const batchPollIntervalMs = 3 * 60 * 1000;
+    if (lastBatchPollTime === null || (nowMs - lastBatchPollTime) >= batchPollIntervalMs) {
+      lastBatchPollTime = nowMs;
+      const batchRes = await pollPendingBatchJobs({ dbInstance: getDb() });
+      if (batchRes.completed > 0) {
+        console.log(`[Scheduler] OpenRouter Batch completati: ${batchRes.completed} (${batchRes.archivedReports} report archiviati)`);
+      }
     }
   } catch (err) {
     console.warn('[Scheduler] Errore coda analisi AI titoli:', err.message);

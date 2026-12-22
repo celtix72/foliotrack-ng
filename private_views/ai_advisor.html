@@ -313,7 +313,7 @@
           </div>
 
           <!-- Stock History Results Container -->
-          <div id="stockAnalysesHistoryList" class="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
+          <div id="stockAnalysesHistoryList" class="space-y-3 max-h-[580px] overflow-y-auto pr-1">
             <div class="py-6 text-center text-xs font-mono text-gray-400">Caricamento analisi storicizzate...</div>
           </div>
         </div>
@@ -655,6 +655,13 @@
             <option value="6">Sabato</option>
           </select>
         </div>
+        <label class="flex items-start space-x-2 p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-500/20 cursor-pointer">
+          <input id="scheduleBatchModeCheckbox" type="checkbox" class="mt-0.5 rounded border-gray-300 text-violet-600 focus:ring-violet-500" />
+          <span class="text-[11px] font-mono text-amber-900 dark:text-amber-200 leading-snug">
+            <strong>📦 Modalità Batch (-50% costo OpenRouter, fino a 24h)</strong><br>
+            <span class="text-[10px] opacity-80">Prenota subito la tabella vuota nello Storico e la popola automaticamente al completamento.</span>
+          </span>
+        </label>
       </div>
       <div class="px-5 py-3 border-t border-gray-100 dark:border-white/5 flex justify-end space-x-2 bg-gray-50/50 dark:bg-white/[0.01]">
         <button id="btnCancelScheduleModal" type="button" class="btn-pill px-3.5 py-1.5 bg-gray-100 dark:bg-white/5 text-xs font-mono text-gray-600 dark:text-gray-300 cursor-pointer">
@@ -670,7 +677,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261222_06"></script>
+  <script src="/ai_reports.js?v=20261222_07"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

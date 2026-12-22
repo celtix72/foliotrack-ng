@@ -1662,7 +1662,7 @@
     }
   }
 
-  async function submitWatchlistSchedule({ scope = null, frequency = null, runHour = null, runMinute = null, dayOfWeek = null } = {}) {
+  async function submitWatchlistSchedule({ scope = null, frequency = null, runHour = null, runMinute = null, dayOfWeek = null, useBatch = null } = {}) {
     const sel = document.getElementById('watchlistStockSelect');
     const ticker = (sel?.value || '').trim().toUpperCase();
     const effScope = scope || document.getElementById('scheduleScopeSelect')?.value || 'SINGLE';
@@ -1670,6 +1670,7 @@
     const effHour = runHour !== null ? runHour : parseInt(document.getElementById('scheduleHourInput')?.value || '22', 10);
     const effMin = runMinute !== null ? runMinute : parseInt(document.getElementById('scheduleMinuteInput')?.value || '15', 10);
     const effDow = dayOfWeek !== null ? dayOfWeek : document.getElementById('scheduleDowSelect')?.value;
+    const effBatch = useBatch !== null ? Boolean(useBatch) : Boolean(document.getElementById('scheduleBatchModeCheckbox')?.checked);
     const selectedLlm = getSelectedStockLlm(scope === null);
 
     if (effScope === 'SINGLE' && !ticker) {
@@ -1689,7 +1690,9 @@
           frequency: effFreq,
           runHour: effHour,
           runMinute: effMin,
-          dayOfWeek: effFreq === 'WEEKLY' ? Number(effDow) : null
+          dayOfWeek: effFreq === 'WEEKLY' ? Number(effDow) : null,
+          useBatch: effBatch,
+          executionMode: effBatch ? 'BATCH' : 'QUEUE'
         })
       });
       const data = await res.json();
@@ -1698,8 +1701,11 @@
       }
 
       document.getElementById('watchlistScheduleModal')?.classList.add('hidden');
-      showPromptFeedback(`✓ Accodate ${data.count} analisi con ${data.model || selectedLlm.model}.`);
-      await loadWatchlistSchedules();
+      const modeMsg = data.executionMode === 'OPENROUTER_BATCH'
+        ? `✓ Inviata richiesta Batch OpenRouter (${data.count} titoli) — tabelle prenotate nello storico.`
+        : `✓ Prenotate ${data.count} analisi con ${data.model || selectedLlm.model}.`;
+      showPromptFeedback(modeMsg);
+      await Promise.all([loadWatchlistSchedules(), loadStockAnalysesHistory()]);
     } catch (err) {
       showPromptFeedback(err.message, true);
     }
@@ -1851,6 +1857,8 @@
   }
 
   let cachedStockHistoryReports = [];
+  let cachedReservedBatchItems = [];
+  let stockHistoryBatchPollTimer = null;
 
   async function fetchAiReports(portfolioId = null, filters = {}) {
     try {
@@ -2067,6 +2075,28 @@
     return str;
   }
 
+  function formatCompactSensitivityRowsHtml(matrix, bodyRowsHtml) {
+    const refLabel = String(matrix?.referenceLabel || 'Scarto')
+      .replace(/^Scarto\s+vs\s+/i, 'vs ')
+      .trim() || 'Scarto';
+
+    return `
+      <table class="w-full text-[10px] font-mono border-collapse leading-tight">
+        <thead>
+          <tr class="border-b border-gray-200/70 dark:border-white/10 text-gray-400 uppercase text-[9px] bg-gray-50/70 dark:bg-white/[0.02]">
+            <th class="text-center px-2 py-0.5 font-semibold" title="Scenario (↓ Bear, = Base, ↑ Bull)">Sc.</th>
+            <th class="text-right px-2 py-0.5 font-semibold">Mult.</th>
+            <th class="text-right px-2 py-0.5 font-semibold">Fair Value</th>
+            <th class="text-right px-2 py-0.5 font-semibold">${escapeHtml(refLabel)}</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-gray-100 dark:divide-white/5">
+          ${bodyRowsHtml}
+        </tbody>
+      </table>
+    `;
+  }
+
   function renderCompactSensitivityMatrix(matrix) {
     if (!matrix || !Array.isArray(matrix.rows) || matrix.rows.length === 0) return '';
 
@@ -2075,10 +2105,6 @@
       BASE: { icon: '=', cls: 'text-amber-600 dark:text-amber-400' },
       BULL: { icon: '↑', cls: 'text-emerald-600 dark:text-emerald-400' }
     };
-
-    const refLabel = String(matrix.referenceLabel || 'Scarto')
-      .replace(/^Scarto\s+vs\s+/i, 'vs ')
-      .trim() || 'Scarto';
 
     const bodyHtml = matrix.rows.map(row => {
       const meta = keyMeta[row.key] || { icon: row.label?.slice(0, 1) || '-', cls: 'text-gray-700 dark:text-gray-300' };
@@ -2102,31 +2128,102 @@
     }).join('');
 
     return `
-      <div class="stock-history-sensitivity-wrap mt-1.5 inline-block max-w-full overflow-x-auto rounded-lg border border-gray-200/80 dark:border-white/10 bg-white/90 dark:bg-[#111114]">
-        <table class="text-[10px] font-mono border-collapse leading-tight">
-          <thead>
-            <tr class="border-b border-gray-200/70 dark:border-white/10 text-gray-400 uppercase text-[9px] bg-gray-50/70 dark:bg-white/[0.02]">
-              <th class="text-center px-2 py-0.5 font-semibold" title="Scenario (↓ Bear, = Base, ↑ Bull)">Sc.</th>
-              <th class="text-right px-2 py-0.5 font-semibold">Mult.</th>
-              <th class="text-right px-2 py-0.5 font-semibold">Fair Value</th>
-              <th class="text-right px-2 py-0.5 font-semibold">${escapeHtml(refLabel)}</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-gray-100 dark:divide-white/5">
-            ${bodyHtml}
-          </tbody>
-        </table>
+      <div class="stock-history-sensitivity-wrap w-full overflow-x-auto bg-white/90 dark:bg-[#111114]">
+        ${formatCompactSensitivityRowsHtml(matrix, bodyHtml)}
       </div>
     `;
   }
 
-  function renderStockAnalysesHistory(reports = []) {
+  function formatCompactLlmName(modelStr) {
+    const raw = String(modelStr || '-').trim();
+    const parts = raw.split('/');
+    return parts.length > 1 ? parts.slice(1).join('/') : raw;
+  }
+
+  function renderReservedBatchTableCard(resItem) {
+    const dtLabel = formatReportDate(resItem.created_at || resItem.scheduled_for);
+    const shortLlm = formatCompactLlmName(resItem.model);
+    const pxNum = Number(resItem.currentPrice);
+    const curSym = resItem.currency === 'EUR' ? '€' : '$';
+    const refLabel = (pxNum && isFinite(pxNum))
+      ? `vs ${curSym} ${pxNum.toLocaleString('it-IT', { maximumFractionDigits: 2 })}`
+      : 'Scarto %';
+    const isBatch = resItem.reservationType === 'BATCH';
+    const statusLabel = isBatch
+      ? `BATCH PRENOTATA (${resItem.status || 'SUBMITTED'})`
+      : `PRENOTATA (${resItem.status || 'PENDING'})`;
+    const batchRef = resItem.externalBatchId ? `ID: ${resItem.externalBatchId}` : (resItem.batchJobId ? `Batch #${resItem.batchJobId}` : `Coda #${resItem.scheduleId}`);
+    const emptyRows = ['↓', '=', '↑'].map(icon => `
+      <tr class="text-gray-400/70 dark:text-gray-500/70">
+        <td class="px-2 py-0.5 text-center font-extrabold text-xs">${icon}</td>
+        <td class="px-2 py-0.5 text-right">—</td>
+        <td class="px-2 py-0.5 text-right">—</td>
+        <td class="px-2 py-0.5 text-right">—</td>
+      </tr>
+    `).join('');
+
+    return `
+      <div class="stock-history-reserved-card rounded-xl border border-dashed border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/10 hover:border-amber-500 transition overflow-hidden cursor-pointer flex flex-col" data-reservation-id="${escapeHtml(resItem.reservationId)}" title="Analisi Batch prenotata — clicca per i dettagli completi">
+        <div class="px-2.5 py-1.5 bg-amber-100/60 dark:bg-amber-950/30 border-b border-amber-500/20 flex items-center justify-between gap-1.5 text-[10px] font-mono">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="text-amber-900 dark:text-amber-200 font-semibold whitespace-nowrap">📅 ${dtLabel}</span>
+            <span class="text-amber-700/60">•</span>
+            <span class="text-amber-900 dark:text-amber-300 font-bold truncate" title="${escapeHtml(resItem.model || '-')}">🤖 ${escapeHtml(shortLlm)}</span>
+          </div>
+          <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[9px] font-bold whitespace-nowrap shrink-0">⏳ ${escapeHtml(statusLabel)}</span>
+        </div>
+        <div class="stock-history-sensitivity-wrap w-full overflow-x-auto bg-white/60 dark:bg-[#111114]/70">
+          ${formatCompactSensitivityRowsHtml({ referenceLabel: refLabel }, emptyRows)}
+        </div>
+        <div class="px-2.5 py-1 bg-amber-50/80 dark:bg-amber-950/20 border-t border-amber-500/15 text-[9px] font-mono text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
+          <span class="truncate">📦 Analisi Batch in attesa • ${escapeHtml(batchRef)}</span>
+          <span class="shrink-0 opacity-80">Dettagli ▸</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderCompletedStockTableCard(r) {
+    const dtLabel = formatReportDate(r.created_at);
+    const shortLlm = formatCompactLlmName(r.model);
+    const matrix = (r.sensitivityMatrix && Array.isArray(r.sensitivityMatrix.rows) && r.sensitivityMatrix.rows.length > 0)
+      ? r.sensitivityMatrix
+      : extractStockSensitivityScenarios(r.content);
+    const matrixHtml = matrix
+      ? renderCompactSensitivityMatrix(matrix)
+      : `
+        <div class="p-2 text-[10px] font-mono text-gray-500 dark:text-gray-400">
+          ${escapeHtml(r.verdict_summary || 'Clicca per aprire il report completo.')}
+        </div>
+      `;
+
+    return `
+      <div class="stock-history-analysis-card group rounded-xl border border-gray-200/80 dark:border-white/10 bg-white dark:bg-[#111114] hover:border-violet-500/50 hover:shadow-sm transition overflow-hidden cursor-pointer flex flex-col" data-report-id="${r.id}" title="Clicca sulla tabella per aprire il dettaglio completo dell'analisi">
+        <div class="px-2.5 py-1.5 bg-gray-50/90 dark:bg-white/[0.03] border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between gap-1.5 text-[10px] font-mono">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="text-gray-600 dark:text-gray-300 font-semibold whitespace-nowrap">📅 ${dtLabel}</span>
+            <span class="text-gray-400">•</span>
+            <span class="text-violet-700 dark:text-violet-300 font-bold truncate" title="${escapeHtml(r.model || '-')}">🤖 ${escapeHtml(shortLlm)}</span>
+          </div>
+          <div class="flex items-center space-x-1 shrink-0">
+            ${getVerdictBadge(r.verdict)}
+            <button type="button" class="btn-recall-stock-analysis p-1 rounded hover:bg-violet-100 dark:hover:bg-violet-950/50 text-violet-600 dark:text-violet-300 text-[11px] leading-none cursor-pointer" data-report-id="${r.id}" title="Richiama questa analisi in chat">💬</button>
+            <button type="button" class="btn-delete-stock-analysis p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-500 text-[11px] leading-none cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">🗑️</button>
+          </div>
+        </div>
+        ${matrixHtml}
+      </div>
+    `;
+  }
+
+  function renderStockAnalysesHistory(reports = [], reservedItems = []) {
     const listEl = document.getElementById('stockAnalysesHistoryList');
     const countEl = document.getElementById('stockAnalysesHistoryCount');
-    if (countEl) countEl.textContent = String(reports.length);
+    const totalCount = (reports?.length || 0) + (reservedItems?.length || 0);
+    if (countEl) countEl.textContent = String(totalCount);
     if (!listEl) return;
 
-    if (!reports || reports.length === 0) {
+    if (totalCount === 0) {
       listEl.innerHTML = `
         <div class="p-6 text-center rounded-xl border border-dashed border-gray-200 dark:border-white/10 space-y-1.5">
           <div class="text-2xl">🔎</div>
@@ -2137,60 +2234,135 @@
       return;
     }
 
-    listEl.innerHTML = reports.map(r => {
-      const cat = (r.equity_category || '').toUpperCase();
-      const catMeta = cat && WATCHLIST_STYLE_META[cat] ? WATCHLIST_STYLE_META[cat] : null;
-      const tickerLabel = r.ticker || (r.report_title || '').replace(/^Analisi AI\s+/i, '').split(/\s+/)[0] || 'TITOLO';
-      const summaryText = r.verdict_summary || (r.preview ? String(r.preview).replace(/[#*`>\n]+/g, ' ').trim().slice(0, 140) : '');
-      const matrix = (r.sensitivityMatrix && Array.isArray(r.sensitivityMatrix.rows) && r.sensitivityMatrix.rows.length > 0)
-        ? r.sensitivityMatrix
-        : extractStockSensitivityScenarios(r.content);
-      const matrixHtml = renderCompactSensitivityMatrix(matrix);
+    // Group completed analyses and reserved batch items by asset ticker (allowing multiple analyses per asset)
+    const groupsMap = new Map();
+    const ensureGroup = (rawTicker, cat, titleHint) => {
+      const t = String(rawTicker || 'TITOLO').trim().toUpperCase();
+      if (!groupsMap.has(t)) {
+        groupsMap.set(t, {
+          ticker: t,
+          equityCategory: cat ? String(cat).trim().toUpperCase() : '',
+          titleHint: titleHint || `Analisi AI ${t}`,
+          reserved: [],
+          reports: []
+        });
+      }
+      const g = groupsMap.get(t);
+      if (!g.equityCategory && cat) g.equityCategory = String(cat).trim().toUpperCase();
+      return g;
+    };
+
+    for (const resItem of (reservedItems || [])) {
+      const g = ensureGroup(resItem.ticker, resItem.equity_category, `Analisi AI ${resItem.ticker}`);
+      g.reserved.push(resItem);
+    }
+
+    for (const r of (reports || [])) {
+      const t = r.ticker || (r.report_title || '').replace(/^Analisi AI\s+/i, '').split(/\s+/)[0] || 'TITOLO';
+      const g = ensureGroup(t, r.equity_category, r.report_title);
+      g.reports.push(r);
+    }
+
+    const groups = Array.from(groupsMap.values());
+    listEl.innerHTML = groups.map(group => {
+      const catMeta = group.equityCategory && WATCHLIST_STYLE_META[group.equityCategory]
+        ? WATCHLIST_STYLE_META[group.equityCategory]
+        : null;
+      const latestReport = group.reports[0] || null;
+      const countParts = [];
+      if (group.reports.length > 0) countParts.push(`${group.reports.length} analisi`);
+      if (group.reserved.length > 0) countParts.push(`${group.reserved.length} batch`);
+
+      const cardsHtml = [
+        ...group.reserved.map(renderReservedBatchTableCard),
+        ...group.reports.map(renderCompletedStockTableCard)
+      ].join('');
 
       return `
-        <div class="p-3 sm:p-3.5 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50/50 dark:bg-white/[0.02] hover:border-violet-500/40 transition space-y-2" data-stock-report-id="${r.id}">
-          <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
-            <div class="min-w-0 flex-1 space-y-1">
-              <div class="flex items-center flex-wrap gap-1.5">
-                <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-extrabold bg-gray-900 text-white dark:bg-white/15 dark:text-white">
-                  ${escapeHtml(tickerLabel)}
-                </span>
-                ${getVerdictBadge(r.verdict)}
-                ${catMeta ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${catMeta.cls}">${catMeta.icon} ${catMeta.label}</span>` : ''}
-                <span class="text-[10px] font-mono text-gray-400">📅 ${formatReportDate(r.created_at)}</span>
-                <span class="text-[10px] font-mono text-gray-400 hidden md:inline">🤖 ${escapeHtml(r.model || '-')}</span>
-              </div>
-              <div class="text-xs font-semibold text-gray-900 dark:text-white truncate">
-                ${escapeHtml(r.report_title || `Analisi AI ${tickerLabel}`)}
-              </div>
-              ${summaryText ? `<p class="text-[11px] text-gray-600 dark:text-gray-300 line-clamp-2 leading-snug">${escapeHtml(summaryText)}</p>` : ''}
+        <div class="p-3 sm:p-3.5 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50/50 dark:bg-white/[0.02] space-y-2.5" data-stock-ticker-group="${escapeHtml(group.ticker)}">
+          <div class="flex items-center justify-between flex-wrap gap-2">
+            <div class="flex items-center flex-wrap gap-1.5 min-w-0">
+              <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-extrabold bg-gray-900 text-white dark:bg-white/15 dark:text-white">
+                ${escapeHtml(group.ticker)}
+              </span>
+              ${latestReport ? getVerdictBadge(latestReport.verdict) : ''}
+              ${catMeta ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${catMeta.cls}">${catMeta.icon} ${catMeta.label}</span>` : ''}
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-gray-200/70 dark:bg-white/10 text-gray-700 dark:text-gray-300">
+                ${escapeHtml(countParts.join(' + '))}
+              </span>
             </div>
-            <div class="flex items-center space-x-1.5 shrink-0">
-              <button type="button" class="btn-view-stock-analysis btn-pill px-2.5 py-1.5 text-[11px] font-mono bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-white/10 transition cursor-pointer" data-report-id="${r.id}" title="Apri analisi completa">
-                👁️ Apri
-              </button>
-              <button type="button" class="btn-recall-stock-analysis btn-pill px-2.5 py-1.5 text-[11px] font-mono font-semibold bg-violet-600 hover:bg-violet-700 text-white transition cursor-pointer" data-report-id="${r.id}" title="Richiama questa analisi nella chat per continuare la conversazione">
-                💬 Richiama
-              </button>
-              <button type="button" class="btn-delete-stock-analysis btn-pill px-2 py-1.5 text-[11px] font-mono text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 border border-red-200/70 dark:border-red-900/30 transition cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">
-                🗑️
-              </button>
-            </div>
+            ${latestReport?.verdict_summary ? `<span class="text-[11px] text-gray-500 dark:text-gray-400 truncate max-w-md">${escapeHtml(latestReport.verdict_summary)}</span>` : ''}
           </div>
-          ${matrixHtml}
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            ${cardsHtml}
+          </div>
         </div>
       `;
     }).join('');
 
-    listEl.querySelectorAll('.btn-view-stock-analysis').forEach(btn => {
-      btn.addEventListener('click', () => openAiReportViewer(btn.getAttribute('data-report-id')));
+    listEl.querySelectorAll('.stock-history-analysis-card').forEach(card => {
+      card.addEventListener('click', () => openAiReportViewer(card.getAttribute('data-report-id')));
+    });
+    listEl.querySelectorAll('.stock-history-reserved-card').forEach(card => {
+      card.addEventListener('click', () => openReservedBatchViewer(card.getAttribute('data-reservation-id')));
     });
     listEl.querySelectorAll('.btn-recall-stock-analysis').forEach(btn => {
-      btn.addEventListener('click', () => recallStockAnalysisIntoChat(btn.getAttribute('data-report-id')));
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        recallStockAnalysisIntoChat(btn.getAttribute('data-report-id'));
+      });
     });
     listEl.querySelectorAll('.btn-delete-stock-analysis').forEach(btn => {
-      btn.addEventListener('click', () => deleteAiReport(btn.getAttribute('data-report-id')));
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        deleteAiReport(btn.getAttribute('data-report-id'));
+      });
     });
+  }
+
+  function openReservedBatchViewer(reservationId) {
+    const resItem = cachedReservedBatchItems.find(x => String(x.reservationId) === String(reservationId));
+    if (!resItem) return;
+
+    currentViewedReport = null;
+    const modal = document.getElementById('aiReportViewerModal');
+    if (!modal) return;
+
+    const titleEl = document.getElementById('viewerReportTitle');
+    const dateEl = document.getElementById('viewerReportDate');
+    const modelEl = document.getElementById('viewerReportModel');
+    const portEl = document.getElementById('viewerReportPortfolio');
+    const typeEl = document.getElementById('viewerReportTypeBadge');
+    const verdictEl = document.getElementById('viewerReportVerdictBadge');
+    const promptEl = document.getElementById('viewerReportPrompt');
+    const contentEl = document.getElementById('viewerReportContent');
+
+    const dtText = formatReportDate(resItem.created_at || resItem.scheduled_for);
+    if (titleEl) titleEl.textContent = `Analisi Batch Prenotata — ${resItem.ticker}`;
+    if (dateEl) dateEl.textContent = dtText;
+    if (modelEl) modelEl.textContent = `${resItem.model || '-'} (${resItem.provider || 'openrouter'})`;
+    if (portEl) portEl.textContent = `Watchlist (${resItem.ticker})`;
+    if (typeEl) typeEl.innerHTML = '<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-500/20">📦 Batch Asincrona</span>';
+    if (verdictEl) verdictEl.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/30">⏳ ${escapeHtml(resItem.status || 'SUBMITTED')}</span>`;
+    if (promptEl) promptEl.textContent = resItem.prompt || 'Prompt preparato automaticamente al momento dell\'accodamento.';
+
+    const mdDetail = [
+      `### Prenotazione Analisi Batch in Corso`,
+      ``,
+      `- **Titolo:** ${resItem.ticker}${resItem.equity_category ? ` (${resItem.equity_category})` : ''}`,
+      `- **Stato Batch:** \`${resItem.status || 'SUBMITTED'}\``,
+      `- **Modello LLM:** \`${resItem.model || '-'}\` (${resItem.provider || '-'})`,
+      `- **Richiesta il:** ${dtText}`,
+      resItem.externalBatchId ? `- **OpenRouter Batch ID:** \`${resItem.externalBatchId}\`` : null,
+      resItem.batchJobId ? `- **Job Locale Batch:** #${resItem.batchJobId}` : null,
+      resItem.scheduleId ? `- **Coda Schedulata:** #${resItem.scheduleId} (${resItem.frequency || 'ONCE'})` : null,
+      resItem.currentPrice ? `- **Prezzo Snapshot alla prenotazione:** ${resItem.currency === 'EUR' ? '€' : '$'} ${resItem.currentPrice}` : null,
+      ``,
+      `> Questa analisi è stata prenotata in modalità asincrona Batch. Appena il provider completerà l'elaborazione (fino a 24h su OpenRouter Batch, o al termine della coda schedulata), la tabella nello Storico verrà popolata automaticamente con Fair Value, multipli, scarto % e rating operativo.`
+    ].filter(Boolean).join('\n');
+
+    if (contentEl) contentEl.innerHTML = renderMarkdown(mdDetail);
+    modal.classList.remove('hidden');
   }
 
   async function recallStockAnalysisIntoChat(reportId) {
@@ -2257,11 +2429,24 @@
     });
 
     const reports = Array.isArray(payload?.reports) ? payload.reports : [];
+    const reservedItems = Array.isArray(payload?.reservedBatchAnalyses) ? payload.reservedBatchAnalyses : [];
     cachedStockHistoryReports = reports;
+    cachedReservedBatchItems = reservedItems;
     if (Array.isArray(payload?.availableTickers)) {
       populateStockHistoryTickerFilter(payload.availableTickers);
     }
-    renderStockAnalysesHistory(reports);
+    renderStockAnalysesHistory(reports, reservedItems);
+
+    clearTimeout(stockHistoryBatchPollTimer);
+    if (reservedItems.length > 0) {
+      stockHistoryBatchPollTimer = setTimeout(async () => {
+        if (reservedItems.some(x => x.reservationType === 'BATCH')) {
+          try { await fetch('/api/ai/watchlist-batches/poll', { method: 'POST' }); } catch {}
+        }
+        loadStockAnalysesHistory();
+      }, 20000);
+    }
+
     return reports;
   }
 
@@ -2898,6 +3083,7 @@
     formatCompactMultiple,
     formatCompactDelta,
     renderCompactSensitivityMatrix,
+    openReservedBatchViewer,
     recallStockAnalysisIntoChat,
     fetchAiReports,
     loadSavedReportsCount,

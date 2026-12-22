@@ -926,4 +926,157 @@ Ottimi margini.
       global.fetch = origFetch;
     }
   });
+
+  test('Multiple analyses per asset, clickable table headers (date/time + LLM), and OpenRouter Batch reservation -> completion lifecycle', async () => {
+    const vm = require('vm');
+    const db = getDb();
+    const { setSetting } = require('../src/db');
+    const { pollPendingBatchJobs } = require('../src/services/aiStockSchedulerService');
+
+    setSetting(1, 'openrouter_api_key', 'sk-or-v1-batch-test-key', true);
+    setSetting(1, 'stock_analysis_llms', JSON.stringify([
+      { provider: 'openrouter', model: 'google/gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
+      { provider: 'gemini', model: 'gemini-flash-latest', label: 'Gemini Flash Latest' }
+    ]), false);
+
+    // Clear prior MU analyses and seed 2 analyses for MU with different models/timestamps
+    db.prepare(`DELETE FROM ai_reports WHERE ticker = 'MU' AND report_type = 'WATCHLIST_STOCK_ANALYSIS'`).run();
+    const sampleMd = (mult, fv, dlt) => `
+| Scenario | Assunzioni | Multiplo | Fair Value Stimato | Scarto vs $ 76,15 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Bear Case** | Stress | ${mult[0]} | ${fv[0]} | ${dlt[0]} |
+| **Base Case** | Base | ${mult[1]} | ${fv[1]} | ${dlt[1]} |
+| **Bull Case** | Bull | ${mult[2]} | ${fv[2]} | ${dlt[2]} |
+`;
+    db.prepare(`
+      INSERT INTO ai_reports (user_id, portfolio_id, portfolio_name, report_type, report_title, ticker, equity_category, verdict, verdict_summary, model, provider, prompt, content, created_at)
+      VALUES
+        (1, 'watchlist', 'Watchlist (MU)', 'WATCHLIST_STOCK_ANALYSIS', 'Analisi AI MU (Ciclico)', 'MU', 'CICLICO', 'BUY', 'Multiplo conservativo', 'google/gemini-3-flash-preview', 'openrouter', 'prompt1', ?, '2026-12-22 20:10:00'),
+        (1, 'watchlist', 'Watchlist (MU)', 'WATCHLIST_STOCK_ANALYSIS', 'Analisi AI MU (Ciclico)', 'MU', 'CICLICO', 'HOLD', 'Secondo parere', 'anthropic/claude-sonnet-5.5', 'openrouter', 'prompt2', ?, '2026-12-22 21:15:00')
+    `).run(
+      sampleMd(['0,9x', '1,4x', '2,0x'], ['$ 58,3', '$ 86,4', '$ 120,2'], ['-23,4%', '+13,5%', '+57,9%']),
+      sampleMd(['1,0x', '1,5x', '2,1x'], ['$ 60,0', '$ 90,0', '$ 125,0'], ['-21,2%', '+18,2%', '+64,1%'])
+    );
+
+    const origFetch = global.fetch;
+    let submittedBatchCustomId = null;
+    try {
+      global.fetch = async (url, opts = {}) => {
+        const u = String(url);
+        if (u.startsWith('http://127.0.0.1:')) {
+          return origFetch(url, opts);
+        }
+        if (u === 'https://openrouter.ai/api/v1/batches' && String(opts.method || 'GET').toUpperCase() === 'POST') {
+          const parsed = JSON.parse(opts.body);
+          submittedBatchCustomId = parsed.requests[0].custom_id;
+          return {
+            ok: true,
+            json: async () => ({ id: 'or_batch_xyz_123', status: 'validating' })
+          };
+        }
+        if (u.includes('https://openrouter.ai/api/v1/batches/or_batch_xyz_123')) {
+          return {
+            ok: true,
+            json: async () => ({
+              id: 'or_batch_xyz_123',
+              status: 'completed',
+              results: [
+                {
+                  custom_id: submittedBatchCustomId,
+                  response: {
+                    body: {
+                      choices: [{
+                        message: {
+                          content: `**Rating Operativo:** **ACCUMULATE** — Completato da Batch\n${sampleMd(['0,9x', '1,4x', '2,0x'], ['$ 58,3', '$ 86,4', '$ 120,2'], ['-23,4%', '+13,5%', '+57,9%'])}`
+                        }
+                      }]
+                    }
+                  }
+                }
+              ]
+            })
+          };
+        }
+        throw new Error(`Unexpected external fetch: ${u}`);
+      };
+
+      // Submit Batch request for MU
+      const schedRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          mode: 'SINGLE',
+          ticker: 'MU',
+          provider: 'openrouter',
+          model: 'google/gemini-3-flash-preview',
+          useBatch: true,
+          executionMode: 'BATCH'
+        })
+      });
+      assert.equal(schedRes.status, 201);
+      const schedData = await schedRes.json();
+      assert.equal(schedData.executionMode, 'OPENROUTER_BATCH');
+      assert.equal(schedData.batchJob.external_batch_id, 'or_batch_xyz_123');
+
+      // History endpoint exposes both completed MU analyses + the 1 reserved Batch entry
+      const repRes = await origFetch(`${baseUrl}/api/ai/reports?reportType=WATCHLIST_STOCK_ANALYSIS&ticker=MU`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const repData = await repRes.json();
+      assert.equal(repData.reports.length, 2);
+      assert.ok(Array.isArray(repData.reservedBatchAnalyses) && repData.reservedBatchAnalyses.length === 1);
+      assert.equal(repData.reservedBatchAnalyses[0].reservationType, 'BATCH');
+      assert.equal(repData.reservedBatchAnalyses[0].externalBatchId, 'or_batch_xyz_123');
+
+      // Render in frontend controller VM and verify grouped multi-analysis + reserved table markup & click handler wiring
+      const aiJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'ai_reports.js'), 'utf8');
+      const listEl = {
+        innerHTML: '',
+        querySelectorAll: () => []
+      };
+      const countEl = { textContent: '' };
+      const sandbox = {
+        window: {},
+        document: {
+          addEventListener: () => {},
+          getElementById: (id) => {
+            if (id === 'stockAnalysesHistoryList') return listEl;
+            if (id === 'stockAnalysesHistoryCount') return countEl;
+            return null;
+          }
+        },
+        console,
+        escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+        URLSearchParams
+      };
+      vm.runInNewContext(aiJs, sandbox);
+      sandbox.window.AiReportsController.renderStockAnalysesHistory(repData.reports, repData.reservedBatchAnalyses);
+      assert.equal(countEl.textContent, '3');
+      assert.ok(listEl.innerHTML.includes('data-stock-ticker-group="MU"'));
+      assert.ok(listEl.innerHTML.includes('2 analisi + 1 batch'));
+      assert.ok(listEl.innerHTML.includes('stock-history-reserved-card'));
+      assert.ok(listEl.innerHTML.includes('BATCH PRENOTATA'));
+      assert.ok(listEl.innerHTML.includes('or_batch_xyz_123'));
+      assert.ok(listEl.innerHTML.includes('gemini-3-flash-preview'));
+      assert.ok(listEl.innerHTML.includes('claude-sonnet-5.5'));
+      assert.ok(listEl.innerHTML.includes('data-report-id'));
+
+      // Poll completion -> 3rd analysis archived into ai_reports, reservation clears
+      const pollRes = await pollPendingBatchJobs({ dbInstance: db, userId: 1 });
+      assert.equal(pollRes.completed, 1);
+      assert.equal(pollRes.archivedReports, 1);
+
+      const repAfterRes = await origFetch(`${baseUrl}/api/ai/reports?reportType=WATCHLIST_STOCK_ANALYSIS&ticker=MU`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const repAfterData = await repAfterRes.json();
+      assert.equal(repAfterData.reports.length, 3);
+      assert.equal(repAfterData.reservedBatchAnalyses.length, 0);
+      assert.equal(repAfterData.reports[0].verdict, 'ACCUMULATE');
+    } finally {
+      global.fetch = origFetch;
+      // Restore default 1-slot stock_analysis_llms for subsequent assertions
+      setSetting(1, 'stock_analysis_llms', JSON.stringify([{ provider: 'gemini', model: 'gemini-flash-latest', label: 'Google Gemini Flash Latest' }]), false);
+    }
+  });
 });

@@ -247,7 +247,7 @@
           </select>
         </div>
       </div>
-      <div id="stockAnalysesHistoryList" class="space-y-2 max-h-[340px] overflow-y-auto">
+      <div id="stockAnalysesHistoryList" class="space-y-2.5 max-h-[440px] overflow-y-auto">
         <div class="py-3 text-center text-[11px] font-mono text-gray-400">Caricamento...</div>
       </div>
     </div>
@@ -468,6 +468,12 @@
           <option value="6">Sabato</option>
         </select>
       </div>
+      <label class="flex items-start space-x-2 p-2 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-500/20 cursor-pointer">
+        <input id="scheduleBatchModeCheckbox" type="checkbox" class="mt-0.5 rounded border-gray-300 text-violet-600 focus:ring-violet-500" />
+        <span class="text-[10px] font-mono text-amber-900 dark:text-amber-200 leading-snug">
+          <strong>📦 Modalità Batch (-50% OpenRouter)</strong> — prenota la tabella in Storico fino al completamento.
+        </span>
+      </label>
       <div class="flex justify-end space-x-2 pt-1">
         <button id="btnCancelScheduleModal" type="button" class="px-3 py-1.5 rounded-lg bg-gray-100 dark:bg-white/5 text-xs font-mono">Annulla</button>
         <button id="btnSubmitStockSchedule" type="button" class="px-3.5 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold">Conferma</button>
@@ -481,7 +487,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261222_06"></script>
+  <script src="/ai_reports.js?v=20261222_07"></script>
 
   <script>
     async function initMobilePortfolios() {

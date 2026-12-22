@@ -20,7 +20,10 @@ const {
   getBatchWatchlistTickers,
   saveWatchlistStockReport,
   processDueStockAiSchedules,
-  runSingleStockScheduleNow
+  runSingleStockScheduleNow,
+  submitWatchlistBatchJob,
+  pollPendingBatchJobs,
+  getReservedStockBatchAnalyses
 } = require('../services/aiStockSchedulerService');
 const {
   MAX_STOCK_ANALYSIS_LLMS,
@@ -365,10 +368,20 @@ router.get('/reports', (req, res) => {
         : null
     }));
 
+    const reservedBatchAnalyses = (!reportType || String(reportType).toUpperCase() === 'WATCHLIST_STOCK_ANALYSIS')
+      ? getReservedStockBatchAnalyses(db, req.user.id, { ticker, equityCategory, q: keyword })
+      : [];
+
+    const availableTickersSet = new Set([
+      ...tickerRows.map(r => r.ticker),
+      ...reservedBatchAnalyses.map(r => r.ticker)
+    ]);
+
     return res.json({
       success: true,
       reports: enrichedRows,
-      availableTickers: tickerRows.map(r => r.ticker),
+      reservedBatchAnalyses,
+      availableTickers: Array.from(availableTickersSet).sort(),
       availableVerdicts: verdictRows.map(r => r.verdict),
       supportedRatings: STOCK_RATINGS
     });
@@ -863,7 +876,9 @@ router.post('/watchlist-schedules', async (req, res) => {
     dayOfWeek = null,
     delaySeconds = 0,
     staggerSeconds = 20,
-    triggerImmediateQueue = true
+    triggerImmediateQueue = true,
+    executionMode = 'QUEUE',
+    useBatch = false
   } = req.body || {};
 
   try {
@@ -881,6 +896,40 @@ router.post('/watchlist-schedules', async (req, res) => {
 
     if (targetTickers.length === 0) {
       return res.status(400).json({ success: false, error: 'Nessun ticker azionario valido trovato da schedulare.' });
+    }
+
+    const wantBatch = Boolean(useBatch) || String(executionMode || '').toUpperCase() === 'BATCH';
+    if (wantBatch) {
+      const batchOutcome = await submitWatchlistBatchJob({
+        dbInstance: db,
+        userId: req.user.id,
+        tickers: targetTickers,
+        provider: chosenLlm.provider,
+        model: chosenLlm.model,
+        frequency,
+        runHour,
+        runMinute,
+        dayOfWeek
+      });
+      if (batchOutcome.schedules?.length > 0 && triggerImmediateQueue && String(frequency).toUpperCase() === 'ONCE') {
+        setImmediate(() => {
+          processDueStockAiSchedules({
+            dbInstance: db,
+            maxJobsPerTick: Math.max(2, batchOutcome.schedules.length),
+            minGapMs: 15000
+          }).catch(err => console.warn('[AI Batch Flex Fallback Error]:', err.message));
+        });
+      }
+      return res.status(201).json({
+        success: true,
+        batchMode: true,
+        executionMode: batchOutcome.mode,
+        batchJob: batchOutcome.batchJob,
+        provider: chosenLlm.provider,
+        model: chosenLlm.model,
+        count: batchOutcome.count,
+        schedules: batchOutcome.schedules
+      });
     }
 
     const created = createOrQueueStockSchedules({
@@ -910,6 +959,7 @@ router.post('/watchlist-schedules', async (req, res) => {
 
     return res.status(201).json({
       success: true,
+      batchMode: false,
       provider: chosenLlm.provider,
       model: chosenLlm.model,
       count: created.length,
@@ -917,6 +967,19 @@ router.post('/watchlist-schedules', async (req, res) => {
     });
   } catch (err) {
     return res.status(err.statusCode || 400).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/watchlist-batches/poll
+ * Polls pending OpenRouter batch jobs on demand.
+ */
+router.post('/watchlist-batches/poll', async (req, res) => {
+  try {
+    const result = await pollPendingBatchJobs({ dbInstance: db, userId: req.user.id });
+    return res.json({ success: true, ...result });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 
