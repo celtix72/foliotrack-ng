@@ -4,10 +4,15 @@
  * and automatic retry backoff to avoid API rate limits and engine timeouts.
  */
 
-const { getDb, getSetting } = require('../db');
+const { getDb } = require('../db');
 const yahooFinance = require('./yahooFinance');
 const marketService = require('./marketService');
 const { DEFAULT_STOCK_ANALYSIS_MODEL, analyzeWatchlistStockWithAi } = require('./aiService');
+const {
+  resolveProviderApiKey,
+  getConfiguredStockAnalysisLlms,
+  inferProviderForModel
+} = require('../utils/aiModelsCatalog');
 const {
   STOCK_RATINGS,
   normalizeStockRating,
@@ -138,6 +143,8 @@ function createOrQueueStockSchedules({
   dbInstance = getDb(),
   userId,
   tickers = [],
+  provider = null,
+  model = null,
   frequency = 'ONCE',
   runHour = 22,
   runMinute = 0,
@@ -160,6 +167,11 @@ function createOrQueueStockSchedules({
     throw new Error('Seleziona almeno un ticker azionario da schedulare.');
   }
 
+  const configured = getConfiguredStockAnalysisLlms(dbInstance, userId);
+  const fallbackSlot = configured[0] || { provider: 'gemini', model: STOCK_ANALYSIS_MODEL };
+  const resolvedModel = String(model || fallbackSlot.model || STOCK_ANALYSIS_MODEL).trim();
+  const resolvedProvider = String(provider || fallbackSlot.provider || inferProviderForModel(resolvedModel, 'gemini')).trim().toLowerCase();
+
   const h = Math.min(23, Math.max(0, parseInt(runHour, 10) || 22));
   const m = Math.min(59, Math.max(0, parseInt(runMinute, 10) || 0));
   const dow = (dayOfWeek !== null && dayOfWeek !== undefined && dayOfWeek !== '')
@@ -173,8 +185,8 @@ function createOrQueueStockSchedules({
   const insStmt = dbInstance.prepare(`
     INSERT INTO ai_stock_schedules (
       user_id, ticker, frequency, run_hour, run_minute, day_of_week,
-      model, status, attempts, max_attempts, next_run_at, enabled, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      provider, model, status, attempts, max_attempts, next_run_at, enabled, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
   `);
 
   cleanTickers.forEach((ticker, idx) => {
@@ -193,12 +205,12 @@ function createOrQueueStockSchedules({
         dayOfWeek: dow,
         fromDate: now
       }));
-      // Stagger recurring items cleanly by 1 minute per asset so batch runs stay paced
+      // Stagger recurring items cleanly so batch runs stay paced
       slotDate.setSeconds(slotDate.getSeconds() + idx * Math.max(0, Number(staggerSeconds) || 20));
       nextRunIso = slotDate.toISOString();
     }
 
-    const info = insStmt.run(userId, ticker, freq, h, m, dow, STOCK_ANALYSIS_MODEL, maxAtt, nextRunIso);
+    const info = insStmt.run(userId, ticker, freq, h, m, dow, resolvedProvider, resolvedModel, maxAtt, nextRunIso);
     const row = dbInstance.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(info.lastInsertRowid);
     if (row) created.push(row);
   });
@@ -234,12 +246,14 @@ async function executeScheduleRow(row, {
     skipLive: false
   }));
 
-  const runAnalysis = analyzerFn || (async ({ stockContext, userId }) => {
-    const apiKey = getSetting(userId, 'gemini_api_key', true) || process.env.GEMINI_API_KEY || null;
+  const runAnalysis = analyzerFn || (async ({ stockContext, userId, schedule }) => {
+    const schedModel = String(schedule?.model || STOCK_ANALYSIS_MODEL).trim();
+    const schedProvider = String(schedule?.provider || inferProviderForModel(schedModel, 'gemini')).trim().toLowerCase();
+    const apiKey = resolveProviderApiKey(userId, schedProvider);
     return analyzeWatchlistStockWithAi({
       stockContext,
-      model: STOCK_ANALYSIS_MODEL,
-      provider: 'gemini',
+      model: schedModel,
+      provider: schedProvider,
       apiKey,
       allowHeuristicFallback: false
     });

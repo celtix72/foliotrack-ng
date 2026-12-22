@@ -1240,26 +1240,32 @@ async function analyzeWatchlistStockWithAi({
   let selectedProvider = provider || 'gemini';
   let activeKey = apiKey ? String(apiKey).trim() : null;
 
-  if (selectedProvider === 'auto' || selectedProvider === 'gemini') {
-    if (!activeKey && process.env.GEMINI_API_KEY) {
-      activeKey = process.env.GEMINI_API_KEY.trim();
-    }
+  if (selectedProvider === 'auto') {
     if (activeKey) {
       selectedProvider = 'gemini';
-    } else if (selectedProvider === 'auto') {
-      if (process.env.NVIDIA_API_KEY) {
-        selectedProvider = 'nvidia';
-        activeKey = process.env.NVIDIA_API_KEY.trim();
-      } else if (process.env.OPENAI_API_KEY) {
-        selectedProvider = 'openai';
-        activeKey = process.env.OPENAI_API_KEY.trim();
-      } else if (process.env.OPENROUTER_API_KEY) {
-        selectedProvider = 'openrouter';
-        activeKey = process.env.OPENROUTER_API_KEY.trim();
-      } else {
-        selectedProvider = 'heuristic';
-      }
+    } else if (process.env.GEMINI_API_KEY) {
+      selectedProvider = 'gemini';
+      activeKey = process.env.GEMINI_API_KEY.trim();
+    } else if (process.env.NVIDIA_API_KEY) {
+      selectedProvider = 'nvidia';
+      activeKey = process.env.NVIDIA_API_KEY.trim();
+    } else if (process.env.OPENAI_API_KEY) {
+      selectedProvider = 'openai';
+      activeKey = process.env.OPENAI_API_KEY.trim();
+    } else if (process.env.OPENROUTER_API_KEY) {
+      selectedProvider = 'openrouter';
+      activeKey = process.env.OPENROUTER_API_KEY.trim();
+    } else {
+      selectedProvider = 'heuristic';
     }
+  } else if (selectedProvider === 'gemini' && !activeKey && process.env.GEMINI_API_KEY) {
+    activeKey = process.env.GEMINI_API_KEY.trim();
+  } else if (selectedProvider === 'nvidia' && !activeKey && process.env.NVIDIA_API_KEY) {
+    activeKey = process.env.NVIDIA_API_KEY.trim();
+  } else if (selectedProvider === 'openai' && !activeKey && process.env.OPENAI_API_KEY) {
+    activeKey = process.env.OPENAI_API_KEY.trim();
+  } else if (selectedProvider === 'openrouter' && !activeKey && process.env.OPENROUTER_API_KEY) {
+    activeKey = process.env.OPENROUTER_API_KEY.trim();
   }
 
   if (selectedProvider === 'heuristic') {
@@ -1275,7 +1281,7 @@ async function analyzeWatchlistStockWithAi({
 
   if (!activeKey) {
     if (!allowHeuristicFallback) {
-      throw new Error('Chiave API Google Gemini mancante per eseguire analisi schedulata con gemini-flash-latest.');
+      throw new Error(`Chiave API ${selectedProvider.toUpperCase()} mancante per eseguire analisi con ${model || DEFAULT_STOCK_ANALYSIS_MODEL}.`);
     }
     return {
       provider: 'heuristic',
@@ -1292,10 +1298,10 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
 
   if (selectedProvider === 'gemini') {
     try {
-      const targetModel = DEFAULT_STOCK_ANALYSIS_MODEL;
+      const targetModel = model || DEFAULT_STOCK_ANALYSIS_MODEL;
       const res = await callGeminiGenerate({
         apiKey: activeKey,
-        model: model || targetModel,
+        model: targetModel,
         systemText,
         contents: [{ role: 'user', parts: [{ text: finalPrompt }] }],
         temperature: 0.3
@@ -1348,7 +1354,7 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
 
   try {
     const res = await fetch(`${baseUrl}/chat/completions`, {
-      signal: AbortSignal.timeout(45000),
+      signal: AbortSignal.timeout(90000),
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -1372,15 +1378,21 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
       model: usedModel,
       prompt: finalPrompt,
       message: replyText,
+      usedFallback: false,
       ...built
     };
   } catch (err) {
+    if (!allowHeuristicFallback) {
+      throw err;
+    }
     console.warn(`[AI Watchlist Stock] ${selectedProvider} call failed:`, err.message);
     return {
       provider: 'heuristic',
       model: 'motore-quantitativo-fallback',
       prompt: finalPrompt,
       message: `⚠️ *(Chiamata a ${selectedProvider.toUpperCase()} non riuscita: ${err.message}. Di seguito l'analisi quantitativa locale)*\n\n${generateHeuristicWatchlistStockAssessment(stockContext)}`,
+      usedFallback: true,
+      errorMessage: err.message,
       ...built
     };
   }

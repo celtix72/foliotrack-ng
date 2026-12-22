@@ -1,6 +1,7 @@
 const express = require('express');
 const { db, getSetting, setSetting, encrypt, decrypt, resetFinancialDatabase } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
+const { normalizeStockAnalysisLlms } = require('../utils/aiModelsCatalog');
 
 const router = express.Router();
 
@@ -75,13 +76,30 @@ router.put('/', (req, res) => {
 
   // Single key format with explicit encrypted flag
   if (typeof body.key === 'string' && 'value' in body) {
+    let valToSave = body.value;
+    if (body.key === 'stock_analysis_llms') {
+      try {
+        valToSave = JSON.stringify(normalizeStockAnalysisLlms(body.value, { strict: true }));
+      } catch (err) {
+        return res.status(400).json({ success: false, error: err.message });
+      }
+    }
     const shouldEncrypt = Boolean(body.encrypted);
-    setSetting(userId, body.key, body.value, shouldEncrypt);
+    setSetting(userId, body.key, valToSave, shouldEncrypt);
     return res.json({
       success: true,
       message: `Impostazione '${body.key}' salvata con successo.`,
       encrypted: shouldEncrypt
     });
+  }
+
+  // Validate stock_analysis_llms upfront if supplied in batch settings update
+  if ('stock_analysis_llms' in body) {
+    try {
+      body.stock_analysis_llms = JSON.stringify(normalizeStockAnalysisLlms(body.stock_analysis_llms, { strict: true }));
+    } catch (err) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
   }
 
   // Multiple key-values dictionary format

@@ -1032,6 +1032,59 @@
 
   const DEDICATED_STOCK_MODEL = 'gemini-flash-latest';
   const preparedWatchlistPrompts = new Map();
+  let configuredStockLlms = [{ provider: 'gemini', model: DEDICATED_STOCK_MODEL, label: 'Google Gemini Flash Latest' }];
+
+  function getSelectedStockLlm(preferScheduleModal = false) {
+    const sel = preferScheduleModal
+      ? (document.getElementById('scheduleLlmSelect') || document.getElementById('watchlistLlmSelect'))
+      : document.getElementById('watchlistLlmSelect');
+
+    const rawVal = sel?.value || '';
+    if (rawVal.includes('::')) {
+      const [provider, model] = rawVal.split('::');
+      if (provider && model) {
+        const opt = sel?.selectedOptions?.[0];
+        const label = opt?.textContent?.trim() || model;
+        return { provider, model, label };
+      }
+    }
+    const first = configuredStockLlms[0] || { provider: 'gemini', model: DEDICATED_STOCK_MODEL, label: DEDICATED_STOCK_MODEL };
+    return { provider: first.provider, model: first.model, label: first.label || first.model };
+  }
+
+  async function loadConfiguredStockLlms() {
+    const mainSel = document.getElementById('watchlistLlmSelect');
+    const schedSel = document.getElementById('scheduleLlmSelect');
+    if (!mainSel && !schedSel) return [];
+
+    try {
+      const res = await fetch('/api/ai/models');
+      const data = await res.json();
+      if (data.success && Array.isArray(data.stockAnalysisLlms) && data.stockAnalysisLlms.length > 0) {
+        configuredStockLlms = data.stockAnalysisLlms.slice(0, 4);
+      }
+    } catch (err) {
+      console.warn('[AI Watchlist] Errore caricamento LLM configurati:', err);
+    }
+
+    const savedVal = localStorage.getItem('foliotrack_stock_analysis_llm');
+    const optsHtml = configuredStockLlms.slice(0, 4).map(item => {
+      const val = `${item.provider}::${item.model}`;
+      const badge = item.providerBadge || item.provider.toUpperCase();
+      const keyWarn = item.hasApiKey === false ? ' [Manca Chiave]' : '';
+      return `<option value="${escapeHtml(val)}" data-provider="${escapeHtml(item.provider)}" data-model="${escapeHtml(item.model)}">${escapeHtml(`${badge} • ${item.model}${keyWarn}`)}</option>`;
+    }).join('');
+
+    [mainSel, schedSel].forEach(sel => {
+      if (!sel) return;
+      sel.innerHTML = optsHtml;
+      if (savedVal && sel.querySelector(`option[value="${CSS.escape ? CSS.escape(savedVal) : savedVal}"]`)) {
+        sel.value = savedVal;
+      }
+    });
+
+    return configuredStockLlms;
+  }
 
   function setAutoPromptStatus(text, isReady = false) {
     const el = document.getElementById('watchlistAutoPromptStatus');
@@ -1127,9 +1180,10 @@
     const styleMeta = item?.equityCategory ? WATCHLIST_STYLE_META[item.equityCategory] : null;
     const styleTag = styleMeta ? ` [${styleMeta.icon} ${styleMeta.label}]` : '';
     const cachedPromptObj = preparedWatchlistPrompts.get(ticker);
+    const selectedLlm = getSelectedStockLlm(false);
 
-    appendUserMessage(`🔎 Analisi AI Titolo Watchlist (${DEDICATED_STOCK_MODEL}): ${ticker}${styleTag}`);
-    showThinkingIndicator(`${DEDICATED_STOCK_MODEL} (${ticker})`);
+    appendUserMessage(`🔎 Analisi AI Titolo Watchlist (${selectedLlm.model}): ${ticker}${styleTag}`);
+    showThinkingIndicator(`${selectedLlm.model} (${ticker})`);
 
     const runBtn = document.getElementById('btnRunWatchlistAnalysis');
     const sendBtn = document.getElementById('btnSendPrompt');
@@ -1143,8 +1197,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ticker,
-          model: DEDICATED_STOCK_MODEL,
-          provider: 'gemini',
+          model: selectedLlm.model,
+          provider: selectedLlm.provider,
           customPrompt: cachedPromptObj?.prompt || undefined
         })
       });
@@ -1173,7 +1227,7 @@
       }
 
       appendModelMessage(data.response, {
-        model: `${data.model || DEDICATED_STOCK_MODEL} • ${ticker} (${data.styleLabel || data.equityCategory})`,
+        model: `${data.model || selectedLlm.model} • ${ticker} (${data.styleLabel || data.equityCategory})`,
         verdict: data.verdict || null,
         verdictSummary: data.verdictSummary || null
       });
@@ -1245,6 +1299,7 @@
               <strong class="text-gray-900 dark:text-white">${escapeHtml(s.ticker)}</strong>
               <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${st.cls}">${st.icon} ${st.label}</span>
               ${s.last_verdict ? getVerdictBadge(s.last_verdict) : ''}
+              <span class="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[9px]">🤖 ${escapeHtml(s.model || DEDICATED_STOCK_MODEL)}</span>
               <span class="text-[10px] text-gray-400">${formatScheduleFrequency(s)}</span>
               ${s.status !== 'COMPLETED' ? `<span class="text-[10px] text-gray-400">• Prossima: ${nextTime}</span>` : ''}
             </div>
@@ -1312,6 +1367,7 @@
     const effHour = runHour !== null ? runHour : parseInt(document.getElementById('scheduleHourInput')?.value || '22', 10);
     const effMin = runMinute !== null ? runMinute : parseInt(document.getElementById('scheduleMinuteInput')?.value || '15', 10);
     const effDow = dayOfWeek !== null ? dayOfWeek : document.getElementById('scheduleDowSelect')?.value;
+    const selectedLlm = getSelectedStockLlm(scope === null);
 
     if (effScope === 'SINGLE' && !ticker) {
       showPromptFeedback('Seleziona un titolo azionario dalla lista.', true);
@@ -1325,6 +1381,8 @@
         body: JSON.stringify({
           mode: effScope,
           ticker: effScope === 'SINGLE' ? ticker : undefined,
+          provider: selectedLlm.provider,
+          model: selectedLlm.model,
           frequency: effFreq,
           runHour: effHour,
           runMinute: effMin,
@@ -1337,7 +1395,7 @@
       }
 
       document.getElementById('watchlistScheduleModal')?.classList.add('hidden');
-      showPromptFeedback(`✓ Accodate ${data.count} analisi con ${data.model || DEDICATED_STOCK_MODEL}.`);
+      showPromptFeedback(`✓ Accodate ${data.count} analisi con ${data.model || selectedLlm.model}.`);
       await loadWatchlistSchedules();
     } catch (err) {
       showPromptFeedback(err.message, true);
@@ -1353,7 +1411,7 @@
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Errore avvio coda.');
-      showPromptFeedback(`⏳ Esecuzione avviata con ${DEDICATED_STOCK_MODEL}...`);
+      showPromptFeedback(`⏳ Esecuzione avviata con ${data.schedule?.model || DEDICATED_STOCK_MODEL}...`);
       await loadWatchlistSchedules();
     } catch (err) {
       showPromptFeedback(err.message, true);
@@ -1419,6 +1477,9 @@
 
     document.getElementById('btnOpenScheduleModal')?.addEventListener('click', () => {
       updateFreqVisibility();
+      const mainSel = document.getElementById('watchlistLlmSelect');
+      const schedSel = document.getElementById('scheduleLlmSelect');
+      if (mainSel && schedSel && mainSel.value) schedSel.value = mainSel.value;
       schedModal?.classList.remove('hidden');
     });
     document.getElementById('btnCloseScheduleModal')?.addEventListener('click', () => schedModal?.classList.add('hidden'));
@@ -2223,8 +2284,14 @@
 
     // Watchlist Stock AI Analysis & Scheduler Controls
     initWatchlistScheduleUiHandlers();
+    await loadConfiguredStockLlms();
     await loadWatchlistStocksForAi();
     await loadWatchlistSchedules();
+    document.getElementById('watchlistLlmSelect')?.addEventListener('change', (e) => {
+      localStorage.setItem('foliotrack_stock_analysis_llm', e.target.value);
+      const schedSel = document.getElementById('scheduleLlmSelect');
+      if (schedSel && e.target.value) schedSel.value = e.target.value;
+    });
     document.getElementById('watchlistStockSelect')?.addEventListener('change', (e) => {
       updateWatchlistStyleBadgeForTicker(e.target.value);
       prepareWatchlistStockPrompt(e.target.value);
@@ -2250,6 +2317,8 @@
     resetChatHistory,
     renderMarkdown,
     loadWatchlistStocksForAi,
+    loadConfiguredStockLlms,
+    getSelectedStockLlm,
     prepareWatchlistStockPrompt,
     openWatchlistPromptPreviewModal,
     runWatchlistStockAnalysis,

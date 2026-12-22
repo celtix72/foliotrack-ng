@@ -550,6 +550,123 @@ Ottimi margini.
     assert.equal(delRes.status, 200);
   });
 
+  test('Max 4 Stock Analysis LLMs configuration (AI & API Keys), /api/ai/models, validation & UI exposure', async () => {
+    // 1. GET /api/ai/models exposes all 4 providers and default stockAnalysisLlms
+    const modelsRes = await fetch(`${baseUrl}/api/ai/models`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(modelsRes.status, 200);
+    const modelsData = await modelsRes.json();
+    assert.equal(modelsData.success, true);
+    assert.equal(modelsData.maxStockLlms, 4);
+    for (const p of ['gemini', 'nvidia', 'openai', 'openrouter']) {
+      assert.ok(modelsData.providers[p], `Missing provider ${p}`);
+      assert.ok(Array.isArray(modelsData.providers[p].models) && modelsData.providers[p].models.length >= 4);
+    }
+    assert.ok(Array.isArray(modelsData.stockAnalysisLlms) && modelsData.stockAnalysisLlms.length === 1);
+    assert.equal(modelsData.stockAnalysisLlms[0].model, 'gemini-flash-latest');
+
+    // 2. Rejects > 4 LLMs on PUT /api/ai/stock-llms and PUT /api/settings
+    const tooMany = [
+      { provider: 'gemini', model: 'gemini-flash-latest' },
+      { provider: 'gemini', model: 'gemini-2.5-pro' },
+      { provider: 'openai', model: 'gpt-4o' },
+      { provider: 'nvidia', model: 'nvidia/nemotron-3-ultra-550b-a55b' },
+      { provider: 'openrouter', model: 'anthropic/claude-3.5-sonnet' }
+    ];
+    const rejectPut = await fetch(`${baseUrl}/api/ai/stock-llms`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ llms: tooMany })
+    });
+    assert.equal(rejectPut.status, 400);
+
+    const rejectSettings = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ stock_analysis_llms: tooMany })
+    });
+    assert.equal(rejectSettings.status, 400);
+
+    // 3. Accepts exactly 4 LLMs across multiple providers via /api/settings
+    const fourLlms = tooMany.slice(0, 4);
+    const saveSettings = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ stock_analysis_llms: JSON.stringify(fourLlms) })
+    });
+    assert.equal(saveSettings.status, 200);
+
+    const modelsAfterRes = await fetch(`${baseUrl}/api/ai/models`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const modelsAfterData = await modelsAfterRes.json();
+    assert.equal(modelsAfterData.stockAnalysisLlms.length, 4);
+    assert.equal(modelsAfterData.stockAnalysisLlms[2].provider, 'openai');
+    assert.equal(modelsAfterData.stockAnalysisLlms[2].model, 'gpt-4o');
+
+    // 4. Scheduling with one of the 4 configured LLMs stores provider + model; unconfigured LLM is rejected (400)
+    const schedAllowed = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        mode: 'SINGLE',
+        ticker: 'MU',
+        provider: 'openai',
+        model: 'gpt-4o',
+        frequency: 'DAILY',
+        runHour: 21,
+        runMinute: 30
+      })
+    });
+    assert.equal(schedAllowed.status, 201);
+    const schedAllowedData = await schedAllowed.json();
+    assert.equal(schedAllowedData.provider, 'openai');
+    assert.equal(schedAllowedData.model, 'gpt-4o');
+    assert.equal(schedAllowedData.schedules[0].provider, 'openai');
+    assert.equal(schedAllowedData.schedules[0].model, 'gpt-4o');
+
+    await fetch(`${baseUrl}/api/ai/watchlist-schedules/${schedAllowedData.schedules[0].id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+
+    const schedDisallowed = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        mode: 'SINGLE',
+        ticker: 'MU',
+        provider: 'openrouter',
+        model: 'anthropic/claude-3.5-sonnet',
+        frequency: 'ONCE'
+      })
+    });
+    assert.equal(schedDisallowed.status, 400);
+
+    // 5. Verify Settings & AI Advisor Desktop/Mobile UI controls exist
+    const settingsDesk = fs.readFileSync(path.join(__dirname, '../private_views/settings.html'), 'utf8');
+    const settingsMob = fs.readFileSync(path.join(__dirname, '../private_views/settings_mobile.html'), 'utf8');
+    const settingsJs = fs.readFileSync(path.join(__dirname, '../public/settings.js'), 'utf8');
+    const advDesk = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor.html'), 'utf8');
+    const advMob = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor_mobile.html'), 'utf8');
+    const aiJs = fs.readFileSync(path.join(__dirname, '../public/ai_reports.js'), 'utf8');
+
+    for (const id of ['stockLlmsConfigCard', 'stockLlmsSlotsContainer', 'stockLlmsCountBadge', 'btnRefreshAvailableAiModels']) {
+      assert.ok(settingsDesk.includes(id), `settings.html missing ${id}`);
+      assert.ok(settingsMob.includes(id), `settings_mobile.html missing ${id}`);
+    }
+    assert.ok(settingsJs.includes('loadStockAiModelsConfig'));
+    assert.ok(settingsJs.includes('stock_analysis_llms'));
+
+    for (const id of ['watchlistLlmSelect', 'scheduleLlmSelect']) {
+      assert.ok(advDesk.includes(id), `ai_advisor.html missing ${id}`);
+      assert.ok(advMob.includes(id), `ai_advisor_mobile.html missing ${id}`);
+    }
+    assert.ok(aiJs.includes('loadConfiguredStockLlms'));
+    assert.ok(aiJs.includes('/api/ai/models'));
+  });
+
   test('Legacy DB startup migration upgrades existing ai_reports without ticker/verdict columns and backfills data', () => {
     const Database = require('better-sqlite3');
     const LEGACY_DB = path.join(__dirname, 'test_legacy_ai_reports.db');

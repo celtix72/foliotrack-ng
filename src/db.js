@@ -412,6 +412,7 @@ function createSchema(database) {
       run_hour INTEGER NOT NULL DEFAULT 22,
       run_minute INTEGER NOT NULL DEFAULT 0,
       day_of_week INTEGER DEFAULT NULL,
+      provider TEXT NOT NULL DEFAULT 'gemini',
       model TEXT NOT NULL DEFAULT 'gemini-flash-latest',
       status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'RUNNING', 'COMPLETED', 'RETRY_WAIT', 'FAILED', 'PAUSED')),
       attempts INTEGER NOT NULL DEFAULT 0,
@@ -701,6 +702,7 @@ function createSchema(database) {
   } catch {}
 
   // Recover any interrupted scheduled AI stock jobs after restart
+  try { database.exec("ALTER TABLE ai_stock_schedules ADD COLUMN provider TEXT NOT NULL DEFAULT 'gemini'"); } catch {}
   try {
     database.prepare(`
       UPDATE ai_stock_schedules

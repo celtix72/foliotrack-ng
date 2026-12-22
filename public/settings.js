@@ -332,6 +332,7 @@ function initEventListeners() {
   document.getElementById('settings-form')?.addEventListener('submit', handleSaveSettings);
   document.getElementById('btn-save-settings-ai')?.addEventListener('click', handleSaveSettings);
   document.getElementById('btn-save-ai-settings')?.addEventListener('click', handleSaveSettings);
+  document.getElementById('btnRefreshAvailableAiModels')?.addEventListener('click', () => loadStockAiModelsConfig(true));
   document.querySelectorAll('.btn-toggle-key-vis').forEach(btn => {
     btn.addEventListener('click', () => {
       const targetId = btn.getAttribute('data-target');
@@ -2675,8 +2676,166 @@ async function loadSettings() {
       window.setWidgetTypography({ fontFamily: family, fontSize: size, fontVariant: variant, fontWeight: weight }, false);
     }
     updateWidgetTypographyPreview({ fontFamily: family, fontSize: size, fontVariant: variant, fontWeight: weight });
+
+    await loadStockAiModelsConfig(false);
   } catch (err) {
     console.error('Errore caricamento impostazioni:', err);
+  }
+}
+
+let cachedAiModelsMatrix = null;
+
+function updateStockLlmsCountBadge() {
+  const badge = document.getElementById('stockLlmsCountBadge');
+  if (!badge) return;
+  const activeCount = collectStockLlmSlotsFromUi().length;
+  badge.textContent = `${activeCount} / 4`;
+}
+
+function populateSlotModelOptions(slotEl, providerId, selectedModelId = '') {
+  const modelSel = slotEl?.querySelector('.stock-llm-model');
+  const keyBadge = slotEl?.querySelector('.stock-llm-key-status');
+  if (!modelSel) return;
+
+  if (!providerId || providerId === 'none') {
+    modelSel.innerHTML = '<option value="">— Disattivo —</option>';
+    modelSel.disabled = true;
+    if (keyBadge) {
+      keyBadge.textContent = 'Non attivo';
+      keyBadge.className = 'stock-llm-key-status text-[10px] font-mono text-gray-400';
+    }
+    return;
+  }
+
+  const provData = cachedAiModelsMatrix?.providers?.[providerId];
+  const models = Array.isArray(provData?.models) ? provData.models : [];
+  modelSel.disabled = false;
+
+  const list = [...models];
+  if (selectedModelId && !list.some(m => m.id === selectedModelId)) {
+    list.unshift({ id: selectedModelId, label: selectedModelId, source: 'saved' });
+  }
+
+  modelSel.innerHTML = list.map(m => {
+    const srcTag = m.source === 'live' ? ' ★' : '';
+    return `<option value="${escapeHtml(m.id)}">${escapeHtml((m.label || m.id) + srcTag)}</option>`;
+  }).join('');
+
+  if (selectedModelId && list.some(m => m.id === selectedModelId)) {
+    modelSel.value = selectedModelId;
+  }
+
+  if (keyBadge) {
+    if (provData?.hasApiKey) {
+      keyBadge.textContent = '✓ Chiave OK';
+      keyBadge.className = 'stock-llm-key-status text-[10px] font-mono font-semibold text-emerald-600 dark:text-emerald-400';
+    } else {
+      keyBadge.textContent = '⚠️ Manca Chiave';
+      keyBadge.className = 'stock-llm-key-status text-[10px] font-mono font-semibold text-amber-600 dark:text-amber-400';
+    }
+  }
+}
+
+function renderStockLlmSlots(matrix) {
+  const container = document.getElementById('stockLlmsSlotsContainer');
+  if (!container || !matrix) return;
+
+  const providers = matrix.providers || {};
+  const configured = Array.isArray(matrix.stockAnalysisLlms) ? matrix.stockAnalysisLlms : [];
+  const providerOrder = ['gemini', 'nvidia', 'openai', 'openrouter'];
+
+  let html = '';
+  for (let i = 0; i < 4; i++) {
+    const slotCfg = configured[i] || null;
+    const isPrimary = i === 0;
+    const activeProvider = slotCfg?.provider || (isPrimary ? 'gemini' : 'none');
+
+    html += `
+      <div class="stock-llm-slot p-3 rounded-xl bg-white dark:bg-[#141416] border border-gray-200/80 dark:border-white/10 space-y-2" data-slot-idx="${i}">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-mono font-bold text-gray-800 dark:text-gray-200">
+            ${isPrimary ? 'LLM #1 (Predefinito)' : `LLM #${i + 1}`}
+          </span>
+          <span class="stock-llm-key-status text-[10px] font-mono text-gray-400">-</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-5 gap-2">
+          <select class="stock-llm-provider sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#1c1c20] text-[11px] font-mono text-gray-900 dark:text-white">
+            <option value="none" ${activeProvider === 'none' ? 'selected' : ''}>— Disattivo —</option>
+            ${providerOrder.map(pid => {
+              const p = providers[pid];
+              if (!p) return '';
+              const mark = p.hasApiKey ? ' ✓' : '';
+              return `<option value="${pid}" ${activeProvider === pid ? 'selected' : ''}>${escapeHtml(p.name + mark)}</option>`;
+            }).join('')}
+          </select>
+          <select class="stock-llm-model sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#1c1c20] text-[11px] font-mono text-gray-900 dark:text-white">
+          </select>
+        </div>
+      </div>
+    `;
+  }
+
+  container.innerHTML = html;
+
+  container.querySelectorAll('.stock-llm-slot').forEach((slotEl, idx) => {
+    const slotCfg = configured[idx] || null;
+    const provSel = slotEl.querySelector('.stock-llm-provider');
+    const modelSel = slotEl.querySelector('.stock-llm-model');
+
+    populateSlotModelOptions(slotEl, provSel?.value || 'none', slotCfg?.model || '');
+
+    provSel?.addEventListener('change', () => {
+      populateSlotModelOptions(slotEl, provSel.value, '');
+      updateStockLlmsCountBadge();
+    });
+    modelSel?.addEventListener('change', updateStockLlmsCountBadge);
+  });
+
+  updateStockLlmsCountBadge();
+}
+
+function collectStockLlmSlotsFromUi() {
+  const container = document.getElementById('stockLlmsSlotsContainer');
+  if (!container) return [];
+  const slots = [];
+  const seen = new Set();
+
+  container.querySelectorAll('.stock-llm-slot').forEach(slotEl => {
+    const provider = String(slotEl.querySelector('.stock-llm-provider')?.value || '').trim().toLowerCase();
+    const modelSel = slotEl.querySelector('.stock-llm-model');
+    const model = String(modelSel?.value || '').trim();
+    if (!provider || provider === 'none' || !model) return;
+    const key = `${provider}::${model}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const label = modelSel?.selectedOptions?.[0]?.textContent?.replace(/\s*★$/, '')?.trim() || model;
+    slots.push({ provider, model, label });
+  });
+
+  return slots.slice(0, 4);
+}
+
+async function loadStockAiModelsConfig(forceRefresh = false) {
+  const container = document.getElementById('stockLlmsSlotsContainer');
+  if (!container) return;
+
+  const refreshBtn = document.getElementById('btnRefreshAvailableAiModels');
+  if (refreshBtn && forceRefresh) refreshBtn.disabled = true;
+
+  try {
+    const res = await fetch(forceRefresh ? '/api/ai/models?refresh=1' : '/api/ai/models');
+    const data = await res.json();
+    if (data.success && data.providers) {
+      cachedAiModelsMatrix = data;
+      renderStockLlmSlots(data);
+      if (forceRefresh) {
+        showToast('✓ Elenco modelli AI aggiornato dai provider configurati');
+      }
+    }
+  } catch (err) {
+    console.warn('Errore caricamento modelli AI:', err);
+  } finally {
+    if (refreshBtn && forceRefresh) refreshBtn.disabled = false;
   }
 }
 
@@ -2685,6 +2844,7 @@ async function handleSaveSettings(e) {
   const btn = document.getElementById('btn-save-settings') || document.getElementById('btn-save-settings-ai') || document.getElementById('btn-save-ai-settings');
   if (btn) btn.disabled = true;
 
+  const stockLlms = collectStockLlmSlotsFromUi();
   const payload = {
     telegram_bot_token: document.getElementById('telegram_bot_token')?.value || '',
     telegram_chat_id: document.getElementById('telegram_chat_id')?.value || '',
@@ -2694,7 +2854,8 @@ async function handleSaveSettings(e) {
     openrouter_api_key: document.getElementById('openrouter_api_key')?.value || '',
     tavily_api_key: document.getElementById('tavily_api_key')?.value || '',
     gdrive_client_email: document.getElementById('gdrive_client_email')?.value || '',
-    gdrive_folder_id: document.getElementById('gdrive_folder_id')?.value || ''
+    gdrive_folder_id: document.getElementById('gdrive_folder_id')?.value || '',
+    stock_analysis_llms: JSON.stringify(stockLlms)
   };
 
   try {
@@ -2705,7 +2866,8 @@ async function handleSaveSettings(e) {
     });
     const data = await res.json();
     if (data.success) {
-      showToast('✓ Impostazioni crittografate salvate con successo');
+      showToast('✓ Impostazioni e modelli LLM salvati con successo');
+      await loadStockAiModelsConfig(true);
     } else {
       showToast(data.error || 'Errore salvataggio impostazioni', true);
     }

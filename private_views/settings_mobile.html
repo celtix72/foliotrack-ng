@@ -593,7 +593,7 @@
               <span class="text-[9px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 font-semibold">Free 15 RPM</span>
             </div>
             <p class="text-[10px] text-gray-500 font-sans">
-              Modelli <code>gemini-2.0-flash</code>, <code>gemini-1.5-pro</code>.
+              Modelli <code>gemini-flash-latest</code>, <code>gemini-2.5-flash</code>, <code>gemini-2.5-pro</code>, <code>gemini-2.0-flash</code>.
             </p>
             <input type="password" id="gemini_api_key" placeholder="AIzaSy..."
               class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#141416] border border-gray-200 dark:border-white/10 text-xs">
@@ -677,8 +677,23 @@
           </div>
         </div>
 
+        <!-- Configurazione Max 4 LLM per Analisi Titoli -->
+        <div id="stockLlmsConfigCard" class="p-3 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/15 border border-emerald-500/20 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold text-gray-900 dark:text-white">🎯 LLM Analisi Titoli (Max 4)</span>
+            <div class="flex items-center space-x-1.5">
+              <span id="stockLlmsCountBadge" class="px-1.5 py-0.5 text-[9px] font-mono font-bold rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">1 / 4</span>
+              <button type="button" id="btnRefreshAvailableAiModels" class="px-2 py-0.5 rounded bg-white dark:bg-white/10 border border-gray-200 dark:border-white/10 text-[9px] font-mono">🔄</button>
+            </div>
+          </div>
+          <p class="text-[10px] font-mono text-gray-500 dark:text-gray-400">
+            Configura fino a 4 modelli selezionabili su AI Advisor per le analisi dei titoli.
+          </p>
+          <div id="stockLlmsSlotsContainer" class="space-y-2"></div>
+        </div>
+
         <button type="button" id="btn-save-settings-ai" class="btn-pill w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm text-center">
-          💾 Salva Token AI
+          💾 Salva Token & Modelli AI
         </button>
       </div>
     </div>
@@ -1165,7 +1180,7 @@
   <!-- MOBILE_NAV_PARTIAL -->
 
   <script src="/push_client.js"></script>
-  <script src="/settings.js?v=20261215_03"></script>
+  <script src="/settings.js?v=20261222_01"></script>
   <script src="/header_indices.js"></script>
 </body>
 </html>

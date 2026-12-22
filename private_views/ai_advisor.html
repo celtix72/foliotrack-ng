@@ -98,16 +98,25 @@
             </div>
           </div>
 
-          <!-- Analisi Titolo Azionario in Watchlist (Prompt Automatico + Scheduler + gemini-flash-latest) -->
+          <!-- Analisi Titolo Azionario in Watchlist (Prompt Automatico + Scheduler + Max 4 LLM) -->
           <div class="p-3.5 rounded-2xl bg-gradient-to-r from-slate-50/90 to-emerald-50/40 dark:from-white/[0.03] dark:to-emerald-950/15 border border-gray-200/80 dark:border-white/10 space-y-2.5 no-print">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center space-x-2 flex-wrap gap-y-1">
                 <span class="text-sm">🔎</span>
                 <span class="text-xs font-bold text-gray-900 dark:text-white">Analisi AI Titolo in Watchlist</span>
                 <span id="watchlistStockStyleBadge" class="hidden px-2 py-0.5 rounded text-[10px] font-mono font-bold border"></span>
-                <span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300 border border-blue-500/20">⚡ gemini-flash-latest</span>
               </div>
-              <span id="watchlistAutoPromptStatus" class="text-[10px] font-mono text-gray-500 dark:text-gray-400">
+              <div class="flex items-center space-x-2 flex-wrap gap-y-1">
+                <select id="watchlistLlmSelect" class="px-2.5 py-1 rounded-lg border border-blue-500/30 bg-white dark:bg-[#141416] text-[11px] font-mono font-semibold text-blue-800 dark:text-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-500" title="Seleziona uno dei max 4 LLM configurati in Impostazioni > AI & API Keys">
+                  <option value="gemini::gemini-flash-latest" data-provider="gemini" data-model="gemini-flash-latest">✦ gemini-flash-latest</option>
+                </select>
+                <a href="/settings#ai" class="text-[10px] font-mono text-gray-500 hover:text-emerald-600 dark:hover:text-emerald-400 underline" title="Configura fino a 4 LLM per le analisi titoli">
+                  ⚙️ Configura (max 4)
+                </a>
+              </div>
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-mono text-gray-500 dark:text-gray-400">
+              <span id="watchlistAutoPromptStatus">
                 Prompt preparato automaticamente al cambio titolo • Pronto per analisi o copia esterna
               </span>
             </div>
@@ -124,7 +133,7 @@
                   <span>🗓️</span>
                   <span>Schedula / Coda</span>
                 </button>
-                <button id="btnRunWatchlistAnalysis" type="button" class="btn-pill px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition shadow-sm shadow-emerald-600/20 flex items-center space-x-1 disabled:opacity-50 cursor-pointer" title="Analizza subito con gemini-flash-latest (prompt compilato automaticamente)">
+                <button id="btnRunWatchlistAnalysis" type="button" class="btn-pill px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition shadow-sm shadow-emerald-600/20 flex items-center space-x-1 disabled:opacity-50 cursor-pointer" title="Analizza subito con l'LLM selezionato (prompt compilato automaticamente)">
                   <span>Analizza Titolo</span>
                   <span>✦</span>
                 </button>
@@ -565,7 +574,7 @@
             📋 Copia Prompt
           </button>
           <button id="btnRunFromPromptPreview" type="button" class="btn-pill px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition cursor-pointer">
-            Analizza con gemini-flash-latest ✦
+            Analizza con LLM Selezionato ✦
           </button>
         </div>
       </div>
@@ -588,7 +597,13 @@
       </div>
       <div class="p-5 space-y-3.5 text-xs">
         <div class="p-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-500/20 text-[11px] font-mono text-blue-800 dark:text-blue-200">
-          ⚡ Le esecuzioni schedulate usano esclusivamente <strong>gemini-flash-latest</strong> con coda temporizzata (20s tra titoli) e fino a 3 tentativi automatici.
+          ⚡ Le esecuzioni schedulate usano l'LLM scelto tra quelli configurati su <strong>AI &amp; API Keys</strong> (max 4), con coda temporizzata (20s tra titoli) e fino a 3 tentativi automatici.
+        </div>
+        <div>
+          <label class="block font-mono text-[11px] text-gray-500 mb-1">Modello LLM Analisi</label>
+          <select id="scheduleLlmSelect" class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white">
+            <option value="gemini::gemini-flash-latest" data-provider="gemini" data-model="gemini-flash-latest">✦ gemini-flash-latest</option>
+          </select>
         </div>
         <div>
           <label class="block font-mono text-[11px] text-gray-500 mb-1">Ambito</label>
@@ -640,7 +655,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261221_03"></script>
+  <script src="/ai_reports.js?v=20261222_01"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

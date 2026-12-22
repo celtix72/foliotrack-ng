@@ -3,7 +3,7 @@
  */
 
 const express = require('express');
-const { db, getSetting } = require('../db');
+const { db, getSetting, setSetting } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { recalculatePortfolio, checkPortfolioAccess } = require('./portfolios');
 const { getAggregatedPortfolioData } = require('../services/portfolioAggregationService');
@@ -22,6 +22,13 @@ const {
   processDueStockAiSchedules,
   runSingleStockScheduleNow
 } = require('../services/aiStockSchedulerService');
+const {
+  MAX_STOCK_ANALYSIS_LLMS,
+  normalizeStockAnalysisLlms,
+  getConfiguredStockAnalysisLlms,
+  getAvailableAiModelsMatrix,
+  inferProviderForModel
+} = require('../utils/aiModelsCatalog');
 const yahooFinance = require('../services/yahooFinance');
 const marketService = require('../services/marketService');
 const {
@@ -129,6 +136,47 @@ router.get('/status', (req, res) => {
     openaiKeyMasked: openaiKey ? (String(openaiKey).slice(0, 7) + '...' + String(openaiKey).slice(-4)) : null,
     defaultModel
   });
+});
+
+/**
+ * GET /api/ai/models
+ * Returns all supported/live-discovered models per provider and the user's configured max-4 Stock Analysis LLMs.
+ */
+router.get('/models', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  try {
+    const matrix = await getAvailableAiModelsMatrix({
+      dbInstance: db,
+      userId: req.user.id,
+      forceRefresh
+    });
+    return res.json({
+      success: true,
+      ...matrix
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * PUT /api/ai/stock-llms
+ * Saves up to MAX_STOCK_ANALYSIS_LLMS (4) selectable LLMs for stock analyses.
+ */
+router.put('/stock-llms', (req, res) => {
+  try {
+    const raw = req.body?.llms ?? req.body?.stockAnalysisLlms ?? req.body;
+    const normalized = normalizeStockAnalysisLlms(raw, { strict: true });
+    setSetting(req.user.id, 'stock_analysis_llms', JSON.stringify(normalized), false);
+    const enriched = getConfiguredStockAnalysisLlms(db, req.user.id);
+    return res.json({
+      success: true,
+      maxStockLlms: MAX_STOCK_ANALYSIS_LLMS,
+      stockAnalysisLlms: enriched
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
 });
 
 /**
@@ -653,13 +701,46 @@ router.get('/prompts/watchlist-stock', async (req, res) => {
 });
 
 /**
+ * Validates and resolves the requested stock-analysis LLM against the user's configured max-4 list.
+ */
+function resolveSelectedStockLlm(userId, requestedProvider = null, requestedModel = null) {
+  if (String(requestedProvider || '').toLowerCase() === 'heuristic') {
+    return { provider: 'heuristic', model: 'motore-quantitativo-locale' };
+  }
+
+  const configured = getConfiguredStockAnalysisLlms(db, userId);
+  const reqModel = requestedModel ? String(requestedModel).trim() : '';
+  const reqProv = (requestedProvider && String(requestedProvider).toLowerCase() !== 'auto')
+    ? String(requestedProvider).trim().toLowerCase()
+    : '';
+
+  if (!reqModel && !reqProv) {
+    const first = configured[0] || { provider: 'gemini', model: STOCK_ANALYSIS_MODEL || DEFAULT_STOCK_ANALYSIS_MODEL };
+    return { provider: first.provider, model: first.model };
+  }
+
+  const matched = configured.find(item =>
+    (!reqModel || item.model === reqModel) &&
+    (!reqProv || item.provider === reqProv)
+  );
+  if (matched) {
+    return { provider: matched.provider, model: matched.model };
+  }
+
+  const err = new Error('Il modello selezionato non rientra tra gli LLM configurati per le analisi titoli (max 4) su Impostazioni > AI & API Keys.');
+  err.statusCode = 400;
+  throw err;
+}
+
+/**
  * POST /api/ai/watchlist-analyze
- * Runs the style-specific AI analysis on a watchlist equity and archives the resulting report.
+ * Runs the style-specific AI analysis on a watchlist equity using a configured LLM (max 4) and archives the report.
  */
 router.post('/watchlist-analyze', async (req, res) => {
   const {
     ticker,
-    provider = 'gemini',
+    provider = null,
+    model = null,
     customBaseUrl,
     customPrompt,
     skipLive = false
@@ -671,6 +752,7 @@ router.post('/watchlist-analyze', async (req, res) => {
   }
 
   try {
+    const chosenLlm = resolveSelectedStockLlm(req.user.id, provider, model);
     const stockContext = await buildWatchlistStockContext({
       dbInstance: db,
       ticker: cleanTicker,
@@ -679,17 +761,14 @@ router.post('/watchlist-analyze', async (req, res) => {
       skipLive: Boolean(skipLive)
     });
 
-    // Dedicated high-precision model for equity stock analysis (unless offline heuristic explicitly requested)
-    const enforcedProvider = provider === 'heuristic' ? 'heuristic' : 'gemini';
-    const enforcedModel = STOCK_ANALYSIS_MODEL || DEFAULT_STOCK_ANALYSIS_MODEL || 'gemini-flash-latest';
-    const effectiveKey = resolveApiKey(enforcedProvider, req.body?.apiKey, req.user.id);
+    const effectiveKey = resolveApiKey(chosenLlm.provider, req.body?.apiKey, req.user.id);
 
     const result = await analyzeWatchlistStockWithAi({
       stockContext,
       customPrompt,
-      model: enforcedModel,
+      model: chosenLlm.model,
       apiKey: effectiveKey,
-      provider: enforcedProvider,
+      provider: chosenLlm.provider,
       customBaseUrl
     });
 
@@ -713,6 +792,8 @@ router.post('/watchlist-analyze', async (req, res) => {
       response: result.message,
       provider: result.provider,
       model: result.model,
+      selectedProvider: chosenLlm.provider,
+      selectedModel: chosenLlm.model,
       usedFallback: Boolean(result.usedFallback),
       reportId: saved.reportId
     });
@@ -746,9 +827,11 @@ router.get('/watchlist-schedules', (req, res) => {
         s.id DESC
     `).all(req.user.id);
 
+    const configuredLlms = getConfiguredStockAnalysisLlms(db, req.user.id);
     return res.json({
       success: true,
-      model: STOCK_ANALYSIS_MODEL,
+      model: configuredLlms[0]?.model || STOCK_ANALYSIS_MODEL,
+      stockAnalysisLlms: configuredLlms,
       schedules: rows
     });
   } catch (err) {
@@ -758,12 +841,14 @@ router.get('/watchlist-schedules', (req, res) => {
 
 /**
  * POST /api/ai/watchlist-schedules
- * Schedules or queues one stock or all watchlist equities using `gemini-flash-latest`.
+ * Schedules or queues one stock or all watchlist equities using one of the user's configured max-4 LLMs.
  */
 router.post('/watchlist-schedules', async (req, res) => {
   const {
     ticker,
     mode = 'SINGLE',
+    provider = null,
+    model = null,
     frequency = 'ONCE',
     runHour = 22,
     runMinute = 0,
@@ -774,6 +859,11 @@ router.post('/watchlist-schedules', async (req, res) => {
   } = req.body || {};
 
   try {
+    const chosenLlm = resolveSelectedStockLlm(req.user.id, provider, model);
+    if (chosenLlm.provider === 'heuristic') {
+      return res.status(400).json({ success: false, error: 'Seleziona un LLM AI configurato per la schedulazione.' });
+    }
+
     let targetTickers = [];
     if (String(mode).toUpperCase() === 'ALL_WATCHLIST' || String(ticker || '').toUpperCase() === 'ALL_WATCHLIST') {
       targetTickers = getBatchWatchlistTickers(db, req.user.id, req.user.role);
@@ -789,6 +879,8 @@ router.post('/watchlist-schedules', async (req, res) => {
       dbInstance: db,
       userId: req.user.id,
       tickers: targetTickers,
+      provider: chosenLlm.provider,
+      model: chosenLlm.model,
       frequency,
       runHour,
       runMinute,
@@ -810,12 +902,13 @@ router.post('/watchlist-schedules', async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      model: STOCK_ANALYSIS_MODEL,
+      provider: chosenLlm.provider,
+      model: chosenLlm.model,
       count: created.length,
       schedules: created
     });
   } catch (err) {
-    return res.status(400).json({ success: false, error: err.message });
+    return res.status(err.statusCode || 400).json({ success: false, error: err.message });
   }
 });
 

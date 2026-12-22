@@ -88,14 +88,17 @@
         </div>
       </div>
 
-      <!-- Mobile Analisi Titolo Azionario in Watchlist (Prompt Automatico + Scheduler + gemini-flash-latest) -->
+      <!-- Mobile Analisi Titolo Azionario in Watchlist (Prompt Automatico + Scheduler + Max 4 LLM) -->
       <div class="p-2.5 rounded-xl bg-gray-50/90 dark:bg-white/[0.03] border border-gray-200/60 dark:border-white/10 space-y-2">
         <div class="flex items-center justify-between gap-1.5">
           <span class="text-[11px] font-bold text-gray-900 dark:text-white truncate">🔎 Analisi Titolo Watchlist</span>
-          <div class="flex items-center space-x-1 shrink-0">
-            <span id="watchlistStockStyleBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border"></span>
-            <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-blue-100 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300">gemini-flash-latest</span>
-          </div>
+          <span id="watchlistStockStyleBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border shrink-0"></span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <select id="watchlistLlmSelect" class="flex-1 min-w-0 px-2 py-1 rounded-lg border border-blue-500/30 bg-white dark:bg-[#141416] text-[10px] font-mono font-semibold text-blue-800 dark:text-blue-300">
+            <option value="gemini::gemini-flash-latest" data-provider="gemini" data-model="gemini-flash-latest">✦ gemini-flash-latest</option>
+          </select>
+          <a href="/settings#ai" class="px-1.5 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[9px] font-mono text-gray-500 shrink-0" title="Configura fino a 4 LLM">⚙️</a>
         </div>
         <select id="watchlistStockSelect" class="w-full px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white">
           <option value="">Caricamento watchlist...</option>
@@ -421,9 +424,12 @@
   <div id="watchlistScheduleModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm hidden no-print">
     <div class="w-full max-w-sm rounded-2xl bg-white dark:bg-[#151518] border border-gray-200 dark:border-white/10 p-4 space-y-3 text-xs">
       <div class="flex items-center justify-between">
-        <h3 class="text-sm font-bold text-gray-900 dark:text-white">🗓️ Schedula Analisi (gemini-flash-latest)</h3>
+        <h3 class="text-sm font-bold text-gray-900 dark:text-white">🗓️ Schedula Analisi Titoli</h3>
         <button id="btnCloseScheduleModal" type="button" class="text-gray-400 p-1">✕</button>
       </div>
+      <select id="scheduleLlmSelect" class="w-full px-2.5 py-2 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono">
+        <option value="gemini::gemini-flash-latest" data-provider="gemini" data-model="gemini-flash-latest">✦ gemini-flash-latest</option>
+      </select>
       <select id="scheduleScopeSelect" class="w-full px-2.5 py-2 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono">
         <option value="SINGLE">Solo titolo selezionato</option>
         <option value="ALL_WATCHLIST">Tutti i titoli in Watchlist</option>
@@ -459,7 +465,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261221_03"></script>
+  <script src="/ai_reports.js?v=20261222_01"></script>
 
   <script>
     async function initMobilePortfolios() {
