@@ -60,7 +60,8 @@ describe('Navigation: Unified Strumenti (Tools) Hub & Submenu', () => {
       const text = await res.text();
       assert.ok(text.includes('Strumenti & Analisi'), `Response should contain Strumenti & Analisi for ${endpoint}`);
       assert.ok(text.includes('Ribilanciamento Portafoglio'), `Response should list rebalance card`);
-      assert.ok(text.includes('AI Financial Advisor'), `Response should list AI advisor card`);
+      assert.ok(text.includes('AI Advisor Portafoglio'), `Response should list AI Advisor Portafoglio card`);
+      assert.ok(text.includes('AI Advisor Asset'), `Response should list AI Advisor Asset card`);
       assert.ok(text.includes('Flussi, Dividendi & Fisco'), `Response should list dividends/tax card`);
       assert.ok(text.includes('href="/dist/style.css"'), `Response should load /dist/style.css for ${endpoint}`);
       assert.ok(!text.includes('/css/output.css'), `Response should not have broken /css/output.css`);
@@ -90,7 +91,7 @@ describe('Navigation: Unified Strumenti (Tools) Hub & Submenu', () => {
     assert.ok(!text.includes('data-mobile-page="dividends"'), 'Mobile bottom nav should NOT contain standalone dividends page');
   });
 
-  test('Existing routes /rebalance, /ai-advisor and /dividends remain accessible', async () => {
+  test('Existing routes /rebalance, /ai-advisor, /ai-advisor-asset and /dividends remain accessible', async () => {
     const rebRes = await fetch(`${baseUrl}/rebalance`, {
       headers: { Cookie: authCookie }
     });
@@ -101,19 +102,32 @@ describe('Navigation: Unified Strumenti (Tools) Hub & Submenu', () => {
     });
     assert.equal(aiRes.status, 200);
 
+    const aiAssetRes = await fetch(`${baseUrl}/ai-advisor-asset`, {
+      headers: { Cookie: authCookie }
+    });
+    assert.equal(aiAssetRes.status, 200);
+
+    const aiAssetMobRes = await fetch(`${baseUrl}/ai-advisor-asset?view=mobile`, {
+      headers: { Cookie: authCookie }
+    });
+    assert.equal(aiAssetMobRes.status, 200);
+
     const divRes = await fetch(`${baseUrl}/dividends`, {
       headers: { Cookie: authCookie }
     });
     assert.equal(divRes.status, 200);
   });
 
-  test('sidebar_partial.html has unified Strumenti accordion and sub-items including Flussi & Fisco', () => {
+  test('sidebar_partial.html has unified Strumenti accordion and sub-items including AI Advisor Portafoglio, AI Advisor Asset, Flussi & Fisco', () => {
     const sidebarHtml = fs.readFileSync(path.join(__dirname, '../private_views/partials/sidebar_partial.html'), 'utf8');
     assert.ok(sidebarHtml.includes('id="nav-tools-group"'));
     assert.ok(sidebarHtml.includes('id="btn-toggle-tools"'));
     assert.ok(sidebarHtml.includes('id="nav-tools-sub"'));
     assert.ok(sidebarHtml.includes('href="/rebalance"'));
     assert.ok(sidebarHtml.includes('href="/ai-advisor"'));
+    assert.ok(sidebarHtml.includes('AI Advisor Portafoglio'));
+    assert.ok(sidebarHtml.includes('href="/ai-advisor-asset"'));
+    assert.ok(sidebarHtml.includes('AI Advisor Asset'));
     assert.ok(sidebarHtml.includes('href="/tools"'));
     assert.ok(sidebarHtml.includes('href="/dividends"'));
     assert.ok(sidebarHtml.includes('data-subpage="dividends"'));

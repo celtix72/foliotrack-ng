@@ -8,6 +8,168 @@
   let lastAiAnalysisData = null;
   const chatHistory = [];
   let isAiGenerating = false;
+  let lastConsoleRawOutput = '';
+  let activeConsoleScheduleId = null;
+
+  function resolveAiAdvisorSectionMode() {
+    const p = String(window.location.pathname || '').toLowerCase();
+    const params = new URLSearchParams(window.location.search || '');
+    const qMode = String(params.get('section') || params.get('mode') || '').toLowerCase();
+    if (p.startsWith('/ai-advisor-asset') || p.startsWith('/ai-advisor/asset') || qMode === 'asset') {
+      return 'asset';
+    }
+    return 'portfolio';
+  }
+
+  function applyAiAdvisorSectionLayout(forcedMode = null) {
+    const mode = forcedMode || resolveAiAdvisorSectionMode();
+    const isAsset = mode === 'asset';
+
+    const portfolioOnlyIds = ['portfolioPromptChipsSection', 'portfolioScorecardSection'];
+    const assetOnlyIds = ['assetWatchlistPanelSection', 'stockAnalysesHistorySection'];
+    portfolioOnlyIds.forEach(id => {
+      document.getElementById(id)?.classList.toggle('hidden', isAsset);
+    });
+    assetOnlyIds.forEach(id => {
+      document.getElementById(id)?.classList.toggle('hidden', !isAsset);
+    });
+
+    const titleEl = document.getElementById('aiPageMainTitle');
+    const subEl = document.getElementById('aiPageMainSubtitle');
+    if (titleEl) titleEl.textContent = isAsset ? 'AI Advisor Asset' : 'AI Advisor Portafoglio';
+    if (subEl) {
+      subEl.textContent = isAsset
+        ? 'Analisi fondamentale e operativa dei singoli titoli in Watchlist e Portafoglio'
+        : 'Analisi quantitativa e qualitativa dell\'asset allocation con intelligenza artificiale';
+    }
+
+    const tabP = document.getElementById('tabAiPortfolio');
+    const tabA = document.getElementById('tabAiAsset');
+    if (tabP && tabA) {
+      const isMob = tabP.textContent.trim() === '🤖 Portafoglio';
+      const activeCls = isMob
+        ? 'text-center py-1.5 rounded-lg font-semibold bg-emerald-600 text-white shadow-sm'
+        : 'px-3.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition flex items-center space-x-1.5 bg-emerald-600 text-white shadow-sm';
+      const idleCls = isMob
+        ? 'text-center py-1.5 rounded-lg font-semibold text-gray-600 dark:text-gray-300'
+        : 'px-3.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition flex items-center space-x-1.5 text-gray-600 dark:text-gray-300 hover:bg-white/60 dark:hover:bg-white/5';
+      tabP.className = isAsset ? idleCls : activeCls;
+      tabA.className = isAsset ? activeCls : idleCls;
+    }
+
+    const promptInput = document.getElementById('aiPromptInput');
+    if (promptInput) {
+      promptInput.placeholder = isAsset
+        ? 'Fai una domanda di approfondimento sul titolo analizzato...'
+        : 'Fai una domanda sul tuo portafoglio o seleziona un suggerimento in alto per visualizzarlo, modificarlo e salvarlo...';
+    }
+
+    return mode;
+  }
+
+  function updateConsoleStatusBadge(status = 'running', badgeText = null) {
+    const dot = document.getElementById('aiConsoleStatusDot');
+    const badge = document.getElementById('aiConsoleStatusBadge');
+    const wrapper = document.getElementById('aiExecutionConsole');
+    if (dot) {
+      if (status === 'error') {
+        dot.className = 'w-2 h-2 rounded-full bg-rose-400 shrink-0';
+      } else if (status === 'done') {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 shrink-0';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0';
+      }
+    }
+    if (badge) {
+      if (status === 'error') {
+        badge.textContent = badgeText || 'ERRORE';
+        badge.className = 'px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30';
+      } else if (status === 'done') {
+        badge.textContent = badgeText || 'COMPLETATA';
+        badge.className = 'px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+      } else {
+        badge.textContent = badgeText || 'IN ESECUZIONE';
+        badge.className = 'px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+      }
+    }
+    if (wrapper) {
+      wrapper.classList.toggle('border-rose-500/40', status === 'error');
+      wrapper.classList.toggle('border-emerald-500/35', status !== 'error');
+    }
+  }
+
+  function openAiConsole({ title = '🖥️ Mini-Console Output Analisi IA', status = 'running', badgeText = null, clearLogs = true } = {}) {
+    const consoleBox = document.getElementById('aiExecutionConsole');
+    const titleEl = document.getElementById('aiConsoleTitle');
+    const logsEl = document.getElementById('aiConsoleLogLines');
+    const outEl = document.getElementById('aiConsoleOutputText');
+    if (!consoleBox) return;
+
+    consoleBox.classList.remove('hidden');
+    if (titleEl) titleEl.textContent = title;
+    if (clearLogs) {
+      if (logsEl) logsEl.innerHTML = '';
+      if (outEl) {
+        outEl.textContent = '';
+        outEl.classList.add('hidden');
+      }
+      lastConsoleRawOutput = '';
+    }
+    updateConsoleStatusBadge(status, badgeText);
+  }
+
+  function logAiConsole(message, level = 'info') {
+    const logsEl = document.getElementById('aiConsoleLogLines');
+    const bodyEl = document.getElementById('aiExecutionConsoleBody');
+    document.getElementById('aiExecutionConsole')?.classList.remove('hidden');
+    if (!logsEl) return;
+
+    const ts = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const row = document.createElement('div');
+    const clsMap = {
+      step: 'text-cyan-300',
+      success: 'text-emerald-300 font-semibold',
+      error: 'text-rose-400 font-semibold',
+      info: 'text-slate-300'
+    };
+    const prefixMap = { step: '▶', success: '✓', error: '✖', info: '•' };
+    row.className = clsMap[level] || clsMap.info;
+    row.textContent = `[${ts}] ${prefixMap[level] || '•'} ${message}`;
+    logsEl.appendChild(row);
+    if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+  }
+
+  function setAiConsoleOutput(outputText, { status = 'done', badgeText = null, title = null } = {}) {
+    const outEl = document.getElementById('aiConsoleOutputText');
+    const bodyEl = document.getElementById('aiExecutionConsoleBody');
+    const titleEl = document.getElementById('aiConsoleTitle');
+    document.getElementById('aiExecutionConsole')?.classList.remove('hidden');
+    if (title && titleEl) titleEl.textContent = title;
+    updateConsoleStatusBadge(status, badgeText);
+
+    const text = String(outputText || '').trim();
+    lastConsoleRawOutput = text;
+    if (outEl) {
+      outEl.textContent = text;
+      outEl.classList.toggle('hidden', !text);
+    }
+    if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+  }
+
+  function clearAiConsole() {
+    const logsEl = document.getElementById('aiConsoleLogLines');
+    const outEl = document.getElementById('aiConsoleOutputText');
+    if (logsEl) logsEl.innerHTML = '';
+    if (outEl) {
+      outEl.textContent = '';
+      outEl.classList.add('hidden');
+    }
+    lastConsoleRawOutput = '';
+  }
+
+  function closeAiConsole() {
+    document.getElementById('aiExecutionConsole')?.classList.add('hidden');
+  }
 
   const fmtEur = (v) => '€ ' + (Number(v) || 0).toLocaleString('it-IT', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
   const fmtPct = (v) => (Number(v) || 0).toFixed(1) + '%';
@@ -342,6 +504,14 @@
     document.getElementById('aiLoadingSpinner')?.classList.remove('hidden');
     document.getElementById('aiAnalysisContent')?.classList.add('hidden');
 
+    openAiConsole({
+      title: `🖥️ Scorecard Portafoglio • ${provider.toUpperCase()}`,
+      status: 'running',
+      badgeText: 'IN ESECUZIONE'
+    });
+    logAiConsole(`Avvio scorecard quantitativa (Portafoglio: ${portfolioId}, Provider: ${provider})`, 'step');
+    logAiConsole('Elaborazione composizione, pesi %, rischio e raccomandazioni...', 'info');
+
     try {
       const res = await fetch('/api/ai/analyze', {
         method: 'POST',
@@ -351,17 +521,42 @@
 
       const data = await res.json();
       if (!data.success || !data.analysis) {
+        logAiConsole(data.error || 'Impossibile completare l\'analisi AI.', 'error');
+        updateConsoleStatusBadge('error');
         alert(data.error || 'Impossibile completare l\'analisi AI.');
         return;
       }
 
       lastAiAnalysisData = data.analysis;
       renderAiResults(data.analysis);
+      const a = data.analysis;
+      const summaryLines = [
+        `Provider: ${a.provider || provider} (${a.model || '-'})`,
+        `Qualità Asset Allocation: ${a.assetAllocationQuality || 'Buona'}`,
+        `Risk Score: ${a.riskScore}/100 | Diversification Score: ${a.diversificationScore}/100`,
+        '',
+        'PUNTI DI FORZA:',
+        ...(a.strengths || []).map(x => `• ${x}`),
+        '',
+        'AREE DI ATTENZIONE:',
+        ...(a.weaknesses || []).map(x => `• ${x}`),
+        '',
+        'RACCOMANDAZIONI TATTICHE:',
+        ...(a.tacticalRecommendations || []).map(x => `• ${x}`),
+        '',
+        'RACCOMANDAZIONI STRATEGICHE:',
+        ...(a.strategicRecommendations || []).map(x => `• ${x}`),
+        a.marketContextSummary ? `\nCONTESTO MERCATO:\n${a.marketContextSummary}` : ''
+      ].join('\n');
+      logAiConsole(`Scorecard completata con ${a.provider || provider}`, 'success');
+      setAiConsoleOutput(summaryLines, { status: 'done', badgeText: 'COMPLETATA' });
       loadSavedReportsCount();
       if (typeof refreshActiveReportsList === 'function') {
         refreshActiveReportsList();
       }
     } catch (err) {
+      logAiConsole(`Errore di comunicazione: ${err.message}`, 'error');
+      updateConsoleStatusBadge('error');
       alert('Errore di comunicazione: ' + err.message);
     } finally {
       if (aiBtn) {
@@ -860,6 +1055,13 @@
     // UI Updates
     appendUserMessage(promptText);
     showThinkingIndicator(modelDisplayName);
+    openAiConsole({
+      title: `🖥️ Analisi AI Portafoglio • ${modelDisplayName}`,
+      status: 'running',
+      badgeText: 'IN ESECUZIONE'
+    });
+    logAiConsole(`Avvio prompt su portafoglio "${portfolioId}" (${provider} / ${model})`, 'step');
+    logAiConsole('Invio contesto aggiornato e attesa risposta dal modello...', 'info');
 
     const sendBtn = document.getElementById('btnSendPrompt');
     if (sendBtn) sendBtn.disabled = true;
@@ -882,9 +1084,18 @@
       removeThinkingIndicator();
 
       if (!data.success || !data.response) {
+        logAiConsole(data.error || 'Errore di connessione o chiave API non valida.', 'error');
+        updateConsoleStatusBadge('error');
         appendModelMessage(`⚠️ **Impossibile completare l'analisi con ${escapeHtml(modelDisplayName)}:**\n\n${data.error || 'Errore di connessione o chiave API non valida.'}\n\n*Puoi verificare o aggiornare le tue chiavi API (Google Gemini, OpenRouter, NVIDIA Nemotron, OpenAI) nella pagina [Impostazioni > Chiavi API](/settings#ai).*`, { model: 'Errore' });
         return;
       }
+
+      logAiConsole(`Risposta ricevuta da ${data.model || model}`, 'success');
+      setAiConsoleOutput(data.response, {
+        status: 'done',
+        badgeText: data.verdict || 'COMPLETATA',
+        title: `🖥️ Output Analisi AI • ${data.model || modelDisplayName}`
+      });
 
       // Append model response
       appendModelMessage(data.response, {
@@ -1186,6 +1397,13 @@
 
     appendUserMessage(`🔎 Analisi AI Titolo Watchlist (${selectedLlm.model}): ${ticker}${styleTag}`);
     showThinkingIndicator(`${selectedLlm.model} (${ticker})`);
+    openAiConsole({
+      title: `🖥️ Analisi AI Titolo • ${ticker} (${selectedLlm.model})`,
+      status: 'running',
+      badgeText: 'IN ESECUZIONE'
+    });
+    logAiConsole(`Avvio analisi fondamentale su ${ticker}${styleTag} con ${selectedLlm.provider}/${selectedLlm.model}`, 'step');
+    logAiConsole('Compilazione snapshot multi-periodo e regole stile azionario...', 'info');
 
     const runBtn = document.getElementById('btnRunWatchlistAnalysis');
     const sendBtn = document.getElementById('btnSendPrompt');
@@ -1208,9 +1426,18 @@
       removeThinkingIndicator();
 
       if (!res.ok || !data.success || !data.response) {
+        logAiConsole(data.error || `Operazione non riuscita su ${ticker}`, 'error');
+        updateConsoleStatusBadge('error');
         appendModelMessage(`⚠️ **Errore analisi ${escapeHtml(ticker)}:**\n\n${data.error || 'Operazione non riuscita.'}`, { model: 'Errore' });
         return;
       }
+
+      logAiConsole(`Analisi ${ticker} completata (${data.styleLabel || data.equityCategory || ''})${data.verdict ? ` — Rating: ${data.verdict}` : ''}`, 'success');
+      setAiConsoleOutput(data.response, {
+        status: 'done',
+        badgeText: data.verdict || 'COMPLETATA',
+        title: `🖥️ Analisi AI Titolo • ${ticker} (${data.model || selectedLlm.model})`
+      });
 
       if (data.prompt) {
         preparedWatchlistPrompts.set(ticker, {
@@ -1345,6 +1572,29 @@
       if (lastScheduleCompletedSnapshot && lastScheduleCompletedSnapshot !== completedSig) {
         if (typeof loadStockAnalysesHistory === 'function') loadStockAnalysesHistory();
         loadSavedReportsCount();
+        if (activeConsoleScheduleId !== null) {
+          const watched = data.schedules.find(s => Number(s.id) === Number(activeConsoleScheduleId));
+          if (watched && watched.status === 'COMPLETED' && watched.last_report_id) {
+            fetch(`/api/ai/reports/${watched.last_report_id}`)
+              .then(r => r.json())
+              .then(rData => {
+                if (rData?.success && rData.report?.content) {
+                  logAiConsole(`Analisi ${watched.ticker} completata (${watched.last_verdict || '-'})`, 'success');
+                  setAiConsoleOutput(rData.report.content, {
+                    status: 'done',
+                    badgeText: watched.last_verdict || 'COMPLETATA',
+                    title: `🖥️ Coda Schedulatore AI • ${watched.ticker}`
+                  });
+                }
+              })
+              .catch(() => {});
+            activeConsoleScheduleId = null;
+          } else if (watched && watched.status === 'FAILED') {
+            logAiConsole(watched.last_error || `Errore esecuzione ${watched.ticker}`, 'error');
+            updateConsoleStatusBadge('error');
+            activeConsoleScheduleId = null;
+          }
+        }
       }
       lastScheduleCompletedSnapshot = completedSig;
 
@@ -1405,6 +1655,13 @@
   }
 
   async function runWatchlistScheduleNow(scheduleId) {
+    activeConsoleScheduleId = Number(scheduleId) || null;
+    openAiConsole({
+      title: `🖥️ Coda Schedulatore AI • Job #${scheduleId}`,
+      status: 'running',
+      badgeText: 'IN CODA'
+    });
+    logAiConsole(`Avvio manuale job schedulato #${scheduleId}...`, 'step');
     try {
       const res = await fetch(`/api/ai/watchlist-schedules/${scheduleId}/run-now`, {
         method: 'POST',
@@ -1413,9 +1670,12 @@
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Errore avvio coda.');
+      logAiConsole(`Elaborazione avviata su ${data.schedule?.ticker || 'titolo'} con ${data.schedule?.model || DEDICATED_STOCK_MODEL}`, 'info');
       showPromptFeedback(`⏳ Esecuzione avviata con ${data.schedule?.model || DEDICATED_STOCK_MODEL}...`);
       await loadWatchlistSchedules();
     } catch (err) {
+      logAiConsole(err.message, 'error');
+      updateConsoleStatusBadge('error');
       showPromptFeedback(err.message, true);
     }
   }
@@ -2212,6 +2472,23 @@
   // INITIALIZATION
   // ==========================================
   document.addEventListener('DOMContentLoaded', async () => {
+    applyAiAdvisorSectionLayout();
+
+    document.getElementById('btnCopyConsoleOutput')?.addEventListener('click', () => {
+      const txt = lastConsoleRawOutput || document.getElementById('aiConsoleLogLines')?.textContent || '';
+      if (!txt) return;
+      navigator.clipboard.writeText(txt).then(() => {
+        const btn = document.getElementById('btnCopyConsoleOutput');
+        if (btn) {
+          const orig = btn.textContent;
+          btn.textContent = '✓ Copiato';
+          setTimeout(() => { btn.textContent = orig; }, 1800);
+        }
+      }).catch(() => {});
+    });
+    document.getElementById('btnClearConsole')?.addEventListener('click', clearAiConsole);
+    document.getElementById('btnCloseConsole')?.addEventListener('click', closeAiConsole);
+
     if (document.getElementById('goalCurrentAge')) {
       await loadSavedGoals();
     }
@@ -2313,6 +2590,13 @@
   window.updateAiChatPortfolioLabel = updateAiChatPortfolioLabel;
 
   window.AiReportsController = {
+    resolveAiAdvisorSectionMode,
+    applyAiAdvisorSectionLayout,
+    openAiConsole,
+    logAiConsole,
+    setAiConsoleOutput,
+    clearAiConsole,
+    closeAiConsole,
     runSimulation,
     runAiAnalysis,
     sendAiChatPrompt,

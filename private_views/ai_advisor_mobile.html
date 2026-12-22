@@ -23,13 +23,13 @@
   <header class="px-4 py-3 bg-white/80 dark:bg-[#121214]/80 backdrop-blur-md sticky top-0 z-30 border-b border-gray-200/50 dark:border-white/5 flex items-center justify-between">
     <div>
       <h1 class="text-base font-bold text-gray-900 dark:text-white flex items-center space-x-1.5">
-        <span>AI Advisor</span>
+        <span id="aiPageMainTitle">AI Advisor Portafoglio</span>
         <a href="/settings?tab=ai" id="geminiKeyModalBtn" class="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-gray-100 dark:bg-white/10 text-gray-600 dark:text-gray-300">
           <span id="geminiStatusDot" class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
           <span id="geminiStatusLabel">Chiavi AI</span>
         </a>
       </h1>
-      <span class="text-[10px] font-mono text-gray-400">Analisi Portafoglio</span>
+      <span id="aiPageMainSubtitle" class="text-[10px] font-mono text-gray-400">Analisi Portafoglio</span>
     </div>
     <select id="reportPortfolioSelect" class="px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono">
       <option value="all">Tutti i portafogli</option>
@@ -37,6 +37,14 @@
   </header>
 
   <div id="live-ticker-container"></div>
+
+  <!-- Mobile Section Switcher (Portafoglio vs Asset) -->
+  <div class="px-2 pt-2">
+    <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-gray-100/80 dark:bg-white/[0.04] border border-gray-200/60 dark:border-white/10 text-[11px] font-mono">
+      <a href="/ai-advisor" id="tabAiPortfolio" data-ai-tab="portfolio" class="text-center py-1.5 rounded-lg font-semibold bg-emerald-600 text-white shadow-sm">🤖 Portafoglio</a>
+      <a href="/ai-advisor-asset" id="tabAiAsset" data-ai-tab="asset" class="text-center py-1.5 rounded-lg font-semibold text-gray-600 dark:text-gray-300">🔎 Asset</a>
+    </div>
+  </div>
 
   <!-- Mobile Main Content -->
   <main class="flex-1 px-2 py-2 space-y-3">
@@ -89,7 +97,7 @@
       </div>
 
       <!-- Mobile Analisi Titolo Azionario in Watchlist (Prompt Automatico + Scheduler + Max 4 LLM) -->
-      <div class="p-2.5 rounded-xl bg-gray-50/90 dark:bg-white/[0.03] border border-gray-200/60 dark:border-white/10 space-y-2">
+      <div id="assetWatchlistPanelSection" data-ai-section="asset" class="p-2.5 rounded-xl bg-gray-50/90 dark:bg-white/[0.03] border border-gray-200/60 dark:border-white/10 space-y-2">
         <div class="flex items-center justify-between gap-1.5">
           <span class="text-[11px] font-bold text-gray-900 dark:text-white truncate">🔎 Analisi Titolo Watchlist</span>
           <span id="watchlistStockStyleBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border shrink-0"></span>
@@ -126,7 +134,7 @@
       </div>
 
       <!-- Quick Prompt Chips Carousel -->
-      <div class="space-y-1">
+      <div id="portfolioPromptChipsSection" data-ai-section="portfolio" class="space-y-1">
         <div class="flex items-center justify-between px-1">
           <span class="text-[10px] font-mono text-gray-400">Prompt suggeriti con un click:</span>
           <span class="text-[9px] font-mono text-emerald-500">Tocca per modificare</span>
@@ -157,6 +165,26 @@
         <div class="overflow-x-auto no-scrollbar -mx-1 px-1 py-0.5 hidden" id="customPromptChipsContainer">
           <div class="flex space-x-1.5 whitespace-nowrap" id="customPromptChipsInner">
           </div>
+        </div>
+      </div>
+
+      <!-- Mobile Mini-Console Output Analisi IA -->
+      <div id="aiExecutionConsole" class="hidden rounded-xl overflow-hidden border border-emerald-500/35 bg-[#0d1117] text-slate-200 shadow-md">
+        <div class="px-2.5 py-1.5 bg-[#161b22] border-b border-white/10 flex items-center justify-between gap-1.5">
+          <div class="flex items-center space-x-1.5 min-w-0">
+            <span id="aiConsoleStatusDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
+            <span id="aiConsoleTitle" class="text-[10px] font-mono font-bold text-emerald-300 truncate">🖥️ Console AI</span>
+            <span id="aiConsoleStatusBadge" class="px-1 py-0.5 rounded text-[8px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">RUN</span>
+          </div>
+          <div class="flex items-center space-x-1 shrink-0 font-mono text-[9px]">
+            <button id="btnCopyConsoleOutput" type="button" class="px-1.5 py-0.5 rounded bg-white/5 text-slate-300">📋</button>
+            <button id="btnClearConsole" type="button" class="px-1.5 py-0.5 rounded bg-white/5 text-slate-300">🗑️</button>
+            <button id="btnCloseConsole" type="button" class="px-1.5 py-0.5 rounded bg-white/5 text-slate-300">✕</button>
+          </div>
+        </div>
+        <div id="aiExecutionConsoleBody" class="max-h-[210px] overflow-y-auto p-2 font-mono text-[10px] leading-relaxed space-y-1.5">
+          <div id="aiConsoleLogLines" class="space-y-0.5 text-emerald-400/90"></div>
+          <pre id="aiConsoleOutputText" class="hidden whitespace-pre-wrap break-words text-slate-100 bg-black/30 p-2 rounded border border-white/10 text-[10px] leading-relaxed font-mono"></pre>
         </div>
       </div>
 
@@ -241,7 +269,7 @@
     <!-- ========================================== -->
     <!-- SECTION 2: AI ADVISOR SCORECARD            -->
     <!-- ========================================== -->
-    <div class="signature-card p-3 space-y-3">
+    <div id="portfolioScorecardSection" data-ai-section="portfolio" class="signature-card p-3 space-y-3">
       <div class="flex items-center justify-between">
         <span class="font-bold text-xs uppercase tracking-wider text-gray-500">Scorecard Quantitativa</span>
         <button id="runAiBtn" class="btn-pill px-3 py-1 bg-emerald-600 text-white text-[11px] font-semibold">
@@ -467,7 +495,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261222_01"></script>
+  <script src="/ai_reports.js?v=20261222_02"></script>
 
   <script>
     async function initMobilePortfolios() {

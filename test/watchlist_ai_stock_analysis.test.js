@@ -419,7 +419,19 @@ Ottimi margini.
       'stockAnalysesHistoryList',
       'archiveSearchInput',
       'archiveVerdictFilter',
-      'viewerReportVerdictBadge'
+      'viewerReportVerdictBadge',
+      'tabAiPortfolio',
+      'tabAiAsset',
+      'assetWatchlistPanelSection',
+      'portfolioPromptChipsSection',
+      'portfolioScorecardSection',
+      'aiExecutionConsole',
+      'aiExecutionConsoleBody',
+      'aiConsoleLogLines',
+      'aiConsoleOutputText',
+      'btnCopyConsoleOutput',
+      'btnClearConsole',
+      'btnCloseConsole'
     ]) {
       assert.ok(deskHtml.includes(id), `Desktop ai_advisor.html missing ${id}`);
       assert.ok(mobHtml.includes(id), `Mobile ai_advisor_mobile.html missing ${id}`);
@@ -443,6 +455,9 @@ Ottimi margini.
     assert.ok(aiJs.includes('getVerdictBadge'));
     assert.ok(aiJs.includes('loadStockAnalysesHistory'));
     assert.ok(aiJs.includes('recallStockAnalysisIntoChat'));
+    assert.ok(aiJs.includes('resolveAiAdvisorSectionMode'));
+    assert.ok(aiJs.includes('applyAiAdvisorSectionLayout'));
+    assert.ok(aiJs.includes('openAiConsole') && aiJs.includes('setAiConsoleOutput'));
   });
 
   test('Stock AI Scheduler API & Paced Queue Engine use gemini-flash-latest, stagger jobs, retry on failure, and persist COMPLETED/recurring runs', async () => {
