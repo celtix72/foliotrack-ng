@@ -197,10 +197,11 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     // Verify all 4 styles produce their own tailored criteria
     const msftCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'MSFT', skipLive: true });
     const msftPrompt = buildWatchlistStockAnalysisPrompt(msftCtx).prompt;
-    assert.ok(msftPrompt.includes('GROWTH') && msftPrompt.includes('PEG di Peter Lynch'));
-    assert.ok(msftPrompt.includes('Step 0 — Audit Preliminare dei Dati'));
+    assert.ok(msftPrompt.includes('GROWTH') && msftPrompt.includes('Rule of 40'));
+    assert.ok(msftPrompt.includes('Step 0 — Audit Preliminare dei Dati & Sanity Check Contabile'));
+    assert.ok(msftPrompt.includes('Sanity Check su CapEx Implicito'));
+    assert.ok(msftPrompt.includes('FCF Conversion:'));
     assert.ok(msftPrompt.includes('Regola Valutativa Adattiva (Pre-Profit vs Profitable Growth)'));
-    assert.ok(msftPrompt.includes('Rule of 40'));
     assert.ok(msftPrompt.includes('Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)'));
     assert.ok(msftPrompt.includes('Rating Operativo:'));
 
@@ -858,5 +859,71 @@ Ottimi margini.
     const html = renderCompactSensitivityMatrix(parsed7);
     assert.ok(html.includes('$ 1.672') && html.includes('+10,8%'));
     assert.ok(!html.includes('$93,6 B') && !html.includes('$84,8 B'));
+  });
+
+  test('OpenRouter cost optimization enforces reasoning.effort="medium", async flex service_tier with fallback, and minimum matrix tier warnings', async () => {
+    const { buildOpenRouterRequestOptions, callOpenAiCompatibleChat } = require('../src/services/aiService');
+    const { PROVIDER_CATALOG, evaluateStockAnalysisModelSuitability } = require('../src/utils/aiModelsCatalog');
+
+    const ids = PROVIDER_CATALOG.openrouter.models.map(m => m.id);
+    for (const expectedId of [
+      'google/gemini-3-flash-preview',
+      'google/gemini-4-hydrogen',
+      'anthropic/claude-sonnet-5.5',
+      'anthropic/claude-haiku-5.5'
+    ]) {
+      assert.ok(ids.includes(expectedId), `OpenRouter catalog missing ${expectedId}`);
+    }
+
+    const syncOpts = buildOpenRouterRequestOptions({ model: 'anthropic/claude-sonnet-5.5' });
+    assert.deepEqual(syncOpts.reasoning, { effort: 'medium' });
+    assert.equal(syncOpts.serviceTier, null);
+
+    const asyncOpts = buildOpenRouterRequestOptions({ model: 'google/gemini-4-hydrogen', isAsyncSchedule: true });
+    assert.deepEqual(asyncOpts.reasoning, { effort: 'medium' });
+    assert.equal(asyncOpts.serviceTier, 'flex');
+
+    const batchSuffixOpts = buildOpenRouterRequestOptions({ model: 'google/gemini-3-flash-preview:batch' });
+    assert.equal(batchSuffixOpts.model, 'google/gemini-3-flash-preview');
+    assert.equal(batchSuffixOpts.serviceTier, 'flex');
+
+    // Minimum Matrix tier checks
+    assert.equal(evaluateStockAnalysisModelSuitability('openrouter', 'anthropic/claude-haiku-5.5').ok, true);
+    assert.equal(evaluateStockAnalysisModelSuitability('openrouter', 'google/gemini-3-flash-preview').ok, true);
+    assert.equal(evaluateStockAnalysisModelSuitability('openai', 'gpt-4o-mini').ok, false);
+    assert.equal(evaluateStockAnalysisModelSuitability('openrouter', 'meta-llama/llama-3.1-8b-instruct').ok, false);
+
+    // Mocked fetch verifying service_tier + reasoning fallback cascade
+    const origFetch = global.fetch;
+    const sentPayloads = [];
+    try {
+      global.fetch = async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        sentPayloads.push(body);
+        if (body.service_tier === 'flex') {
+          return { ok: false, status: 400, text: async () => '{"error":"flex tier unavailable"}' };
+        }
+        return {
+          ok: true,
+          json: async () => ({ model: body.model, choices: [{ message: { content: 'OK Matrix' } }] })
+        };
+      };
+      const reply = await callOpenAiCompatibleChat({
+        provider: 'openrouter',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: 'sk-or-v1-test',
+        model: 'google/gemini-4-hydrogen',
+        messages: [{ role: 'user', content: 'test' }],
+        isAsyncSchedule: true
+      });
+      assert.equal(reply.text, 'OK Matrix');
+      assert.equal(sentPayloads.length, 2);
+      assert.equal(sentPayloads[0].service_tier, 'flex');
+      assert.deepEqual(sentPayloads[0].reasoning, { effort: 'medium' });
+      assert.equal(sentPayloads[1].service_tier, undefined);
+      assert.deepEqual(sentPayloads[1].reasoning, { effort: 'medium' });
+    } finally {
+      global.fetch = origFetch;
+    }
   });
 });

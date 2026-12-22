@@ -2734,6 +2734,37 @@ function populateSlotModelOptions(slotEl, providerId, selectedModelId = '') {
       keyBadge.className = 'stock-llm-key-status text-[10px] font-mono font-semibold text-amber-600 dark:text-amber-400';
     }
   }
+  updateSlotOptimizationHint(slotEl);
+}
+
+function updateSlotOptimizationHint(slotEl) {
+  const hintEl = slotEl?.querySelector('.stock-llm-opt-hint');
+  if (!hintEl) return;
+  const prov = String(slotEl.querySelector('.stock-llm-provider')?.value || '').trim().toLowerCase();
+  const model = String(slotEl.querySelector('.stock-llm-model')?.value || '').trim();
+  if (!prov || prov === 'none' || !model) {
+    hintEl.className = 'stock-llm-opt-hint hidden';
+    hintEl.textContent = '';
+    return;
+  }
+
+  const provModels = cachedAiModelsMatrix?.providers?.[prov]?.models || [];
+  const meta = provModels.find(m => m.id === model);
+  const localWarn = /(flash-lite|\bnano\b|\bgpt-4o-mini\b|\bgpt-3\.5\b|llama-3\.[12]-[1378]b|\b[1-9]b\b|mistral-7b|mixtral-8x7b|haiku-3|claude-3-haiku)/i.test(model);
+  const warningText = meta?.matrixWarning || (localWarn
+    ? '⚠️ Modello piccolo/senza reasoning: rischio errori aritmetici sulla Matrice. Minimo consigliato: claude-haiku-5.5 / gemini-3-flash-preview.'
+    : '');
+
+  if (warningText) {
+    hintEl.className = 'stock-llm-opt-hint text-[10px] font-mono text-amber-600 dark:text-amber-400 leading-snug';
+    hintEl.textContent = warningText;
+  } else if (prov === 'openrouter') {
+    hintEl.className = 'stock-llm-opt-hint text-[10px] font-mono text-emerald-600 dark:text-emerald-400 leading-snug';
+    hintEl.textContent = '⚡ OpenRouter ottimizzato: reasoning.effort="medium" (-40/50% token) + service_tier="flex" su analisi schedulate.';
+  } else {
+    hintEl.className = 'stock-llm-opt-hint hidden';
+    hintEl.textContent = '';
+  }
 }
 
 function renderStockLlmSlots(matrix) {
@@ -2771,6 +2802,7 @@ function renderStockLlmSlots(matrix) {
           <select class="stock-llm-model sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#1c1c20] text-[11px] font-mono text-gray-900 dark:text-white">
           </select>
         </div>
+        <p class="stock-llm-opt-hint hidden"></p>
       </div>
     `;
   }
@@ -2788,7 +2820,10 @@ function renderStockLlmSlots(matrix) {
       populateSlotModelOptions(slotEl, provSel.value, '');
       updateStockLlmsCountBadge();
     });
-    modelSel?.addEventListener('change', updateStockLlmsCountBadge);
+    modelSel?.addEventListener('change', () => {
+      updateSlotOptimizationHint(slotEl);
+      updateStockLlmsCountBadge();
+    });
   });
 
   updateStockLlmsCountBadge();

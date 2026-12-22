@@ -927,57 +927,23 @@ Devi restituire ESCLUSIVAMENTE un oggetto JSON valido (senza blocchi di codice m
       const data = await res.json();
       rawText = data.choices?.[0]?.message?.content || '';
     } else {
-      usedModel = model || (selectedProvider === 'openrouter' ? 'deepseek/deepseek-chat' : 'gpt-4o-mini');
       const baseUrl = customBaseUrl || (selectedProvider === 'openrouter' ? 'https://openrouter.ai/api/v1' : 'https://api.openai.com/v1');
-
-      const headers = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeKey}`
-      };
-      if (selectedProvider === 'openrouter') {
-        headers['HTTP-Referer'] = 'https://foliotrack.app';
-        headers['X-Title'] = 'FolioTrack NG';
-      }
-
-      let res = await fetch(`${baseUrl}/chat/completions`, {
-        signal: AbortSignal.timeout(45000),
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model: usedModel,
-          messages: [
-            { role: 'system', content: systemInstruction },
-            { role: 'user', content: `Dati Portafoglio:\n${JSON.stringify(promptData, null, 2)}` }
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.2
-        })
+      const chatRes = await callOpenAiCompatibleChat({
+        provider: selectedProvider,
+        baseUrl,
+        apiKey: activeKey,
+        model: model || (selectedProvider === 'openrouter' ? 'deepseek/deepseek-chat' : 'gpt-4o-mini'),
+        messages: [
+          { role: 'system', content: systemInstruction },
+          { role: 'user', content: `Dati Portafoglio:\n${JSON.stringify(promptData, null, 2)}` }
+        ],
+        temperature: 0.2,
+        timeoutMs: 45000,
+        responseFormat: { type: 'json_object' },
+        reasoningEffort: 'medium'
       });
-
-      // If provider rejects json_object format (HTTP 400), retry without response_format
-      if (!res.ok && res.status === 400 && selectedProvider === 'openrouter') {
-        res = await fetch(`${baseUrl}/chat/completions`, {
-          signal: AbortSignal.timeout(45000),
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            model: usedModel,
-            messages: [
-              { role: 'system', content: systemInstruction },
-              { role: 'user', content: `Dati Portafoglio:\n${JSON.stringify(promptData, null, 2)}` }
-            ],
-            temperature: 0.2
-          })
-        });
-      }
-
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`${selectedProvider} Error (${res.status}): ${errText}`);
-      }
-
-      const data = await res.json();
-      rawText = data.choices?.[0]?.message?.content || '';
+      usedModel = chatRes.model;
+      rawText = chatRes.text;
     }
 
     const cleanJson = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -1168,45 +1134,22 @@ LINEE GUIDA PER LE RISPOSTE:
 
   messages.push({ role: 'user', content: userPrompt.trim() });
 
-  const headers = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${activeKey}`
-  };
-  if (selectedProvider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://foliotrack.app';
-    headers['X-Title'] = 'FolioTrack NG';
-  }
-
   try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      signal: AbortSignal.timeout(45000),
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: usedModel,
-        messages,
-        temperature: 0.35
-      })
+    const chatRes = await callOpenAiCompatibleChat({
+      provider: selectedProvider,
+      baseUrl,
+      apiKey: activeKey,
+      model: usedModel,
+      messages,
+      temperature: 0.35,
+      timeoutMs: 45000,
+      reasoningEffort: 'medium'
     });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      let parsedErrMsg = errText;
-      try {
-        const j = JSON.parse(errText);
-        if (j.error?.message) parsedErrMsg = j.error.message;
-        else if (j.message) parsedErrMsg = j.message;
-      } catch (_) {}
-      throw new Error(`${selectedProvider.toUpperCase()} (${res.status}): ${parsedErrMsg}`);
-    }
-
-    const data = await res.json();
-    const replyText = data.choices?.[0]?.message?.content || 'Nessuna risposta ricevuta.';
 
     return {
       provider: selectedProvider,
-      model: usedModel,
-      message: replyText
+      model: chatRes.model || usedModel,
+      message: chatRes.text || 'Nessuna risposta ricevuta.'
     };
   } catch (err) {
     console.warn(`[AI Advisor] Chiamata ${selectedProvider} fallita:`, err.message);
@@ -1220,6 +1163,116 @@ LINEE GUIDA PER LE RISPOSTE:
 }
 
 /**
+ * Resolves OpenRouter cost & reasoning parameters for chat/completions.
+ * Uses `reasoning.effort: "medium"` by default to trim excessive reasoning tokens (~40-50%)
+ * without sacrificing Sensitivity Matrix math accuracy, and uses `service_tier: "flex"`
+ * for asynchronous/scheduled jobs (normalizing `:batch` suffixes for sync completions).
+ */
+function buildOpenRouterRequestOptions({
+  model,
+  reasoningEffort = 'medium',
+  serviceTier = null,
+  isAsyncSchedule = false
+} = {}) {
+  let cleanModel = String(model || 'deepseek/deepseek-chat').trim();
+  let effectiveTier = serviceTier ? String(serviceTier).trim().toLowerCase() : (isAsyncSchedule ? 'flex' : null);
+  if (cleanModel.endsWith(':batch')) {
+    cleanModel = cleanModel.slice(0, -6);
+    if (!effectiveTier) effectiveTier = 'flex';
+  }
+  const effort = reasoningEffort ? String(reasoningEffort).trim().toLowerCase() : 'medium';
+  return {
+    model: cleanModel,
+    reasoning: effort ? { effort } : null,
+    serviceTier: effectiveTier || null
+  };
+}
+
+/**
+ * Shared OpenAI-compatible / OpenRouter chat completions client with safe fallback
+ * when upstream endpoints reject optional tuning flags (`service_tier`, `reasoning`, `response_format`).
+ */
+async function callOpenAiCompatibleChat({
+  provider = 'openai',
+  baseUrl = 'https://api.openai.com/v1',
+  apiKey,
+  model,
+  messages,
+  temperature = 0.3,
+  timeoutMs = 45000,
+  responseFormat = null,
+  reasoningEffort = 'medium',
+  serviceTier = null,
+  isAsyncSchedule = false
+}) {
+  const cleanProvider = String(provider || 'openai').trim().toLowerCase();
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${apiKey}`
+  };
+  if (cleanProvider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://foliotrack.app';
+    headers['X-Title'] = 'FolioTrack NG';
+  }
+
+  const orOpts = cleanProvider === 'openrouter'
+    ? buildOpenRouterRequestOptions({ model, reasoningEffort, serviceTier, isAsyncSchedule })
+    : { model, reasoning: null, serviceTier: null };
+
+  const payload = {
+    model: orOpts.model,
+    messages,
+    temperature
+  };
+  if (responseFormat) payload.response_format = responseFormat;
+  if (orOpts.reasoning) payload.reasoning = orOpts.reasoning;
+  if (orOpts.serviceTier) payload.service_tier = orOpts.serviceTier;
+
+  const sendReq = (bodyObj) => fetch(`${baseUrl}/chat/completions`, {
+    signal: AbortSignal.timeout(timeoutMs),
+    method: 'POST',
+    headers,
+    body: JSON.stringify(bodyObj)
+  });
+
+  let res = await sendReq(payload);
+
+  // Graceful fallback cascade if OpenRouter/upstream rejects optional cost/format fields
+  if (!res.ok && cleanProvider === 'openrouter') {
+    if (payload.service_tier && [400, 404, 422, 429, 503].includes(res.status)) {
+      delete payload.service_tier;
+      res = await sendReq(payload);
+    }
+    if (!res.ok && payload.reasoning && (res.status === 400 || res.status === 422)) {
+      delete payload.reasoning;
+      res = await sendReq(payload);
+    }
+    if (!res.ok && payload.response_format && res.status === 400) {
+      delete payload.response_format;
+      res = await sendReq(payload);
+    }
+  }
+
+  if (!res.ok) {
+    const errText = await res.text();
+    let parsedErrMsg = errText;
+    try {
+      const j = JSON.parse(errText);
+      if (j.error?.message) parsedErrMsg = j.error.message;
+      else if (j.message) parsedErrMsg = j.message;
+    } catch (_) {}
+    throw new Error(`${cleanProvider.toUpperCase()} (${res.status}): ${parsedErrMsg}`);
+  }
+
+  const data = await res.json();
+  return {
+    model: data.model || orOpts.model,
+    text: data.choices?.[0]?.message?.content || '',
+    usage: data.usage || null
+  };
+}
+
+/**
  * Executes a single-stock style-specific AI analysis (GROWTH / VALUE / CICLICO / DIFENSIVO)
  * using the configured LLM provider with quantitative heuristic fallback.
  */
@@ -1230,7 +1283,10 @@ async function analyzeWatchlistStockWithAi({
   apiKey = null,
   provider = 'gemini',
   customBaseUrl = null,
-  allowHeuristicFallback = true
+  allowHeuristicFallback = true,
+  reasoningEffort = 'medium',
+  serviceTier = null,
+  isAsyncSchedule = false
 }) {
   if (!stockContext) throw new Error('Contesto del titolo mancante.');
 
@@ -1343,39 +1399,27 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
 
   const usedModel = (selectedProvider === 'nvidia' ? normalizeNvidiaModel(model) : model) || defaultModel;
   const baseUrl = customBaseUrl || defaultBaseUrl;
-  const headers = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${activeKey}`
-  };
-  if (selectedProvider === 'openrouter') {
-    headers['HTTP-Referer'] = 'https://foliotrack.app';
-    headers['X-Title'] = 'FolioTrack NG';
-  }
 
   try {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      signal: AbortSignal.timeout(90000),
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: usedModel,
-        messages: [
-          { role: 'system', content: systemText },
-          { role: 'user', content: finalPrompt }
-        ],
-        temperature: 0.3
-      })
+    const chatRes = await callOpenAiCompatibleChat({
+      provider: selectedProvider,
+      baseUrl,
+      apiKey: activeKey,
+      model: usedModel,
+      messages: [
+        { role: 'system', content: systemText },
+        { role: 'user', content: finalPrompt }
+      ],
+      temperature: 0.3,
+      timeoutMs: 90000,
+      reasoningEffort,
+      serviceTier,
+      isAsyncSchedule
     });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`${selectedProvider.toUpperCase()} (${res.status}): ${errText}`);
-    }
-    const data = await res.json();
-    const replyText = data.choices?.[0]?.message?.content || 'Nessuna risposta ricevuta.';
+    const replyText = chatRes.text || 'Nessuna risposta ricevuta.';
     return {
       provider: selectedProvider,
-      model: usedModel,
+      model: chatRes.model || usedModel,
       prompt: finalPrompt,
       message: replyText,
       usedFallback: false,
@@ -1409,5 +1453,7 @@ module.exports = {
   generatePortfolioAiAssessment,
   chatWithPortfolioAi,
   analyzeWatchlistStockWithAi,
+  buildOpenRouterRequestOptions,
+  callOpenAiCompatibleChat,
   fetchGeminiSupportedModels
 };

@@ -52,11 +52,15 @@ const PROVIDER_CATALOG = {
     name: 'OpenRouter Gateway',
     badge: '🌐 OpenRouter',
     models: [
+      { id: 'google/gemini-3-flash-preview', label: 'Gemini 3 Flash Preview (Consigliato Budget/Flex • Matrice OK)' },
+      { id: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Reasoning Medium / Flex -50%)' },
+      { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5 (Reasoning Medium)' },
+      { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5 (Soglia Minima Matrice)' },
+      { id: 'google/gemini-2.5-pro-preview', label: 'Gemini 2.5 Pro Preview (OpenRouter)' },
       { id: 'anthropic/claude-3.7-sonnet', label: 'Claude 3.7 Sonnet (OpenRouter)' },
       { id: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet (OpenRouter)' },
       { id: 'deepseek/deepseek-chat', label: 'DeepSeek V3 (OpenRouter)' },
       { id: 'deepseek/deepseek-r1', label: 'DeepSeek R1 Reasoning (OpenRouter)' },
-      { id: 'google/gemini-2.5-pro-preview', label: 'Gemini 2.5 Pro Preview (OpenRouter)' },
       { id: 'nvidia/nemotron-3-ultra-550b-a55b', label: 'NVIDIA Nemotron Ultra (OpenRouter)' },
       { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', label: 'NVIDIA Nemotron Ultra Free (OpenRouter :free)' },
       { id: 'meta-llama/llama-3.3-70b-instruct', label: 'Meta Llama 3.3 70B (OpenRouter)' },
@@ -277,8 +281,9 @@ async function discoverProviderModels({ provider, apiKey, forceRefresh = false }
           // Prioritize curated popular families + top live chat models
           for (const m of data.data) {
             const id = String(m.id || '').trim();
-            if (/^(anthropic\/claude|deepseek\/|google\/gemini|openai\/gpt-4|openai\/o|meta-llama\/llama-3\.[34]|qwen\/qwen|mistralai\/mistral|nvidia\/)/i.test(id)) {
-              discovered.push({ id, label: m.name || id, source: 'live' });
+            if (/^(anthropic\/claude|deepseek\/|google\/gemini|openai\/gpt-[45]|openai\/o|meta-llama\/llama-3\.[34]|qwen\/qwen|mistralai\/mistral|nvidia\/)/i.test(id)) {
+              const suit = evaluateStockAnalysisModelSuitability('openrouter', id);
+              discovered.push({ id, label: m.name || id, source: 'live', matrixWarning: suit.warning || null });
             }
           }
         }
@@ -304,13 +309,33 @@ async function discoverProviderModels({ provider, apiKey, forceRefresh = false }
 }
 
 /**
+ * Flags tiny / non-reasoning models below the minimum tier required for accurate
+ * Sensitivity Matrix math and SMA comparisons (threshold: claude-haiku-5.5 / gemini-3-flash-preview).
+ */
+function evaluateStockAnalysisModelSuitability(provider, modelId) {
+  const cleanId = String(modelId || '').trim().toLowerCase();
+  if (!cleanId) return { ok: true, warning: null };
+  const isTinyOrNoReasoning = /(flash-lite|\bnano\b|\bgpt-4o-mini\b|\bgpt-3\.5\b|llama-3\.[12]-[1378]b|\b[1-9]b\b|mistral-7b|mixtral-8x7b|haiku-3|claude-3-haiku)/i.test(cleanId);
+  if (isTinyOrNoReasoning) {
+    return {
+      ok: false,
+      warning: 'Modello piccolo/senza reasoning: alto rischio di errori aritmetici su Matrice di Sensibilità e SMA. Fascia minima consigliata: claude-haiku-5.5 o gemini-3-flash-preview.'
+    };
+  }
+  return { ok: true, warning: null };
+}
+
+/**
  * Builds complete provider + model matrix + active key status + user's max-4 stock LLMs.
  */
 async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceRefresh = false } = {}) {
   const providers = {};
   await Promise.all(VALID_AI_PROVIDERS.map(async (pid) => {
     const key = resolveProviderApiKey(userId, pid);
-    const models = await discoverProviderModels({ provider: pid, apiKey: key, forceRefresh });
+    const models = (await discoverProviderModels({ provider: pid, apiKey: key, forceRefresh })).map(m => ({
+      ...m,
+      matrixWarning: m.matrixWarning || evaluateStockAnalysisModelSuitability(pid, m.id).warning || null
+    }));
     providers[pid] = {
       id: pid,
       name: PROVIDER_CATALOG[pid].name,
@@ -320,14 +345,23 @@ async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceR
     };
   }));
 
-  const stockAnalysisLlms = getConfiguredStockAnalysisLlms(dbInstance, userId).map(item => ({
-    ...item,
-    providerBadge: getProviderBadge(item.provider),
-    hasApiKey: Boolean(resolveProviderApiKey(userId, item.provider))
-  }));
+  const stockAnalysisLlms = getConfiguredStockAnalysisLlms(dbInstance, userId).map(item => {
+    const suit = evaluateStockAnalysisModelSuitability(item.provider, item.model);
+    return {
+      ...item,
+      providerBadge: getProviderBadge(item.provider),
+      hasApiKey: Boolean(resolveProviderApiKey(userId, item.provider)),
+      matrixWarning: suit.warning
+    };
+  });
 
   return {
     maxStockLlms: MAX_STOCK_ANALYSIS_LLMS,
+    openRouterOptimization: {
+      reasoningEffort: 'medium',
+      asyncServiceTier: 'flex',
+      minimumMatrixFloor: ['anthropic/claude-haiku-5.5', 'google/gemini-3-flash-preview']
+    },
     providers,
     stockAnalysisLlms
   };
@@ -341,6 +375,7 @@ module.exports = {
   inferProviderForModel,
   getProviderBadge,
   findModelLabel,
+  evaluateStockAnalysisModelSuitability,
   normalizeStockAnalysisLlms,
   resolveProviderApiKey,
   getConfiguredStockAnalysisLlms,

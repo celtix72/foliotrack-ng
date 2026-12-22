@@ -875,9 +875,10 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
 function buildGrowthWatchlistPrompt(ctx, base) {
   const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
+  const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
 
   return `### RUOLO SPECIALISTICO (Azionario Growth)
-Agisci come un analista azionario senior istituzionale (buy-side) specializzato in titoli **GROWTH** (crescita organica dei ricavi, traiettoria dei margini, Rule of 40, PEG di Peter Lynch normalizzato, efficienza del capitale, moat competitivo e disciplina valutativa).
+Agisci come un analista azionario senior istituzionale (buy-side) specializzato in titoli **GROWTH** (crescita organica dei ricavi, traiettoria dei margini, Rule of 40, efficienza del capitale, moat competitivo e disciplina valutativa).
 Mantieni un approccio rigorosamente empirico e **simmetricamente neutrale**: evita sia il bias rialzista/euforico sia lo scetticismo forzato non supportato dai dati.
 
 Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GROWTH** (${s.classNote}).
@@ -897,35 +898,36 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GR
 - Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
 - Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
 - Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'}) | P/S = ${fmtNum(f.priceToSales, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/FCF = ${s.evFcfRatio}
-- Crescita & Redditività: Ricavi YoY = ${s.revGrowthYoY} | Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | FCF Margin = ${s.fcfMarginVal} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
+- Crescita & Redditività (TTM): Ricavi YoY = ${s.revGrowthYoY} | Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | FCF Margin = ${s.fcfMarginVal} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
 - Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
-- Bilancio, Cassa & Diluizione: Cassa = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} | PFN (Debito - Cassa) = ${s.netDebtStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Operating Cash Flow = ${fmtBigMoney(f.operatingCashflow, cur)} | Free Cash Flow = ${fmtBigMoney(f.freeCashflow, cur)} | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
+- Bilancio, Cassa & Diluizione: Cassa = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
 - Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'})
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
-- Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || qp.reportedDate || 'N/D') : 'N/D'})
+- Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
 - EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
 - Ricavi & Margini Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
-- Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || qp.periodEndDate || 'N/D') : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'})
+- Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
+- Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
 
 #### 4. STORICO MULTI-PERIODO
-- Performance Prezzo: 1W: ${fmtPct(s.hp['1W']?.changePct)} | 1M: ${fmtPct(s.hp['1M']?.changePct)} | 3M: ${fmtPct(s.hp['3M']?.changePct)} | 6M: ${fmtPct(s.hp['6M']?.changePct)} | 1Y: ${fmtPct(s.hp['1Y']?.changePct)} | 3Y: ${fmtPct(s.hp['3Y']?.changePct)} | 5Y: ${fmtPct(s.hp['5Y']?.changePct)}
+- Performance Prezzo: 1W: ${fmtPct(s.hp['1W']?.changePct)} | 1M: ${fmtPct(s.hp['1M']?.changePct)} | 3M: ${fmtPct(s.hp['3M']?.changePct)} | 6M: ${fmtPct(s.hp['6M']?.changePct)} | 1Y: ${fmtPct(s.hp['1Y']?.changePct)} | 2Y: ${fmtPct(s.hp['2Y']?.changePct)} | 3Y: ${fmtPct(s.hp['3Y']?.changePct)} | 5Y: ${fmtPct(s.hp['5Y']?.changePct)}
 - Storico Multiplo P/E: ${peHistLines}
-- Serie Annuale Ricavi & Utili:
+- Serie Annuale (Ricavi, Utili & Margini):
 ${s.annualSeriesTable}
 
 ---
 
 ### DISCIPLINA METODOLOGICA OBBLIGATORIA
 
-1. **Step 0 — Audit Preliminare dei Dati (Priorità Assoluta):**
+1. **Step 0 — Audit Preliminare dei Dati & Sanity Check Contabile (Priorità Assoluta):**
    Prima di ogni valutazione, verifica la coerenza aritmetica dello snapshot:
-   - Controlla che EV ≈ Market Cap + Debito Totale - Cassa (tolleranza per minoranze/azioni privilegiate).
-   - Verifica la coerenza tra Utile Netto / Ricavi e Profit Margin (segnala eventuali troncamenti a 0.00% del provider).
-   - Escludi multipli matematicamente privi di senso (es. PEG positivo con Forward P/E negativo).
-   - Valuta la validità statistica delle medie mobili rispetto a Storico Disponibile in DB: se le sedute sono inferiori a 50 o 200, dichiara le rispettive SMA non affidabili (es. IPO recente) e non basarci strategie di trend di lungo periodo.
-   Se rilevi anomalie, segnalale in apertura, scarta i dati corrotti ed esplicita la base dati coerente usata nei calcoli.
+   - **Coerenza EV & Debito:** controlla \`EV ≈ Market Cap + Debito Totale - Cassa\` (rispettando il segno del delta: se l'EV dello snapshot è *inferiore* al calcolo, non attribuirlo a minority interest) e verifica la scala di \`Debt/Equity\` (intercettando valori in \`%\` senza simbolo).
+   - **Coerenza Margini & Multipli:** verifica \`Utile Netto / Ricavi\` vs \`Profit Margin\` (segnala eventuali troncamenti a \`0.00%\` del provider) e scarta \`PEG Ratio\` matematicamente privi di senso (es. PEG positivo con Forward P/E negativo, o PEG incompatibile con la crescita EPS implicita dal consenso).
+   - **Sanity Check su CapEx Implicito (\`OCF - FCF\`) per Ibridi Tech/Fintech:** se \`OCF - FCF\` supera il **25% dei ricavi** su aziende tech, e-commerce o con braccio fintech/credito, NON attribuire automaticamente l'intero scarto a CapEx fisico/logistico: segnala una probabile distorsione contabile del feed legata a erogazione prestiti, fondi clienti in transito o acquisto titoli a breve, da verificare sul Rendiconto Finanziario ufficiale.
+   - **Validità SMA:** se \`${ctx.quotesCount}\` è inferiore a 50 o 200, dichiara le rispettive SMA statisticamente non affidabili (es. IPO recente) e non basarci strategie di trend.
+   Segnala in apertura ogni anomalia, scarta i dati corrotti ed esplicita la base dati coerente usata nei calcoli.
 
 2. **Allineamento Fiscale (FY vs CY):**
    Esplicita l'eventuale sfasamento tra Anno Fiscale aziendale e Anno Solare nelle serie annuali. Non confrontare mai un singolo trimestre o il suo run-rate annualizzato con l'intero anno precedente senza dichiararlo chiaramente.

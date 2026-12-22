@@ -255,7 +255,10 @@ async function executeScheduleRow(row, {
       model: schedModel,
       provider: schedProvider,
       apiKey,
-      allowHeuristicFallback: false
+      allowHeuristicFallback: false,
+      reasoningEffort: 'medium',
+      serviceTier: 'flex',
+      isAsyncSchedule: true
     });
   });
 
