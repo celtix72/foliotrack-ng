@@ -2075,6 +2075,39 @@
     return str;
   }
 
+  function formatCompactStockDate(dateStr) {
+    if (!dateStr) return '-';
+    try {
+      const d = new Date(String(dateStr).replace(' ', 'T'));
+      if (isNaN(d.getTime())) return String(dateStr).slice(0, 10);
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const yyyy = d.getFullYear();
+      return `${dd}/${mm}/${yyyy}`;
+    } catch (_) {
+      return String(dateStr).slice(0, 10);
+    }
+  }
+
+  const COMPACT_VERDICT_ABBR = {
+    'STRONG BUY': 'SBUY',
+    BUY: 'BUY',
+    ACCUMULATE: 'ACC',
+    HOLD: 'HOLD',
+    WATCHLIST: 'WATCH',
+    SELL: 'SELL'
+  };
+
+  function getCompactVerdictBadge(verdict) {
+    if (!verdict) return '';
+    const key = String(verdict).trim().toUpperCase();
+    const abbr = COMPACT_VERDICT_ABBR[key] || key.slice(0, 5);
+    const meta = STOCK_VERDICT_META[key] || {
+      cls: 'bg-gray-100 text-gray-800 dark:bg-white/10 dark:text-gray-200 border-gray-300 dark:border-white/20'
+    };
+    return `<span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-mono font-extrabold leading-none tracking-tight border shrink-0 ${meta.cls}" title="Rating: ${escapeHtml(key)}">${escapeHtml(abbr)}</span>`;
+  }
+
   function formatCompactSensitivityRowsHtml(matrix, bodyRowsHtml) {
     const refLabel = String(matrix?.referenceLabel || 'Scarto')
       .replace(/^Scarto\s+vs\s+/i, 'vs ')
@@ -2084,10 +2117,10 @@
       <table class="w-full text-[10px] font-mono border-collapse leading-tight">
         <thead>
           <tr class="border-b border-gray-200/70 dark:border-white/10 text-gray-400 uppercase text-[9px] bg-gray-50/70 dark:bg-white/[0.02]">
-            <th class="text-center px-2 py-0.5 font-semibold" title="Scenario (↓ Bear, = Base, ↑ Bull)">Sc.</th>
-            <th class="text-right px-2 py-0.5 font-semibold">Mult.</th>
-            <th class="text-right px-2 py-0.5 font-semibold">Fair Value</th>
-            <th class="text-right px-2 py-0.5 font-semibold">${escapeHtml(refLabel)}</th>
+            <th class="text-center px-1.5 py-0.5 font-semibold" title="Scenario (↓ Bear, = Base, ↑ Bull)">Sc.</th>
+            <th class="text-right px-1.5 py-0.5 font-semibold">Mult.</th>
+            <th class="text-right px-1.5 py-0.5 font-semibold">Fair Value</th>
+            <th class="text-right px-1.5 py-0.5 font-semibold">${escapeHtml(refLabel)}</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-gray-100 dark:divide-white/5">
@@ -2119,10 +2152,10 @@
 
       return `
         <tr class="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]" title="${escapeHtml(tooltipText)}">
-          <td class="px-2 py-0.5 text-center font-extrabold text-xs leading-tight whitespace-nowrap ${meta.cls}">${meta.icon}</td>
-          <td class="px-2 py-0.5 text-right text-gray-500 dark:text-gray-400 whitespace-nowrap">${escapeHtml(compactMult)}</td>
-          <td class="px-2 py-0.5 text-right font-bold text-gray-900 dark:text-white whitespace-nowrap">${escapeHtml(row.fairValue || '-')}</td>
-          <td class="px-2 py-0.5 text-right whitespace-nowrap ${deltaCls}">${escapeHtml(deltaStr)}</td>
+          <td class="px-1.5 py-0.5 text-center font-extrabold text-[11px] leading-tight whitespace-nowrap ${meta.cls}">${meta.icon}</td>
+          <td class="px-1.5 py-0.5 text-right text-gray-500 dark:text-gray-400 whitespace-nowrap">${escapeHtml(compactMult)}</td>
+          <td class="px-1.5 py-0.5 text-right font-bold text-gray-900 dark:text-white whitespace-nowrap">${escapeHtml(row.fairValue || '-')}</td>
+          <td class="px-1.5 py-0.5 text-right whitespace-nowrap ${deltaCls}">${escapeHtml(deltaStr)}</td>
         </tr>
       `;
     }).join('');
@@ -2141,7 +2174,9 @@
   }
 
   function renderReservedBatchTableCard(resItem) {
-    const dtLabel = formatReportDate(resItem.created_at || resItem.scheduled_for);
+    const rawDt = resItem.created_at || resItem.scheduled_for;
+    const shortDt = formatCompactStockDate(rawDt);
+    const fullDt = formatReportDate(rawDt);
     const shortLlm = formatCompactLlmName(resItem.model);
     const pxNum = Number(resItem.currentPrice);
     const curSym = resItem.currency === 'EUR' ? '€' : '$';
@@ -2149,42 +2184,41 @@
       ? `vs ${curSym} ${pxNum.toLocaleString('it-IT', { maximumFractionDigits: 2 })}`
       : 'Scarto %';
     const isBatch = resItem.reservationType === 'BATCH';
-    const statusLabel = isBatch
-      ? `BATCH PRENOTATA (${resItem.status || 'SUBMITTED'})`
-      : `PRENOTATA (${resItem.status || 'PENDING'})`;
-    const batchRef = resItem.externalBatchId ? `ID: ${resItem.externalBatchId}` : (resItem.batchJobId ? `Batch #${resItem.batchJobId}` : `Coda #${resItem.scheduleId}`);
+    const shortStatus = isBatch ? 'BATCH' : 'CODA';
+    const batchRef = resItem.externalBatchId ? `${resItem.externalBatchId}` : (resItem.batchJobId ? `Batch #${resItem.batchJobId}` : `Coda #${resItem.scheduleId}`);
     const emptyRows = ['↓', '=', '↑'].map(icon => `
       <tr class="text-gray-400/70 dark:text-gray-500/70">
-        <td class="px-2 py-0.5 text-center font-extrabold text-xs">${icon}</td>
-        <td class="px-2 py-0.5 text-right">—</td>
-        <td class="px-2 py-0.5 text-right">—</td>
-        <td class="px-2 py-0.5 text-right">—</td>
+        <td class="px-1.5 py-0.5 text-center font-extrabold text-[11px]">${icon}</td>
+        <td class="px-1.5 py-0.5 text-right">—</td>
+        <td class="px-1.5 py-0.5 text-right">—</td>
+        <td class="px-1.5 py-0.5 text-right">—</td>
       </tr>
     `).join('');
 
     return `
-      <div class="stock-history-reserved-card rounded-xl border border-dashed border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/10 hover:border-amber-500 transition overflow-hidden cursor-pointer flex flex-col" data-reservation-id="${escapeHtml(resItem.reservationId)}" title="Analisi Batch prenotata — clicca per i dettagli completi">
-        <div class="px-2.5 py-1.5 bg-amber-100/60 dark:bg-amber-950/30 border-b border-amber-500/20 flex items-center justify-between gap-1.5 text-[10px] font-mono">
-          <div class="flex items-center gap-1.5 min-w-0">
-            <span class="text-amber-900 dark:text-amber-200 font-semibold whitespace-nowrap">📅 ${dtLabel}</span>
-            <span class="text-amber-700/60">•</span>
-            <span class="text-amber-900 dark:text-amber-300 font-bold truncate" title="${escapeHtml(resItem.model || '-')}">🤖 ${escapeHtml(shortLlm)}</span>
+      <div class="stock-history-reserved-card w-full sm:w-auto sm:min-w-[210px] sm:max-w-[260px] rounded-xl border border-dashed border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/10 hover:border-amber-500 transition overflow-hidden cursor-pointer flex flex-col" data-reservation-id="${escapeHtml(resItem.reservationId)}" title="Analisi Batch prenotata (${escapeHtml(batchRef)}) — clicca per i dettagli completi">
+        <div class="px-2 py-1 bg-amber-100/60 dark:bg-amber-950/30 border-b border-amber-500/20 text-[10px] font-mono space-y-0.5">
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="text-amber-900 dark:text-amber-200 font-semibold whitespace-nowrap" title="${escapeHtml(fullDt)}">${escapeHtml(shortDt)}</span>
+            <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[9px] font-extrabold leading-none whitespace-nowrap">⏳ ${shortStatus}</span>
           </div>
-          <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[9px] font-bold whitespace-nowrap shrink-0">⏳ ${escapeHtml(statusLabel)}</span>
+          <div class="text-[9px] text-amber-900/90 dark:text-amber-300 font-bold truncate" title="${escapeHtml(resItem.model || '-')}">
+            🤖 ${escapeHtml(shortLlm)}
+          </div>
         </div>
         <div class="stock-history-sensitivity-wrap w-full overflow-x-auto bg-white/60 dark:bg-[#111114]/70">
           ${formatCompactSensitivityRowsHtml({ referenceLabel: refLabel }, emptyRows)}
         </div>
-        <div class="px-2.5 py-1 bg-amber-50/80 dark:bg-amber-950/20 border-t border-amber-500/15 text-[9px] font-mono text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
-          <span class="truncate">📦 Analisi Batch in attesa • ${escapeHtml(batchRef)}</span>
-          <span class="shrink-0 opacity-80">Dettagli ▸</span>
+        <div class="px-2 py-0.5 bg-amber-50/80 dark:bg-amber-950/20 border-t border-amber-500/15 text-[9px] font-mono text-amber-800 dark:text-amber-300 flex items-center justify-between gap-1.5">
+          <span class="truncate">📦 Prenotata • ${escapeHtml(batchRef)}</span>
         </div>
       </div>
     `;
   }
 
   function renderCompletedStockTableCard(r) {
-    const dtLabel = formatReportDate(r.created_at);
+    const shortDt = formatCompactStockDate(r.created_at);
+    const fullDt = formatReportDate(r.created_at);
     const shortLlm = formatCompactLlmName(r.model);
     const matrix = (r.sensitivityMatrix && Array.isArray(r.sensitivityMatrix.rows) && r.sensitivityMatrix.rows.length > 0)
       ? r.sensitivityMatrix
@@ -2198,17 +2232,18 @@
       `;
 
     return `
-      <div class="stock-history-analysis-card group rounded-xl border border-gray-200/80 dark:border-white/10 bg-white dark:bg-[#111114] hover:border-violet-500/50 hover:shadow-sm transition overflow-hidden cursor-pointer flex flex-col" data-report-id="${r.id}" title="Clicca sulla tabella per aprire il dettaglio completo dell'analisi">
-        <div class="px-2.5 py-1.5 bg-gray-50/90 dark:bg-white/[0.03] border-b border-gray-200/70 dark:border-white/10 flex items-center justify-between gap-1.5 text-[10px] font-mono">
-          <div class="flex items-center gap-1.5 min-w-0">
-            <span class="text-gray-600 dark:text-gray-300 font-semibold whitespace-nowrap">📅 ${dtLabel}</span>
-            <span class="text-gray-400">•</span>
-            <span class="text-violet-700 dark:text-violet-300 font-bold truncate" title="${escapeHtml(r.model || '-')}">🤖 ${escapeHtml(shortLlm)}</span>
+      <div class="stock-history-analysis-card group w-full sm:w-auto sm:min-w-[210px] sm:max-w-[260px] rounded-xl border border-gray-200/80 dark:border-white/10 bg-white dark:bg-[#111114] hover:border-violet-500/50 hover:shadow-sm transition overflow-hidden cursor-pointer flex flex-col" data-report-id="${r.id}" title="Clicca sulla tabella per aprire il dettaglio completo dell'analisi">
+        <div class="px-2 py-1 bg-gray-50/90 dark:bg-white/[0.03] border-b border-gray-200/70 dark:border-white/10 text-[10px] font-mono space-y-0.5">
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="text-gray-700 dark:text-gray-200 font-semibold whitespace-nowrap" title="${escapeHtml(fullDt)}">${escapeHtml(shortDt)}</span>
+            <div class="flex items-center space-x-1 shrink-0">
+              ${getCompactVerdictBadge(r.verdict)}
+              <button type="button" class="btn-recall-stock-analysis p-0.5 rounded hover:bg-violet-100 dark:hover:bg-violet-950/50 text-violet-600 dark:text-violet-300 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Richiama in chat">💬</button>
+              <button type="button" class="btn-delete-stock-analysis p-0.5 rounded hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-500 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">🗑️</button>
+            </div>
           </div>
-          <div class="flex items-center space-x-1 shrink-0">
-            ${getVerdictBadge(r.verdict)}
-            <button type="button" class="btn-recall-stock-analysis p-1 rounded hover:bg-violet-100 dark:hover:bg-violet-950/50 text-violet-600 dark:text-violet-300 text-[11px] leading-none cursor-pointer" data-report-id="${r.id}" title="Richiama questa analisi in chat">💬</button>
-            <button type="button" class="btn-delete-stock-analysis p-1 rounded hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-500 text-[11px] leading-none cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">🗑️</button>
+          <div class="text-[9px] text-violet-700 dark:text-violet-300 font-bold truncate" title="${escapeHtml(r.model || '-')}">
+            🤖 ${escapeHtml(shortLlm)}
           </div>
         </div>
         ${matrixHtml}
@@ -2293,7 +2328,7 @@
             </div>
             ${latestReport?.verdict_summary ? `<span class="text-[11px] text-gray-500 dark:text-gray-400 truncate max-w-md">${escapeHtml(latestReport.verdict_summary)}</span>` : ''}
           </div>
-          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+          <div class="flex flex-wrap gap-2 items-stretch">
             ${cardsHtml}
           </div>
         </div>
@@ -3077,6 +3112,8 @@
     submitWatchlistSchedule,
     runWatchlistScheduleNow,
     getVerdictBadge,
+    getCompactVerdictBadge,
+    formatCompactStockDate,
     loadStockAnalysesHistory,
     renderStockAnalysesHistory,
     extractStockSensitivityScenarios,

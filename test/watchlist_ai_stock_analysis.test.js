@@ -1055,7 +1055,12 @@ Ottimi margini.
       assert.ok(listEl.innerHTML.includes('data-stock-ticker-group="MU"'));
       assert.ok(listEl.innerHTML.includes('2 analisi + 1 batch'));
       assert.ok(listEl.innerHTML.includes('stock-history-reserved-card'));
-      assert.ok(listEl.innerHTML.includes('BATCH PRENOTATA'));
+      assert.ok(listEl.innerHTML.includes('BATCH'));
+      assert.ok(listEl.innerHTML.includes('22/12/2026'));
+      assert.ok(listEl.innerHTML.includes('>BUY<') && listEl.innerHTML.includes('>HOLD<'));
+      assert.equal(sandbox.window.AiReportsController.formatCompactStockDate('2026-12-22 21:15:00'), '22/12/2026');
+      assert.ok(sandbox.window.AiReportsController.getCompactVerdictBadge('STRONG BUY').includes('SBUY'));
+      assert.ok(sandbox.window.AiReportsController.getCompactVerdictBadge('ACCUMULATE').includes('ACC'));
       assert.ok(listEl.innerHTML.includes('or_batch_xyz_123'));
       assert.ok(listEl.innerHTML.includes('gemini-3-flash-preview'));
       assert.ok(listEl.innerHTML.includes('claude-sonnet-5.5'));
