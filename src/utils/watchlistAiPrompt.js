@@ -956,7 +956,7 @@ ${s.annualSeriesTable}
 - **Lettura del Mercato:** Confronto equilibrato tra tesi fondamentale (Bull) e rischi reali prezzati o ignorati dal mercato (Bear), inclusa l'analisi della reazione post-trimestrale (se disponibile).
 
 #### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità Adattiva
-*Dichiara in una riga il metodo adottato (EV/Sales, EV/Gross Profit, P/E o P/FCF) in base alla regola adattiva.*
+*Dichiara in una riga il metodo adottato (EV/Sales, EV/Gross Profit, P/E o P/FCF) in base alla regola adattiva. Mantieni esattamente le 5 colonne sotto (inserendo eventuali passaggi intermedi EV/Equity Value nelle Assunzioni Chiave e sempre lo scarto % nell'ultima colonna).*
 
 | Scenario | Assunzioni Chiave (Crescita / Margini / Base Calcolo) | Multiplo Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
 | :--- | :--- | :--- | :--- | :--- |

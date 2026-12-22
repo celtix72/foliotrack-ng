@@ -1898,17 +1898,77 @@
     }
   }
 
+  function resolveSensitivityColumnMap(headerCells) {
+    const lowers = headerCells.map(c => String(c || '').trim().toLowerCase());
+    let deltaIdx = -1;
+    for (let i = lowers.length - 1; i >= 1; i--) {
+      if (/(scarto|delta|variaz|upside|downside|\bvs\b|diff)/i.test(lowers[i])) {
+        deltaIdx = i;
+        break;
+      }
+    }
+
+    let multipleIdx = -1;
+    for (let i = 1; i < lowers.length; i++) {
+      if (i === deltaIdx) continue;
+      if (/(multipl|yield|\bp\/e\b|\bp\/fcf\b|\bp\/s\b|\bp\/b\b|\bev\/)/i.test(lowers[i])) {
+        multipleIdx = i;
+        break;
+      }
+    }
+
+    let fairValueIdx = -1;
+    for (let i = lowers.length - 1; i >= 1; i--) {
+      if (i === deltaIdx || i === multipleIdx) continue;
+      if (/(\bfair\s*value\b|valore\s*(equo|intrinseco|stimato)|prezzo\s*(equo|fair|target|stimato)|target\s*price|\/azione|per\s*azione)/i.test(lowers[i])) {
+        fairValueIdx = i;
+        break;
+      }
+    }
+    if (fairValueIdx < 0) {
+      for (let i = lowers.length - 1; i >= 1; i--) {
+        if (i === deltaIdx || i === multipleIdx) continue;
+        if (/(equity\s*value|fair)/i.test(lowers[i])) {
+          fairValueIdx = i;
+          break;
+        }
+      }
+    }
+    if (fairValueIdx < 0 && deltaIdx > 1 && deltaIdx - 1 !== multipleIdx) {
+      fairValueIdx = deltaIdx - 1;
+    }
+
+    let assumptionsIdx = -1;
+    for (let i = 1; i < lowers.length; i++) {
+      if (i === deltaIdx || i === multipleIdx || i === fairValueIdx) continue;
+      if (/(assunzion|ipotes|driver|crescita|margini)/i.test(lowers[i])) {
+        assumptionsIdx = i;
+        break;
+      }
+    }
+    if (assumptionsIdx < 0 && lowers.length >= 5 && 1 !== multipleIdx && 1 !== fairValueIdx && 1 !== deltaIdx) {
+      assumptionsIdx = 1;
+    }
+
+    return { headerLength: lowers.length, assumptionsIdx, multipleIdx, fairValueIdx, deltaIdx };
+  }
+
   function extractStockSensitivityScenarios(markdownText) {
     const raw = String(markdownText || '');
     if (!raw) return null;
     const stripMdCell = (s) => String(s || '').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
     let referenceLabel = 'Scarto %';
+    let activeColMap = null;
     const rows = [];
     const seen = new Set();
 
     for (const rawLine of raw.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
+      if (/^#{1,6}\s+/.test(line)) {
+        activeColMap = null;
+        continue;
+      }
       let cells = [];
       if (line.includes('|')) {
         cells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(stripMdCell);
@@ -1920,9 +1980,14 @@
       if (cells.length < 3 || cells.every(c => /^:?-{2,}:?$/.test(c) || c === '')) continue;
 
       const firstLower = cells[0].toLowerCase();
-      if (firstLower.includes('scenario') && cells.some(c => /scarto|delta|var/i.test(c))) {
-        const hdr = [...cells].reverse().find(c => /scarto|delta|vs\b/i.test(c));
-        if (hdr) referenceLabel = hdr;
+      if (firstLower.includes('scenario') && cells.some(c => /scarto|delta|var|fair\s*value|vs\b/i.test(c))) {
+        activeColMap = resolveSensitivityColumnMap(cells);
+        if (activeColMap.deltaIdx >= 0 && cells[activeColMap.deltaIdx]) {
+          referenceLabel = cells[activeColMap.deltaIdx];
+        } else {
+          const hdr = [...cells].reverse().find(c => /scarto|delta|vs\b/i.test(c));
+          if (hdr) referenceLabel = hdr;
+        }
         continue;
       }
 
@@ -1937,8 +2002,16 @@
       let multiple = '';
       let fairValue = '';
       let delta = '';
-      if (cells.length >= 5) {
-        [, assumptions, multiple, fairValue, delta] = cells;
+      if (activeColMap && activeColMap.headerLength === cells.length) {
+        assumptions = activeColMap.assumptionsIdx >= 0 ? (cells[activeColMap.assumptionsIdx] || '') : '';
+        multiple = activeColMap.multipleIdx >= 0 ? (cells[activeColMap.multipleIdx] || '') : '';
+        fairValue = activeColMap.fairValueIdx >= 0 ? (cells[activeColMap.fairValueIdx] || '') : '';
+        delta = activeColMap.deltaIdx >= 0 ? (cells[activeColMap.deltaIdx] || '') : '';
+      } else if (cells.length >= 5) {
+        assumptions = cells[1];
+        multiple = cells[2];
+        fairValue = cells[cells.length - 2];
+        delta = cells[cells.length - 1];
       } else if (cells.length === 4) {
         assumptions = cells[1];
         if (/^[\d.,]+x\b|^n\/d$/i.test(cells[1])) {
@@ -1984,6 +2057,16 @@
     return str.length > 8 ? `${str.slice(0, 8)}…` : str;
   }
 
+  function formatCompactDelta(rawDelta) {
+    const str = String(rawDelta || '').trim();
+    if (!str || /^n\/d$/i.test(str) || str === '-') return '-';
+    const signedPct = str.match(/([+-]\s*\d+(?:[.,]\d+)?\s*%)/);
+    if (signedPct) return signedPct[1].replace(/\s+/g, '');
+    const plainPct = str.match(/(\d+(?:[.,]\d+)?\s*%)/);
+    if (plainPct) return plainPct[1].replace(/\s+/g, '');
+    return str;
+  }
+
   function renderCompactSensitivityMatrix(matrix) {
     if (!matrix || !Array.isArray(matrix.rows) || matrix.rows.length === 0) return '';
 
@@ -1999,7 +2082,7 @@
 
     const bodyHtml = matrix.rows.map(row => {
       const meta = keyMeta[row.key] || { icon: row.label?.slice(0, 1) || '-', cls: 'text-gray-700 dark:text-gray-300' };
-      const deltaStr = String(row.delta || '-').trim();
+      const deltaStr = formatCompactDelta(row.delta);
       const isPos = deltaStr.startsWith('+');
       const isNeg = deltaStr.startsWith('-');
       const deltaCls = isPos
@@ -2813,6 +2896,7 @@
     renderStockAnalysesHistory,
     extractStockSensitivityScenarios,
     formatCompactMultiple,
+    formatCompactDelta,
     renderCompactSensitivityMatrix,
     recallStockAnalysisIntoChat,
     fetchAiReports,

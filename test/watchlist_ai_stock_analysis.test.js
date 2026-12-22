@@ -809,4 +809,54 @@ Ottimi margini.
       }
     }
   });
+
+  test('extractStockSensitivityScenarios maps Fair Value and % delta accurately even with extra EV/Equity Value columns (MELI Growth case)', () => {
+    const vm = require('vm');
+    const aiJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'ai_reports.js'), 'utf8');
+    const sandbox = {
+      window: {},
+      document: { addEventListener: () => {}, getElementById: () => null },
+      console,
+      escapeHtml: (s) => String(s || ''),
+      URLSearchParams
+    };
+    vm.runInNewContext(aiJs, sandbox);
+    const { extractStockSensitivityScenarios, formatCompactDelta, renderCompactSensitivityMatrix } = sandbox.window.AiReportsController;
+
+    const md7Col = `
+#### 3. Valutazione al Prezzo Odierno ($ 1.509)
+| Scenario | Assunzioni Chiave | Multiplo Target (EV/Sales) | EV Stimato | Equity Value | Fair Value Stimato | Scarto vs $ 1.509 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Bear Case (Stress)** | Rallentamento LatAm | 1,8x | $93,6 B | $84,8 B | $ 1.672 | +10,8% |
+| **Base Case** | Esecuzione consenso | 2,5x | $141,3 B | $132,5 B | $ 2.613 | +73,2% |
+| **Bull Case** | Espansione fintech | 3,5x | $206,5 B | $197,7 B | $ 3.898 | +158,3% |
+`;
+    const parsed7 = extractStockSensitivityScenarios(md7Col);
+    assert.ok(parsed7 && parsed7.rows.length === 3);
+    assert.equal(parsed7.referenceLabel, 'Scarto vs $ 1.509');
+    assert.equal(parsed7.rows[0].multiple, '1,8x');
+    assert.equal(parsed7.rows[0].fairValue, '$ 1.672');
+    assert.equal(parsed7.rows[0].delta, '+10,8%');
+    assert.equal(parsed7.rows[1].fairValue, '$ 2.613');
+    assert.equal(parsed7.rows[1].delta, '+73,2%');
+
+    const md6Col = `
+| Scenario | Assunzioni | Multiplo Target | EV Stimato | Equity Value (Fair Value) | Scarto vs $ 1.509 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Bear Case** | Stress | 1,8x | $93,6 B | $84,8 B | -11,0% |
+| **Base Case** | Base | 2,5x | $141,3 B | $132,5 B | +39,0% |
+| **Bull Case** | Bull | 3,5x | $206,5 B | $197,7 B | +107,0% |
+`;
+    const parsed6 = extractStockSensitivityScenarios(md6Col);
+    assert.ok(parsed6 && parsed6.rows.length === 3);
+    assert.equal(parsed6.rows[0].fairValue, '$84,8 B');
+    assert.equal(parsed6.rows[0].delta, '-11,0%');
+
+    assert.equal(formatCompactDelta('$1.672 (+10,8%)'), '+10,8%');
+    assert.equal(formatCompactDelta('(-12,4%)'), '-12,4%');
+
+    const html = renderCompactSensitivityMatrix(parsed7);
+    assert.ok(html.includes('$ 1.672') && html.includes('+10,8%'));
+    assert.ok(!html.includes('$93,6 B') && !html.includes('$84,8 B'));
+  });
 });
