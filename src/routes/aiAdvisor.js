@@ -35,6 +35,7 @@ const {
   STOCK_RATINGS,
   normalizeStockRating,
   extractStockAnalysisVerdict,
+  extractStockSensitivityMatrix,
   getWatchlistEquitiesList,
   buildWatchlistStockContext,
   buildWatchlistStockAnalysisPrompt
@@ -357,9 +358,16 @@ router.get('/reports', (req, res) => {
       WHERE user_id = ? AND verdict IS NOT NULL AND TRIM(verdict) <> ''
     `).all(req.user.id);
 
+    const enrichedRows = rows.map(r => ({
+      ...r,
+      sensitivityMatrix: r.report_type === 'WATCHLIST_STOCK_ANALYSIS'
+        ? extractStockSensitivityMatrix(r.content)
+        : null
+    }));
+
     return res.json({
       success: true,
-      reports: rows,
+      reports: enrichedRows,
       availableTickers: tickerRows.map(r => r.ticker),
       availableVerdicts: verdictRows.map(r => r.verdict),
       supportedRatings: STOCK_RATINGS

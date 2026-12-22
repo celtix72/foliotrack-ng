@@ -1884,11 +1884,111 @@ ${sensitivityRows}` : ''}
 *Le analisi fornite hanno scopo illustrativo ed educativo e non costituiscono consulenza finanziaria personalizzata.*`;
 }
 
+/**
+ * Extracts the Bear / Base / Bull sensitivity matrix from an AI stock analysis markdown (or TSV) table.
+ * Returns { referenceLabel, rows: [{ key, label, assumptions, multiple, fairValue, delta }] } or null.
+ */
+function extractStockSensitivityMatrix(markdownText) {
+  const raw = String(markdownText || '');
+  if (!raw) return null;
+
+  const lines = raw.split(/\r?\n/);
+  const stripMdCell = (s) => String(s || '')
+    .replace(/[*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let referenceLabel = 'Scarto %';
+  const rows = [];
+  const seenKeys = new Set();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+
+    let cells = [];
+    if (line.includes('|')) {
+      cells = line
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split('|')
+        .map(stripMdCell);
+    } else if (line.includes('\t')) {
+      cells = line.split('\t').map(stripMdCell);
+    } else {
+      continue;
+    }
+
+    if (cells.length < 3) continue;
+    // Skip markdown alignment separator lines (| :--- | :--- | ...)
+    if (cells.every(c => /^:?-{2,}:?$/.test(c) || c === '')) continue;
+
+    const firstLower = cells[0].toLowerCase();
+    // Capture table header Scarto label (e.g. "Scarto vs $ 136,64")
+    if (firstLower.includes('scenario') && cells.some(c => /scarto|delta|var/i.test(c))) {
+      const scartoHeader = [...cells].reverse().find(c => /scarto|delta|vs\b/i.test(c));
+      if (scartoHeader) referenceLabel = scartoHeader;
+      continue;
+    }
+
+    let key = null;
+    if (/\bbear\b/i.test(firstLower)) key = 'BEAR';
+    else if (/\bbase\b/i.test(firstLower)) key = 'BASE';
+    else if (/\bbull\b/i.test(firstLower)) key = 'BULL';
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    let assumptions = '';
+    let multiple = '';
+    let fairValue = '';
+    let delta = '';
+
+    if (cells.length >= 5) {
+      assumptions = cells[1];
+      multiple = cells[2];
+      fairValue = cells[3];
+      delta = cells[4];
+    } else if (cells.length === 4) {
+      assumptions = cells[1];
+      // Could be [Scenario, Multiple, FairValue, Scarto] or [Scenario, Assumptions, FairValue, Scarto]
+      if (/^[\d.,]+x\b|^n\/d$/i.test(cells[1])) {
+        multiple = cells[1];
+        assumptions = '';
+      }
+      fairValue = cells[2];
+      delta = cells[3];
+    } else {
+      fairValue = cells[1];
+      delta = cells[2];
+    }
+
+    rows.push({
+      key,
+      label: cells[0],
+      assumptions,
+      multiple: multiple || '-',
+      fairValue: fairValue || '-',
+      delta: delta || '-'
+    });
+  }
+
+  if (rows.length === 0) return null;
+
+  const orderMap = { BEAR: 0, BASE: 1, BULL: 2 };
+  rows.sort((a, b) => (orderMap[a.key] ?? 9) - (orderMap[b.key] ?? 9));
+
+  return {
+    referenceLabel,
+    rows
+  };
+}
+
 module.exports = {
   STYLE_CONFIG,
   STOCK_RATINGS,
   normalizeStockRating,
   extractStockAnalysisVerdict,
+  extractStockSensitivityMatrix,
   getWatchlistEquitiesList,
   buildWatchlistStockContext,
   buildWatchlistStockAnalysisPrompt,

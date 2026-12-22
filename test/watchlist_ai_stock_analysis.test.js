@@ -16,6 +16,7 @@ const {
   STOCK_RATINGS,
   normalizeStockRating,
   extractStockAnalysisVerdict,
+  extractStockSensitivityMatrix,
   buildWatchlistStockContext,
   buildWatchlistStockAnalysisPrompt
 } = require('../src/utils/watchlistAiPrompt');
@@ -343,6 +344,29 @@ Ottimi margini.
     `);
     assert.equal(growthSection5Extracted.verdict, 'WATCHLIST');
     assert.ok(growthSection5Extracted.verdictSummary.includes('Multiplo EV/Sales tirato'));
+
+    // Extract Bear / Base / Bull sensitivity matrix for compact Stock History rendering
+    const sampleTableMd = `
+| Scenario | Assunzioni Chiave (Crescita / Margini) | Multiplo Target (P/S) | Fair Value Stimato | Scarto vs $ 136,64 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Bear Case (Stress)** | Rallentamento adozione AI; Margini lordi stagnanti <20%. | 15.0x | $ 54,50 | -60.1% |
+| **Base Case** | Esecuzione run-rate; Miglioramento efficienza modelli. | 25.0x | $ 90,80 | -33.5% |
+| **Bull Case** | Dominanza di mercato; Gross Margin verso il 40%. | 45.0x | $ 163,50 | +19.6% |
+`;
+    const matrix = extractStockSensitivityMatrix(sampleTableMd);
+    assert.ok(matrix, 'Sensitivity matrix should be extracted');
+    assert.equal(matrix.referenceLabel, 'Scarto vs $ 136,64');
+    assert.equal(matrix.rows.length, 3);
+    assert.equal(matrix.rows[0].key, 'BEAR');
+    assert.equal(matrix.rows[0].multiple, '15.0x');
+    assert.equal(matrix.rows[0].fairValue, '$ 54,50');
+    assert.equal(matrix.rows[0].delta, '-60.1%');
+    assert.equal(matrix.rows[1].key, 'BASE');
+    assert.equal(matrix.rows[1].fairValue, '$ 90,80');
+    assert.equal(matrix.rows[1].delta, '-33.5%');
+    assert.equal(matrix.rows[2].key, 'BULL');
+    assert.equal(matrix.rows[2].fairValue, '$ 163,50');
+    assert.equal(matrix.rows[2].delta, '+19.6%');
   });
 
   test('GET /api/ai/reports filters and searches stored stock analyses by ticker, category, verdict, and keyword q', async () => {
@@ -462,6 +486,7 @@ Ottimi margini.
     assert.ok(aiJs.includes("'reportPortfolioSelect'") && aiJs.includes("'chatModelSelect'"));
     assert.ok(aiJs.includes('openAiConsole') && aiJs.includes('setAiConsoleOutput'));
     assert.ok(aiJs.includes('setAiConsoleThinking') && aiJs.includes('aiConsoleLiveThinkingLine'));
+    assert.ok(aiJs.includes('extractStockSensitivityScenarios') && aiJs.includes('renderCompactSensitivityMatrix'));
   });
 
   test('Stock AI Scheduler API & Paced Queue Engine use gemini-flash-latest, stagger jobs, retry on failure, and persist COMPLETED/recurring runs', async () => {

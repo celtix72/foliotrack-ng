@@ -1898,6 +1898,124 @@
     }
   }
 
+  function extractStockSensitivityScenarios(markdownText) {
+    const raw = String(markdownText || '');
+    if (!raw) return null;
+    const stripMdCell = (s) => String(s || '').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
+    let referenceLabel = 'Scarto %';
+    const rows = [];
+    const seen = new Set();
+
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let cells = [];
+      if (line.includes('|')) {
+        cells = line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(stripMdCell);
+      } else if (line.includes('\t')) {
+        cells = line.split('\t').map(stripMdCell);
+      } else {
+        continue;
+      }
+      if (cells.length < 3 || cells.every(c => /^:?-{2,}:?$/.test(c) || c === '')) continue;
+
+      const firstLower = cells[0].toLowerCase();
+      if (firstLower.includes('scenario') && cells.some(c => /scarto|delta|var/i.test(c))) {
+        const hdr = [...cells].reverse().find(c => /scarto|delta|vs\b/i.test(c));
+        if (hdr) referenceLabel = hdr;
+        continue;
+      }
+
+      let key = null;
+      if (/\bbear\b/i.test(firstLower)) key = 'BEAR';
+      else if (/\bbase\b/i.test(firstLower)) key = 'BASE';
+      else if (/\bbull\b/i.test(firstLower)) key = 'BULL';
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+
+      let assumptions = '';
+      let multiple = '';
+      let fairValue = '';
+      let delta = '';
+      if (cells.length >= 5) {
+        [, assumptions, multiple, fairValue, delta] = cells;
+      } else if (cells.length === 4) {
+        assumptions = cells[1];
+        if (/^[\d.,]+x\b|^n\/d$/i.test(cells[1])) {
+          multiple = cells[1];
+          assumptions = '';
+        }
+        fairValue = cells[2];
+        delta = cells[3];
+      } else {
+        fairValue = cells[1];
+        delta = cells[2];
+      }
+
+      rows.push({
+        key,
+        label: cells[0],
+        assumptions,
+        multiple: multiple || '-',
+        fairValue: fairValue || '-',
+        delta: delta || '-'
+      });
+    }
+
+    if (rows.length === 0) return null;
+    const ord = { BEAR: 0, BASE: 1, BULL: 2 };
+    rows.sort((a, b) => (ord[a.key] ?? 9) - (ord[b.key] ?? 9));
+    return { referenceLabel, rows };
+  }
+
+  function renderCompactSensitivityMatrix(matrix) {
+    if (!matrix || !Array.isArray(matrix.rows) || matrix.rows.length === 0) return '';
+
+    const keyStyle = {
+      BEAR: 'text-rose-600 dark:text-rose-400',
+      BASE: 'text-amber-600 dark:text-amber-400',
+      BULL: 'text-emerald-600 dark:text-emerald-400'
+    };
+
+    const bodyHtml = matrix.rows.map(row => {
+      const deltaStr = String(row.delta || '-').trim();
+      const isPos = deltaStr.startsWith('+');
+      const isNeg = deltaStr.startsWith('-');
+      const deltaCls = isPos
+        ? 'text-emerald-600 dark:text-emerald-400 font-bold'
+        : (isNeg ? 'text-rose-600 dark:text-rose-400 font-bold' : 'text-gray-600 dark:text-gray-300 font-semibold');
+
+      return `
+        <tr class="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]" title="${escapeHtml(row.assumptions || row.label)}">
+          <td class="px-2 py-1 font-semibold whitespace-nowrap ${keyStyle[row.key] || 'text-gray-800 dark:text-gray-200'}">${escapeHtml(row.label)}</td>
+          <td class="px-2 py-1 text-gray-500 dark:text-gray-400 hidden lg:table-cell max-w-[240px] truncate">${escapeHtml(row.assumptions || '-')}</td>
+          <td class="px-2 py-1 text-right text-gray-600 dark:text-gray-300 whitespace-nowrap">${escapeHtml(row.multiple || '-')}</td>
+          <td class="px-2 py-1 text-right font-bold text-gray-900 dark:text-white whitespace-nowrap">${escapeHtml(row.fairValue || '-')}</td>
+          <td class="px-2 py-1 text-right whitespace-nowrap ${deltaCls}">${escapeHtml(deltaStr)}</td>
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <div class="stock-history-sensitivity-wrap mt-2 overflow-x-auto rounded-lg border border-gray-200/80 dark:border-white/10 bg-white/90 dark:bg-[#111114]">
+        <table class="w-full text-[10px] font-mono border-collapse">
+          <thead>
+            <tr class="border-b border-gray-200/70 dark:border-white/10 text-gray-400 uppercase text-[9px] bg-gray-50/70 dark:bg-white/[0.02]">
+              <th class="text-left px-2 py-1 font-semibold">Scenario</th>
+              <th class="text-left px-2 py-1 font-semibold hidden lg:table-cell">Assunzioni</th>
+              <th class="text-right px-2 py-1 font-semibold">Mult.</th>
+              <th class="text-right px-2 py-1 font-semibold">Fair Value</th>
+              <th class="text-right px-2 py-1 font-semibold">${escapeHtml(matrix.referenceLabel || 'Scarto')}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-100 dark:divide-white/5">
+            ${bodyHtml}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
   function renderStockAnalysesHistory(reports = []) {
     const listEl = document.getElementById('stockAnalysesHistoryList');
     const countEl = document.getElementById('stockAnalysesHistoryCount');
@@ -1920,35 +2038,42 @@
       const catMeta = cat && WATCHLIST_STYLE_META[cat] ? WATCHLIST_STYLE_META[cat] : null;
       const tickerLabel = r.ticker || (r.report_title || '').replace(/^Analisi AI\s+/i, '').split(/\s+/)[0] || 'TITOLO';
       const summaryText = r.verdict_summary || (r.preview ? String(r.preview).replace(/[#*`>\n]+/g, ' ').trim().slice(0, 140) : '');
+      const matrix = (r.sensitivityMatrix && Array.isArray(r.sensitivityMatrix.rows) && r.sensitivityMatrix.rows.length > 0)
+        ? r.sensitivityMatrix
+        : extractStockSensitivityScenarios(r.content);
+      const matrixHtml = renderCompactSensitivityMatrix(matrix);
 
       return `
-        <div class="p-3 sm:p-3.5 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50/50 dark:bg-white/[0.02] hover:border-violet-500/40 transition flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5" data-stock-report-id="${r.id}">
-          <div class="min-w-0 flex-1 space-y-1">
-            <div class="flex items-center flex-wrap gap-1.5">
-              <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-extrabold bg-gray-900 text-white dark:bg-white/15 dark:text-white">
-                ${escapeHtml(tickerLabel)}
-              </span>
-              ${getVerdictBadge(r.verdict)}
-              ${catMeta ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${catMeta.cls}">${catMeta.icon} ${catMeta.label}</span>` : ''}
-              <span class="text-[10px] font-mono text-gray-400">📅 ${formatReportDate(r.created_at)}</span>
-              <span class="text-[10px] font-mono text-gray-400 hidden md:inline">🤖 ${escapeHtml(r.model || '-')}</span>
+        <div class="p-3 sm:p-3.5 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50/50 dark:bg-white/[0.02] hover:border-violet-500/40 transition space-y-2" data-stock-report-id="${r.id}">
+          <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+            <div class="min-w-0 flex-1 space-y-1">
+              <div class="flex items-center flex-wrap gap-1.5">
+                <span class="px-2 py-0.5 rounded-md text-[11px] font-mono font-extrabold bg-gray-900 text-white dark:bg-white/15 dark:text-white">
+                  ${escapeHtml(tickerLabel)}
+                </span>
+                ${getVerdictBadge(r.verdict)}
+                ${catMeta ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border ${catMeta.cls}">${catMeta.icon} ${catMeta.label}</span>` : ''}
+                <span class="text-[10px] font-mono text-gray-400">📅 ${formatReportDate(r.created_at)}</span>
+                <span class="text-[10px] font-mono text-gray-400 hidden md:inline">🤖 ${escapeHtml(r.model || '-')}</span>
+              </div>
+              <div class="text-xs font-semibold text-gray-900 dark:text-white truncate">
+                ${escapeHtml(r.report_title || `Analisi AI ${tickerLabel}`)}
+              </div>
+              ${summaryText ? `<p class="text-[11px] text-gray-600 dark:text-gray-300 line-clamp-2 leading-snug">${escapeHtml(summaryText)}</p>` : ''}
             </div>
-            <div class="text-xs font-semibold text-gray-900 dark:text-white truncate">
-              ${escapeHtml(r.report_title || `Analisi AI ${tickerLabel}`)}
+            <div class="flex items-center space-x-1.5 shrink-0">
+              <button type="button" class="btn-view-stock-analysis btn-pill px-2.5 py-1.5 text-[11px] font-mono bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-white/10 transition cursor-pointer" data-report-id="${r.id}" title="Apri analisi completa">
+                👁️ Apri
+              </button>
+              <button type="button" class="btn-recall-stock-analysis btn-pill px-2.5 py-1.5 text-[11px] font-mono font-semibold bg-violet-600 hover:bg-violet-700 text-white transition cursor-pointer" data-report-id="${r.id}" title="Richiama questa analisi nella chat per continuare la conversazione">
+                💬 Richiama
+              </button>
+              <button type="button" class="btn-delete-stock-analysis btn-pill px-2 py-1.5 text-[11px] font-mono text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 border border-red-200/70 dark:border-red-900/30 transition cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">
+                🗑️
+              </button>
             </div>
-            ${summaryText ? `<p class="text-[11px] text-gray-600 dark:text-gray-300 line-clamp-2 leading-snug">${escapeHtml(summaryText)}</p>` : ''}
           </div>
-          <div class="flex items-center space-x-1.5 shrink-0">
-            <button type="button" class="btn-view-stock-analysis btn-pill px-2.5 py-1.5 text-[11px] font-mono bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-white/10 transition cursor-pointer" data-report-id="${r.id}" title="Apri analisi completa">
-              👁️ Apri
-            </button>
-            <button type="button" class="btn-recall-stock-analysis btn-pill px-2.5 py-1.5 text-[11px] font-mono font-semibold bg-violet-600 hover:bg-violet-700 text-white transition cursor-pointer" data-report-id="${r.id}" title="Richiama questa analisi nella chat per continuare la conversazione">
-              💬 Richiama
-            </button>
-            <button type="button" class="btn-delete-stock-analysis btn-pill px-2 py-1.5 text-[11px] font-mono text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 border border-red-200/70 dark:border-red-900/30 transition cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">
-              🗑️
-            </button>
-          </div>
+          ${matrixHtml}
         </div>
       `;
     }).join('');
@@ -2665,6 +2790,8 @@
     getVerdictBadge,
     loadStockAnalysesHistory,
     renderStockAnalysesHistory,
+    extractStockSensitivityScenarios,
+    renderCompactSensitivityMatrix,
     recallStockAnalysisIntoChat,
     fetchAiReports,
     loadSavedReportsCount,
