@@ -204,11 +204,22 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
 
     const ispCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'ISP.MI', skipLive: true });
     const ispPrompt = buildWatchlistStockAnalysisPrompt(ispCtx).prompt;
-    assert.ok(ispPrompt.includes('FINANCIAL_SERVICES') && ispPrompt.includes('P/B vs ROE'));
+    assert.ok(ispPrompt.includes('Azionario Financial Services'));
+    assert.ok(ispPrompt.includes('FINANCIAL SERVICES') && ispPrompt.includes('P/B vs ROE'));
+    assert.ok(ispPrompt.includes('Price/TBV ='));
+    assert.ok(ispPrompt.includes('RoTE ='));
+    assert.ok(ispPrompt.includes('CET1 / Solvency II ='));
+    assert.ok(ispPrompt.includes('Media Yield 5Y:'));
+    assert.ok(ispPrompt.includes('Informativa Pillar 3 / Solvency II SFCR'));
 
     const eniCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'ENI.MI', skipLive: true });
     const eniPrompt = buildWatchlistStockAnalysisPrompt(eniCtx).prompt;
-    assert.ok(eniPrompt.includes('VALUE') && eniPrompt.includes('Value Trap'));
+    assert.ok(eniPrompt.includes('Azionario Value — Corporate'));
+    assert.ok(eniPrompt.includes('Test Anti-Value Trap'));
+    assert.ok(eniPrompt.includes('FCF Yield'));
+    assert.ok(eniPrompt.includes('Net Debt/EBITDA'));
+    assert.ok(eniPrompt.includes('Relazione Finanziaria Trimestrale/Annuale'));
+    assert.ok(eniPrompt.includes('Margine di Sicurezza'));
 
     const enelCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'ENEL.MI', skipLive: true });
     const enelPrompt = buildWatchlistStockAnalysisPrompt(enelCtx).prompt;
