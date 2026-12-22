@@ -2566,6 +2566,87 @@
     document.getElementById('refreshQuotesBtn')?.addEventListener('click', loadAnalysisData);
     document.getElementById('mRefreshBtn')?.addEventListener('click', loadAnalysisData);
 
+    // Open & Run Rescan Categories Modal (Desktop + Mobile)
+    const openRescanButtons = document.querySelectorAll('#rescanCategoriesBtn, #mRescanCategoriesBtn');
+    openRescanButtons.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const rescanModal = document.getElementById('rescanCategoriesModal');
+        if (!rescanModal) return;
+        const box = document.getElementById('rescanResultsBox');
+        const list = document.getElementById('rescanChangesList');
+        const summary = document.getElementById('rescanSummaryLine');
+        const forceCb = document.getElementById('rescanForceManualCheckbox');
+        if (forceCb) forceCb.checked = false;
+        if (box) box.classList.add('hidden');
+        if (list) list.innerHTML = '';
+        if (summary) summary.textContent = '';
+        rescanModal.showModal();
+      });
+    });
+
+    const runRescanBtn = document.getElementById('runRescanCategoriesBtn');
+    if (runRescanBtn) {
+      runRescanBtn.addEventListener('click', async () => {
+        const refreshMissing = document.getElementById('rescanRefreshMissingCheckbox')?.checked !== false;
+        const forceManual = Boolean(document.getElementById('rescanForceManualCheckbox')?.checked);
+        const origHtml = runRescanBtn.innerHTML;
+        runRescanBtn.disabled = true;
+        runRescanBtn.innerHTML = '<span>⏳ Scansione in corso...</span>';
+
+        try {
+          const res = await fetch('/api/analysis/rescan-categories', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              preserveManual: !forceManual,
+              refreshMissingFundamentals: refreshMissing
+            })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success) {
+            throw new Error(data.error || 'Errore durante la scansione');
+          }
+
+          const box = document.getElementById('rescanResultsBox');
+          const summary = document.getElementById('rescanSummaryLine');
+          const list = document.getElementById('rescanChangesList');
+
+          if (box) box.classList.remove('hidden');
+          if (summary) {
+            summary.textContent = `Analizzati ${data.scannedCount} titoli • Aggiornati: ${data.updatedCount} • Invariati: ${data.unchangedCount}${data.skippedManualCount ? ` • Manuali preservati: ${data.skippedManualCount}` : ''}`;
+          }
+          if (list) {
+            if (!Array.isArray(data.changes) || data.changes.length === 0) {
+              list.innerHTML = '<div class="text-emerald-600 dark:text-emerald-400">✓ Tutte le categorie automatiche sono già allineate al classificatore a cascata.</div>';
+            } else {
+              list.innerHTML = data.changes.map(ch => {
+                const fromMeta = EQUITY_STYLE_META[ch.from];
+                const toMeta = EQUITY_STYLE_META[ch.to];
+                const fromLbl = fromMeta ? `${fromMeta.icon} ${fromMeta.label}` : (ch.from || 'N/D');
+                const toLbl = toMeta ? `${toMeta.icon} ${toMeta.label}` : (ch.to || 'N/D');
+                return `
+                  <div class="p-1.5 rounded-lg bg-white dark:bg-white/[0.04] border border-gray-200/70 dark:border-white/10">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="font-bold text-gray-900 dark:text-white">${escapeHtml(ch.ticker)}</span>
+                      <span class="text-[10px]">${escapeHtml(fromLbl)} → <strong class="text-indigo-600 dark:text-indigo-300">${escapeHtml(toLbl)}</strong></span>
+                    </div>
+                    ${ch.reason ? `<div class="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5 truncate" title="${escapeHtml(ch.reason)}">${escapeHtml(ch.reason)}</div>` : ''}
+                  </div>
+                `;
+              }).join('');
+            }
+          }
+
+          await loadAnalysisData();
+        } catch (err) {
+          alert(`Errore scansione categorie: ${err.message}`);
+        } finally {
+          runRescanBtn.disabled = false;
+          runRescanBtn.innerHTML = origHtml;
+        }
+      });
+    }
+
     // Open Add Asset Modal
     const openAddButtons = document.querySelectorAll('#openAddAssetBtn, #mOpenAddAssetBtn');
     openAddButtons.forEach(btn => {

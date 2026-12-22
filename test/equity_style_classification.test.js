@@ -460,6 +460,53 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     nvdaWatch = db.prepare('SELECT equityCategory, manualOverride FROM analysis_watchlist WHERE ticker = ?').get('NVDA');
     assert.equal(nvdaWatch.equityCategory, 'CICLICO');
     assert.equal(nvdaWatch.manualOverride, 0);
+
+    // 10. Batch rescan endpoint updates stale AUTO categories (preserving MANUAL overrides when preserveManual=true, or resetting when false)
+    db.prepare(`
+      INSERT INTO assets (ticker, name, type, currency, currentPrice, sector, industry, equityCategory, equityCategorySource, dataSource)
+      VALUES ('RACE.MI', 'Ferrari N.V.', 'EQUITY', 'EUR', 410.0, 'Consumer Discretionary', 'Auto Manufacturers', 'CICLICO', 'AUTO', 'MANUAL')
+    `).run();
+    db.prepare(`
+      INSERT OR REPLACE INTO analysis_watchlist (ticker, name, equityCategory, manualOverride, isMonitored, updatedAt)
+      VALUES ('RACE.MI', 'Ferrari N.V.', 'CICLICO', 0, 1, datetime('now'))
+    `).run();
+    // Force NVDA manual GROWTH again
+    await fetch(`${baseUrl}/api/analysis/NVDA/category`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ equityCategory: 'GROWTH' })
+    });
+
+    const rescanPreserveRes = await fetch(`${baseUrl}/api/analysis/rescan-categories`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ preserveManual: true, refreshMissingFundamentals: false, skipLive: true })
+    });
+    assert.equal(rescanPreserveRes.status, 200);
+    const rescanPreserveData = await rescanPreserveRes.json();
+    assert.equal(rescanPreserveData.success, true);
+    assert.ok(rescanPreserveData.scannedCount >= 5);
+    assert.ok(rescanPreserveData.skippedManualCount >= 1);
+    const raceChange = rescanPreserveData.changes.find(c => c.ticker === 'RACE.MI');
+    assert.ok(raceChange, 'RACE.MI should be included in changes');
+    assert.equal(raceChange.from, 'CICLICO');
+    assert.equal(raceChange.to, 'GARP_QUALITY');
+    assert.equal(db.prepare('SELECT equityCategory FROM assets WHERE ticker = ?').get('RACE.MI').equityCategory, 'GARP_QUALITY');
+    assert.equal(db.prepare('SELECT equityCategory FROM analysis_watchlist WHERE ticker = ?').get('RACE.MI').equityCategory, 'GARP_QUALITY');
+    // NVDA remained MANUAL GROWTH
+    assert.equal(db.prepare('SELECT equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get('NVDA').equityCategory, 'GROWTH');
+
+    // Now force full reset (preserveManual: false)
+    const rescanResetRes = await fetch(`${baseUrl}/api/analysis/rescan-categories`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ preserveManual: false, refreshMissingFundamentals: false, skipLive: true })
+    });
+    assert.equal(rescanResetRes.status, 200);
+    const nvdaAfterReset = db.prepare('SELECT equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get('NVDA');
+    assert.equal(nvdaAfterReset.equityCategory, 'CICLICO');
+    assert.equal(nvdaAfterReset.equityCategorySource, 'AUTO');
+    assert.equal(db.prepare('SELECT equityCategory, manualOverride FROM analysis_watchlist WHERE ticker = ?').get('NVDA').manualOverride, 0);
   });
 
   test('Frontend views & scripts expose category filters, selectors, and equity-only guards', () => {
@@ -481,6 +528,9 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     assert.ok(!detailHtml.includes('data-holding-eq-cat'), 'Category editing must not appear inline in portfolio holdings list rows');
     assert.ok(analysisJs.includes('modalEquityCategorySelect'), 'Category editing must be available inside fundamentals detail modal');
     assert.ok(drawerJs.includes('drawerEquityCategorySelect'), 'Category editing must be available inside portfolio asset detail drawer');
+    assert.ok(analysisHtml.includes('rescanCategoriesBtn') && analysisHtml.includes('rescanCategoriesModal'));
+    assert.ok(analysisMobileHtml.includes('mRescanCategoriesBtn') && analysisMobileHtml.includes('rescanCategoriesModal'));
+    assert.ok(analysisJs.includes('/api/analysis/rescan-categories') && analysisJs.includes('runRescanCategoriesBtn'));
   });
 
   test('Legacy DB startup migration expands assets CHECK constraint to allow FINANCIAL_SERVICES & GARP_QUALITY and re-classifies AUTO stocks', () => {

@@ -1026,6 +1026,203 @@ router.put('/:ticker/category', (req, res) => {
 });
 
 /**
+ * POST /api/analysis/rescan-categories
+ * Rescans all Watchlist & Portfolio equity assets using the latest waterfall classification logic.
+ * Body: { preserveManual?: boolean (default true), refreshMissingFundamentals?: boolean (default true), skipLive?: boolean (default false) }
+ */
+router.post('/rescan-categories', async (req, res) => {
+  try {
+    const db = getDb();
+    const isAdmin = req.user && req.user.role === 'admin';
+    const preserveManual = req.body?.preserveManual !== false;
+    const refreshMissingFundamentals = req.body?.refreshMissingFundamentals !== false;
+    const skipLive = req.body?.skipLive === true;
+
+    const userScopeSql = isAdmin
+      ? ''
+      : 'AND t.portfolioId IN (SELECT portfolio_id FROM portfolio_users WHERE user_id = ?)';
+    const txParams = isAdmin ? [] : [req.user.id];
+
+    const portfolioTickers = db.prepare(`
+      SELECT DISTINCT TRIM(UPPER(t.assetTicker)) as ticker
+      FROM transactions t
+      WHERE t.assetTicker IS NOT NULL
+        AND TRIM(t.assetTicker) != ''
+        ${userScopeSql}
+    `).all(...txParams).map(r => r.ticker);
+
+    const watchRows = db.prepare(`
+      SELECT TRIM(UPPER(ticker)) as ticker, name, equityCategory, COALESCE(manualOverride, 0) as manualOverride
+      FROM analysis_watchlist
+    `).all();
+    const watchMap = new Map(watchRows.map(w => [w.ticker, w]));
+
+    const catalogEquityTickers = isAdmin
+      ? db.prepare("SELECT TRIM(UPPER(ticker)) as ticker FROM assets WHERE UPPER(TRIM(COALESCE(type, ''))) IN ('EQUITY', 'STOCK')").all().map(r => r.ticker)
+      : [];
+
+    const allTickers = Array.from(new Set([
+      ...watchRows.map(w => w.ticker),
+      ...portfolioTickers,
+      ...catalogEquityTickers
+    ])).filter(Boolean).sort();
+
+    const fundCacheRows = db.prepare('SELECT ticker, data FROM analysis_fundamentals_cache').all();
+    const fundMap = new Map();
+    for (const r of fundCacheRows) {
+      try { fundMap.set(String(r.ticker || '').toUpperCase(), JSON.parse(r.data)); } catch {}
+    }
+
+    const quoteCountsMap = new Map();
+    for (const q of db.prepare('SELECT TRIM(UPPER(ticker)) as ticker, COUNT(*) as c FROM asset_quotes GROUP BY TRIM(UPPER(ticker))').all()) {
+      quoteCountsMap.set(q.ticker, Number(q.c) || 0);
+    }
+
+    const updateAssetStmt = db.prepare(`
+      UPDATE assets
+      SET equityCategory = ?,
+          equityCategorySource = 'AUTO',
+          sector = COALESCE(?, sector),
+          industry = COALESCE(?, industry),
+          beta = COALESCE(?, beta),
+          updatedAt = datetime('now')
+      WHERE id = ?
+    `);
+    const updateWatchStmt = db.prepare(`
+      UPDATE analysis_watchlist
+      SET equityCategory = ?,
+          manualOverride = 0,
+          updatedAt = datetime('now')
+      WHERE ticker = ?
+    `);
+
+    let scannedCount = 0;
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    let skippedManualCount = 0;
+    const changes = [];
+    const categoryCounts = {};
+    for (const c of EQUITY_STYLE_CATEGORIES) categoryCounts[c] = 0;
+
+    for (const ticker of allTickers) {
+      let asset = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(ticker);
+      const watch = watchMap.get(ticker) || null;
+      const assetType = asset?.type || 'EQUITY';
+      const assetName = asset?.name || watch?.name || ticker;
+
+      if (!isEquityAssetType(assetType, ticker, assetName)) {
+        if (asset && asset.equityCategory !== null) {
+          try { db.prepare('UPDATE assets SET equityCategory = NULL WHERE id = ?').run(asset.id); } catch {}
+        }
+        continue;
+      }
+
+      scannedCount += 1;
+
+      const wasManual = (asset?.equityCategorySource === 'MANUAL') || (watch && Number(watch.manualOverride) === 1);
+      if (preserveManual && wasManual) {
+        const keptCat = (watch && Number(watch.manualOverride) === 1 && watch.equityCategory)
+          ? watch.equityCategory
+          : (asset?.equityCategory || watch?.equityCategory || null);
+        if (keptCat && categoryCounts[keptCat] !== undefined) categoryCounts[keptCat] += 1;
+        skippedManualCount += 1;
+        continue;
+      }
+
+      let fund = fundMap.get(ticker) || null;
+      const missingMeta = !asset?.sector || asset.sector === 'N/D' || asset.sector === 'Unclassified' || !asset?.industry || asset.industry === 'N/D';
+      if (!skipLive && refreshMissingFundamentals && (!fund || missingMeta)) {
+        try {
+          if (!fund) {
+            const fetchedFund = await yahooFinance.fetchStockFundamentals(ticker);
+            if (fetchedFund) {
+              fund = fetchedFund;
+              fundMap.set(ticker, fund);
+              db.prepare(`
+                INSERT INTO analysis_fundamentals_cache (ticker, data, updatedAt)
+                VALUES (?, ?, datetime('now'))
+                ON CONFLICT(ticker) DO UPDATE SET data = excluded.data, updatedAt = datetime('now')
+              `).run(ticker, JSON.stringify(fund));
+            }
+          }
+          if (missingMeta && asset) {
+            await yahooFinance.enrichEquityClassification(ticker, asset, db);
+            asset = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(ticker);
+          }
+        } catch {}
+      }
+
+      const previousCat = asset?.equityCategory || watch?.equityCategory || null;
+      const numSessions = quoteCountsMap.get(ticker) ?? null;
+
+      const nextSector = (fund?.sector && fund.sector !== 'N/D')
+        ? yahooFinance.normalizeGicsSector(fund.sector, fund.industry)
+        : asset?.sector;
+      const nextIndustry = (fund?.industry && fund.industry !== 'N/D') ? fund.industry : asset?.industry;
+
+      const resolved = resolveEffectiveEquityCategory({
+        ...(asset || {}),
+        ticker,
+        name: assetName,
+        type: assetType,
+        sector: nextSector,
+        industry: nextIndustry,
+        pe: fund?.trailingPE ?? asset?.pe,
+        forwardPE: fund?.forwardPE ?? asset?.forwardPE,
+        beta: fund?.beta ?? asset?.beta,
+        dividendYield: fund?.dividendYield ?? asset?.dividendYield,
+        equityCategorySource: 'AUTO',
+        manualOverride: 0
+      }, fund, { numSessions });
+
+      const nextCat = resolved.equityCategory;
+      if (nextCat && categoryCounts[nextCat] !== undefined) categoryCounts[nextCat] += 1;
+
+      if (asset) {
+        updateAssetStmt.run(
+          nextCat,
+          (nextSector && nextSector !== 'Unclassified') ? nextSector : null,
+          nextIndustry || null,
+          fund?.beta ?? null,
+          asset.id
+        );
+      }
+      if (watch) {
+        updateWatchStmt.run(nextCat, ticker);
+      }
+
+      if (nextCat !== previousCat || wasManual) {
+        updatedCount += 1;
+        changes.push({
+          ticker,
+          name: assetName,
+          from: previousCat,
+          to: nextCat,
+          reason: resolved.equityCategoryReason,
+          flags: resolved.equityCategoryFlags || []
+        });
+      } else {
+        unchangedCount += 1;
+      }
+    }
+
+    return res.json({
+      success: true,
+      scannedCount,
+      updatedCount,
+      unchangedCount,
+      skippedManualCount,
+      preserveManual,
+      categoryCounts,
+      changes
+    });
+  } catch (err) {
+    console.error('[Analysis Rescan Categories Error]', err);
+    return res.status(500).json({ success: false, error: 'Errore durante la scansione delle categorie: ' + err.message });
+  }
+});
+
+/**
  * DELETE /api/analysis/watchlist/:ticker
  * Removes a monitored asset or resets SL/TP if the asset is in portfolio.
  */
