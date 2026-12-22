@@ -1444,6 +1444,37 @@
     const styleTag = styleMeta ? ` [${styleMeta.icon} ${styleMeta.label}]` : '';
     const cachedPromptObj = preparedWatchlistPrompts.get(ticker);
     const selectedLlm = getSelectedStockLlm(false);
+    const nowLocalIso = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ');
+    const liveResId = `live-${ticker}-${Date.now()}`;
+
+    activeLiveStockAnalyses.set(liveResId, {
+      reservationId: liveResId,
+      reservationType: 'LIVE',
+      ticker,
+      equity_category: item?.equityCategory || null,
+      model: selectedLlm.model,
+      provider: selectedLlm.provider,
+      status: 'IN CORSO',
+      progressPct: 20,
+      progressText: 'Preparazione snapshot & prompt...',
+      created_at: nowLocalIso,
+      currentPrice: item?.currentPrice || null,
+      currency: item?.currency || 'USD',
+      prompt: cachedPromptObj?.prompt || ''
+    });
+    renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
+
+    const liveStages = [
+      { pct: 45, text: 'Elaborazione fondamentali & trimestrale...' },
+      { pct: 70, text: 'Calcolo Matrice Bear / Base / Bull...' },
+      { pct: 88, text: 'Finalizzazione rating & sintesi...' }
+    ];
+    let stageIdx = 0;
+    const progressTimer = setInterval(() => {
+      if (stageIdx >= liveStages.length) return;
+      const st = liveStages[stageIdx++];
+      updateLiveReservationProgress(liveResId, st.pct, st.text);
+    }, 3500);
 
     openAiConsole({
       title: `🖥️ Analisi AI Titolo • ${ticker} (${selectedLlm.model})`,
@@ -1472,15 +1503,19 @@
         })
       });
       const data = await res.json();
+      clearInterval(progressTimer);
       clearAiConsoleThinking();
 
       if (!res.ok || !data.success || !data.response) {
+        activeLiveStockAnalyses.delete(liveResId);
+        renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
         logAiConsole(data.error || `Operazione non riuscita su ${ticker}`, 'error');
         updateConsoleStatusBadge('error');
         appendModelMessage(`⚠️ **Errore analisi ${escapeHtml(ticker)}:**\n\n${data.error || 'Operazione non riuscita.'}`, { model: 'Errore' });
         return;
       }
 
+      updateLiveReservationProgress(liveResId, 100, 'Analisi completata — salvataggio...');
       logAiConsole(`Analisi ${ticker} completata (${data.styleLabel || data.equityCategory || ''})${data.verdict ? ` — Rating: ${data.verdict}` : ''}`, 'success');
       setAiConsoleOutput(data.response, {
         status: 'done',
@@ -1512,6 +1547,7 @@
       chatHistory.push({ role: 'user', content: `Analisi titolo ${ticker} (${data.styleLabel || data.equityCategory})` });
       chatHistory.push({ role: 'model', content: data.response });
 
+      activeLiveStockAnalyses.delete(liveResId);
       loadSavedReportsCount();
       if (typeof loadStockAnalysesHistory === 'function') {
         loadStockAnalysesHistory();
@@ -1520,11 +1556,19 @@
         refreshActiveReportsList();
       }
     } catch (err) {
+      clearInterval(progressTimer);
+      activeLiveStockAnalyses.delete(liveResId);
+      renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
       clearAiConsoleThinking();
       logAiConsole(`Errore di rete: ${err.message}`, 'error');
       updateConsoleStatusBadge('error');
       appendModelMessage(`⚠️ **Errore di rete:** ${err.message}`, { model: 'Errore' });
     } finally {
+      clearInterval(progressTimer);
+      if (activeLiveStockAnalyses.has(liveResId)) {
+        activeLiveStockAnalyses.delete(liveResId);
+        renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
+      }
       if (runBtn) runBtn.disabled = false;
       if (sendBtn) sendBtn.disabled = false;
       isAiGenerating = false;
@@ -1729,7 +1773,7 @@
       if (!res.ok || !data.success) throw new Error(data.error || 'Errore avvio coda.');
       logAiConsole(`Elaborazione avviata su ${data.schedule?.ticker || 'titolo'} con ${data.schedule?.model || DEDICATED_STOCK_MODEL}`, 'info');
       showPromptFeedback(`⏳ Esecuzione avviata con ${data.schedule?.model || DEDICATED_STOCK_MODEL}...`);
-      await loadWatchlistSchedules();
+      await Promise.all([loadWatchlistSchedules(), loadStockAnalysesHistory()]);
     } catch (err) {
       logAiConsole(err.message, 'error');
       updateConsoleStatusBadge('error');
@@ -1859,6 +1903,28 @@
   let cachedStockHistoryReports = [];
   let cachedReservedBatchItems = [];
   let stockHistoryBatchPollTimer = null;
+  const activeLiveStockAnalyses = new Map();
+
+  function getMergedReservedHistoryItems(serverReserved = cachedReservedBatchItems) {
+    const live = Array.from(activeLiveStockAnalyses.values());
+    return [...live, ...(Array.isArray(serverReserved) ? serverReserved : [])];
+  }
+
+  function updateLiveReservationProgress(reservationId, progressPct, progressText) {
+    const entry = activeLiveStockAnalyses.get(reservationId);
+    if (entry) {
+      entry.progressPct = progressPct;
+      if (progressText) entry.progressText = progressText;
+    }
+    const card = document.querySelector(`[data-reservation-id="${reservationId}"]`);
+    if (!card) return;
+    const barEl = card.querySelector('.live-progress-bar');
+    const txtEl = card.querySelector('.live-progress-text');
+    const pctEl = card.querySelector('.live-progress-pct');
+    if (barEl) barEl.style.width = `${Math.min(100, Math.max(5, Number(progressPct) || 0))}%`;
+    if (txtEl && progressText) txtEl.textContent = progressText;
+    if (pctEl) pctEl.textContent = `⚙️ ${Math.round(Number(progressPct) || 0)}%`;
+  }
 
   async function fetchAiReports(portfolioId = null, filters = {}) {
     try {
@@ -2183,9 +2249,33 @@
     const refLabel = (pxNum && isFinite(pxNum))
       ? `vs ${curSym} ${pxNum.toLocaleString('it-IT', { maximumFractionDigits: 2 })}`
       : 'Scarto %';
+    const isLive = resItem.reservationType === 'LIVE';
     const isBatch = resItem.reservationType === 'BATCH';
-    const shortStatus = isBatch ? 'BATCH' : 'CODA';
-    const batchRef = resItem.externalBatchId ? `${resItem.externalBatchId}` : (resItem.batchJobId ? `Batch #${resItem.batchJobId}` : `Coda #${resItem.scheduleId}`);
+    const isRunning = isLive || String(resItem.status || '').toUpperCase() === 'RUNNING';
+    const pctVal = isLive ? Math.min(100, Math.max(5, Number(resItem.progressPct) || 20)) : (isRunning ? 55 : 0);
+    const shortStatus = isLive
+      ? `⚙️ ${Math.round(pctVal)}%`
+      : (isRunning ? '⚙️ IN CORSO' : (isBatch ? '⏳ BATCH' : '⏳ CODA'));
+    const batchRef = resItem.externalBatchId ? `${resItem.externalBatchId}` : (resItem.batchJobId ? `Batch #${resItem.batchJobId}` : (resItem.scheduleId ? `Coda #${resItem.scheduleId}` : 'Live'));
+    const progressLine = isLive
+      ? (resItem.progressText || 'Analisi AI in corso...')
+      : (isRunning ? 'Elaborazione in corso in background...' : `📦 Prenotata • ${batchRef}`);
+
+    const cardBorder = isRunning
+      ? 'border-violet-500/60 bg-violet-50/40 dark:bg-violet-950/15 hover:border-violet-500'
+      : 'border-dashed border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/10 hover:border-amber-500';
+    const hdrBg = isRunning
+      ? 'bg-violet-100/70 dark:bg-violet-950/40 border-violet-500/20'
+      : 'bg-amber-100/60 dark:bg-amber-950/30 border-amber-500/20';
+    const hdrTxt = isRunning ? 'text-violet-900 dark:text-violet-200' : 'text-amber-900 dark:text-amber-200';
+    const llmTxt = isRunning ? 'text-violet-800 dark:text-violet-300' : 'text-amber-900/90 dark:text-amber-300';
+    const badgeCls = isRunning
+      ? 'bg-violet-600/20 text-violet-800 dark:text-violet-200 animate-pulse'
+      : 'bg-amber-500/20 text-amber-800 dark:text-amber-200';
+    const footerCls = isRunning
+      ? 'bg-violet-50/80 dark:bg-violet-950/25 border-violet-500/15 text-violet-800 dark:text-violet-300'
+      : 'bg-amber-50/80 dark:bg-amber-950/20 border-amber-500/15 text-amber-800 dark:text-amber-300';
+
     const emptyRows = ['↓', '=', '↑'].map(icon => `
       <tr class="text-gray-400/70 dark:text-gray-500/70">
         <td class="px-1.5 py-0.5 text-center font-extrabold text-[11px]">${icon}</td>
@@ -2196,21 +2286,22 @@
     `).join('');
 
     return `
-      <div class="stock-history-reserved-card w-full sm:w-auto sm:min-w-[210px] sm:max-w-[260px] rounded-xl border border-dashed border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/10 hover:border-amber-500 transition overflow-hidden cursor-pointer flex flex-col" data-reservation-id="${escapeHtml(resItem.reservationId)}" title="Analisi Batch prenotata (${escapeHtml(batchRef)}) — clicca per i dettagli completi">
-        <div class="px-2 py-1 bg-amber-100/60 dark:bg-amber-950/30 border-b border-amber-500/20 text-[10px] font-mono space-y-0.5">
+      <div class="stock-history-reserved-card w-full sm:w-auto sm:min-w-[210px] sm:max-w-[260px] rounded-xl border ${cardBorder} transition overflow-hidden cursor-pointer flex flex-col" data-reservation-id="${escapeHtml(resItem.reservationId)}" title="Analisi in corso / prenotata (${escapeHtml(batchRef)}) — clicca per i dettagli">
+        <div class="px-2 py-1 ${hdrBg} border-b text-[10px] font-mono space-y-0.5">
           <div class="flex items-center justify-between gap-1.5">
-            <span class="text-amber-900 dark:text-amber-200 font-semibold whitespace-nowrap" title="${escapeHtml(fullDt)}">${escapeHtml(shortDt)}</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-200 text-[9px] font-extrabold leading-none whitespace-nowrap">⏳ ${shortStatus}</span>
+            <span class="${hdrTxt} font-semibold whitespace-nowrap" title="${escapeHtml(fullDt)}">${escapeHtml(shortDt)}</span>
+            <span class="live-progress-pct px-1.5 py-0.5 rounded ${badgeCls} text-[9px] font-extrabold leading-none whitespace-nowrap">${escapeHtml(shortStatus)}</span>
           </div>
-          <div class="text-[9px] text-amber-900/90 dark:text-amber-300 font-bold truncate" title="${escapeHtml(resItem.model || '-')}">
+          <div class="text-[9px] ${llmTxt} font-bold truncate" title="${escapeHtml(resItem.model || '-')}">
             🤖 ${escapeHtml(shortLlm)}
           </div>
         </div>
-        <div class="stock-history-sensitivity-wrap w-full overflow-x-auto bg-white/60 dark:bg-[#111114]/70">
+        <div class="stock-history-sensitivity-wrap w-full overflow-x-auto bg-white/70 dark:bg-[#111114]/80">
           ${formatCompactSensitivityRowsHtml({ referenceLabel: refLabel }, emptyRows)}
         </div>
-        <div class="px-2 py-0.5 bg-amber-50/80 dark:bg-amber-950/20 border-t border-amber-500/15 text-[9px] font-mono text-amber-800 dark:text-amber-300 flex items-center justify-between gap-1.5">
-          <span class="truncate">📦 Prenotata • ${escapeHtml(batchRef)}</span>
+        <div class="px-2 py-1 ${footerCls} border-t text-[9px] font-mono space-y-1">
+          ${isRunning ? `<div class="w-full h-1 rounded-full bg-violet-500/20 overflow-hidden"><div class="live-progress-bar h-full bg-violet-600 dark:bg-violet-400 transition-all duration-500" style="width: ${pctVal}%"></div></div>` : ''}
+          <div class="live-progress-text truncate">${escapeHtml(progressLine)}</div>
         </div>
       </div>
     `;
@@ -2326,7 +2417,14 @@
                 ${escapeHtml(countParts.join(' + '))}
               </span>
             </div>
-            ${latestReport?.verdict_summary ? `<span class="text-[11px] text-gray-500 dark:text-gray-400 truncate max-w-md">${escapeHtml(latestReport.verdict_summary)}</span>` : ''}
+            <div class="flex items-center gap-2 flex-wrap">
+              ${latestReport?.verdict_summary ? `<span class="text-[11px] text-gray-500 dark:text-gray-400 truncate max-w-md">${escapeHtml(latestReport.verdict_summary)}</span>` : ''}
+              ${group.reports.length > 0 ? `
+                <button type="button" class="btn-export-asset-pdf btn-pill px-2 py-0.5 rounded-md bg-white dark:bg-white/10 hover:bg-violet-50 dark:hover:bg-violet-950/50 text-[10px] font-mono font-semibold text-gray-700 dark:text-gray-200 border border-gray-200/80 dark:border-white/15 transition cursor-pointer inline-flex items-center space-x-1 shrink-0" data-ticker="${escapeHtml(group.ticker)}" title="Esporta tutte le analisi di ${escapeHtml(group.ticker)} in un unico file PDF">
+                  <span>📄</span><span>Esporta PDF (${group.reports.length})</span>
+                </button>
+              ` : ''}
+            </div>
           </div>
           <div class="flex flex-wrap gap-2 items-stretch">
             ${cardsHtml}
@@ -2340,6 +2438,12 @@
     });
     listEl.querySelectorAll('.stock-history-reserved-card').forEach(card => {
       card.addEventListener('click', () => openReservedBatchViewer(card.getAttribute('data-reservation-id')));
+    });
+    listEl.querySelectorAll('.btn-export-asset-pdf').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        exportAssetAnalysesToPdf(btn.getAttribute('data-ticker'));
+      });
     });
     listEl.querySelectorAll('.btn-recall-stock-analysis').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -2355,8 +2459,195 @@
     });
   }
 
+  function buildAssetAnalysesPdfHtml(ticker, reports = []) {
+    const cleanTicker = String(ticker || 'TITOLO').trim().toUpperCase();
+    const list = Array.isArray(reports) ? reports : [];
+    const generatedAt = new Date().toLocaleString('it-IT', {
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+    const firstCat = String(list[0]?.equity_category || '').toUpperCase();
+    const catLabel = WATCHLIST_STYLE_META[firstCat]?.label || firstCat || '-';
+
+    const summaryRowsHtml = list.map((r, idx) => {
+      const m = (r.sensitivityMatrix && Array.isArray(r.sensitivityMatrix.rows) && r.sensitivityMatrix.rows.length > 0)
+        ? r.sensitivityMatrix
+        : extractStockSensitivityScenarios(r.content);
+      const findRow = (k) => m?.rows?.find(x => x.key === k);
+      const bear = findRow('BEAR');
+      const base = findRow('BASE');
+      const bull = findRow('BULL');
+      const fmtCell = (row) => row ? `${escapeHtml(row.fairValue || '-')} (${escapeHtml(formatCompactDelta(row.delta))})` : '-';
+      const llmLabel = `${r.model || '-'}${r.provider ? ` (${r.provider})` : ''}`;
+
+      return `
+        <tr>
+          <td style="padding:5px 6px;border:1px solid #d1d5db;text-align:center;">#${idx + 1}</td>
+          <td style="padding:5px 6px;border:1px solid #d1d5db;white-space:nowrap;">${escapeHtml(formatReportDate(r.created_at))}</td>
+          <td style="padding:5px 6px;border:1px solid #d1d5db;">${escapeHtml(llmLabel)}</td>
+          <td style="padding:5px 6px;border:1px solid #d1d5db;font-weight:700;">${escapeHtml(r.verdict || '-')}</td>
+          <td style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">${fmtCell(bear)}</td>
+          <td style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">${fmtCell(base)}</td>
+          <td style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">${fmtCell(bull)}</td>
+        </tr>
+      `;
+    }).join('');
+
+    const sectionsHtml = list.map((r, idx) => {
+      const dtFull = formatReportDate(r.created_at);
+      const llmFull = `${r.model || '-'}${r.provider ? ` (${r.provider})` : ''}`;
+      const pageBreakStyle = idx > 0 ? 'page-break-before: always; break-before: page; padding-top: 4px;' : 'margin-top: 16px;';
+      return `
+        <article class="asset-pdf-analysis-section" style="${pageBreakStyle}">
+          <div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#f8fafc;margin-bottom:12px;page-break-inside:avoid;break-inside:avoid;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+              <strong style="font-size:14px;color:#0f172a;">Analisi #${idx + 1} di ${list.length} — ${escapeHtml(r.report_title || `Analisi AI ${cleanTicker}`)}</strong>
+              ${r.verdict ? `<span style="padding:2px 8px;border-radius:999px;border:1px solid #94a3b8;font-size:11px;font-weight:700;font-family:monospace;">${escapeHtml(r.verdict)}</span>` : ''}
+            </div>
+            <div style="font-size:11px;font-family:monospace;color:#334155;display:flex;flex-wrap:wrap;gap:14px;">
+              <span><strong>Data / Ora:</strong> ${escapeHtml(dtFull)}</span>
+              <span><strong>LLM utilizzato:</strong> ${escapeHtml(llmFull)}</span>
+              ${r.equity_category ? `<span><strong>Categoria:</strong> ${escapeHtml(r.equity_category)}</span>` : ''}
+            </div>
+          </div>
+          <div class="ai-markdown-body" style="font-size:12px;line-height:1.5;color:#111827;">
+            ${renderMarkdown(r.content || '')}
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    return `
+      <div style="font-family:system-ui,-apple-system,sans-serif;color:#111827;background:#ffffff;padding:8px;">
+        <header style="border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;">
+            <h1 style="font-size:20px;font-weight:800;margin:0;">FolioTrack AI • Dossier Analisi ${escapeHtml(cleanTicker)}</h1>
+            <span style="font-size:11px;font-family:monospace;color:#475569;">Esportato il ${escapeHtml(generatedAt)}</span>
+          </div>
+          <div style="font-size:12px;font-family:monospace;color:#334155;margin-top:4px;">
+            Titolo: <strong>${escapeHtml(cleanTicker)}</strong> • Categoria: <strong>${escapeHtml(catLabel)}</strong> • Totale analisi incluse: <strong>${list.length}</strong>
+          </div>
+        </header>
+
+        <section style="margin-bottom:16px;page-break-inside:avoid;break-inside:avoid;">
+          <h2 style="font-size:13px;font-weight:700;text-transform:uppercase;margin:0 0 6px 0;color:#1e293b;">Riepilogo Comparativo Analisi (${list.length})</h2>
+          <table style="width:100%;border-collapse:collapse;font-size:10px;font-family:monospace;">
+            <thead>
+              <tr style="background:#f1f5f9;">
+                <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:center;">#</th>
+                <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:left;">Data / Ora</th>
+                <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:left;">LLM utilizzato</th>
+                <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:left;">Rating</th>
+                <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">Bear ↓</th>
+                <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">Base =</th>
+                <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">Bull ↑</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${summaryRowsHtml}
+            </tbody>
+          </table>
+        </section>
+
+        ${sectionsHtml}
+
+        <footer style="margin-top:18px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:10px;font-family:monospace;color:#64748b;text-align:center;">
+          FolioTrack AI Advisor • Documento generato il ${escapeHtml(generatedAt)} — Analisi a scopo informativo ed educativo, non costituisce consulenza finanziaria personalizzata.
+        </footer>
+      </div>
+    `;
+  }
+
+  function ensureAssetPdfPrintStyle() {
+    if (document.getElementById('foliotrack-asset-pdf-style')) return;
+    const style = document.createElement('style');
+    style.id = 'foliotrack-asset-pdf-style';
+    style.textContent = `
+      @media screen {
+        #stockAssetPdfPrintContainer { display: none !important; }
+      }
+      @media print {
+        @page { size: A4 portrait; margin: 10mm 12mm 12mm 12mm; }
+        body.printing-stock-asset-pdf > *:not(#stockAssetPdfPrintContainer) {
+          display: none !important;
+        }
+        body.printing-stock-asset-pdf #stockAssetPdfPrintContainer {
+          display: block !important;
+          position: static !important;
+          width: 100% !important;
+          background: #ffffff !important;
+          color: #111827 !important;
+          overflow: visible !important;
+        }
+        body.printing-stock-asset-pdf #stockAssetPdfPrintContainer table {
+          width: 100% !important;
+          border-collapse: collapse !important;
+          page-break-inside: auto !important;
+        }
+        body.printing-stock-asset-pdf #stockAssetPdfPrintContainer tr {
+          page-break-inside: avoid !important;
+          break-inside: avoid !important;
+        }
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  async function exportAssetAnalysesToPdf(ticker) {
+    const cleanTicker = String(ticker || '').trim().toUpperCase();
+    if (!cleanTicker) return;
+
+    let reports = [];
+    try {
+      const payload = await fetchAiReports(null, {
+        reportType: 'WATCHLIST_STOCK_ANALYSIS',
+        ticker: cleanTicker,
+        includeMeta: true
+      });
+      if (Array.isArray(payload?.reports)) {
+        reports = payload.reports;
+      }
+    } catch (_) {}
+
+    if (reports.length === 0) {
+      reports = cachedStockHistoryReports.filter(r =>
+        String(r.ticker || '').trim().toUpperCase() === cleanTicker
+      );
+    }
+
+    if (reports.length === 0) {
+      showPromptFeedback(`Nessuna analisi completata disponibile da esportare per ${cleanTicker}.`, true);
+      return;
+    }
+
+    ensureAssetPdfPrintStyle();
+    let container = document.getElementById('stockAssetPdfPrintContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'stockAssetPdfPrintContainer';
+      document.body.appendChild(container);
+    }
+    container.innerHTML = buildAssetAnalysesPdfHtml(cleanTicker, reports);
+
+    const prevTitle = document.title;
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    document.title = `FolioTrack_Analisi_${cleanTicker}_${dateStamp}`;
+    document.body.classList.add('printing-stock-asset-pdf');
+
+    const cleanup = () => {
+      document.body.classList.remove('printing-stock-asset-pdf');
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    setTimeout(cleanup, 15000);
+
+    if (typeof window.print === 'function') {
+      window.print();
+    }
+  }
+
   function openReservedBatchViewer(reservationId) {
-    const resItem = cachedReservedBatchItems.find(x => String(x.reservationId) === String(reservationId));
+    const resItem = getMergedReservedHistoryItems().find(x => String(x.reservationId) === String(reservationId));
     if (!resItem) return;
 
     currentViewedReport = null;
@@ -2470,7 +2761,7 @@
     if (Array.isArray(payload?.availableTickers)) {
       populateStockHistoryTickerFilter(payload.availableTickers);
     }
-    renderStockAnalysesHistory(reports, reservedItems);
+    renderStockAnalysesHistory(reports, getMergedReservedHistoryItems(reservedItems));
 
     clearTimeout(stockHistoryBatchPollTimer);
     if (reservedItems.length > 0) {
@@ -3121,6 +3412,8 @@
     formatCompactDelta,
     renderCompactSensitivityMatrix,
     openReservedBatchViewer,
+    buildAssetAnalysesPdfHtml,
+    exportAssetAnalysesToPdf,
     recallStockAnalysisIntoChat,
     fetchAiReports,
     loadSavedReportsCount,

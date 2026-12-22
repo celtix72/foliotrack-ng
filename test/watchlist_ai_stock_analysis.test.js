@@ -1066,6 +1066,27 @@ Ottimi margini.
       assert.ok(listEl.innerHTML.includes('claude-sonnet-5.5'));
       assert.ok(listEl.innerHTML.includes('data-report-id'));
 
+      // Live in-progress Fair Value table renders immediately when a stock analysis starts
+      sandbox.window.AiReportsController.renderStockAnalysesHistory([], [{
+        reservationId: 'live-MU-1',
+        reservationType: 'LIVE',
+        ticker: 'MU',
+        equity_category: 'CICLICO',
+        model: 'google/gemini-4-hydrogen',
+        provider: 'openrouter',
+        status: 'IN CORSO',
+        progressPct: 45,
+        progressText: 'Elaborazione fondamentali & trimestrale...',
+        created_at: '2026-12-22 22:50:00',
+        currentPrice: 76.15,
+        currency: 'USD'
+      }]);
+      assert.ok(listEl.innerHTML.includes('live-progress-bar'));
+      assert.ok(listEl.innerHTML.includes('45%'));
+      assert.ok(listEl.innerHTML.includes('Elaborazione fondamentali'));
+      assert.ok(listEl.innerHTML.includes('gemini-4-hydrogen'));
+      assert.ok(listEl.innerHTML.includes('vs $ 76,15'));
+
       // Poll completion -> 3rd analysis archived into ai_reports, reservation clears
       const pollRes = await pollPendingBatchJobs({ dbInstance: db, userId: 1 });
       assert.equal(pollRes.completed, 1);
@@ -1078,6 +1099,15 @@ Ottimi margini.
       assert.equal(repAfterData.reports.length, 3);
       assert.equal(repAfterData.reservedBatchAnalyses.length, 0);
       assert.equal(repAfterData.reports[0].verdict, 'ACCUMULATE');
+
+      // Single-asset PDF export button renders on asset group and builds multi-analysis PDF HTML with date & LLM
+      sandbox.window.AiReportsController.renderStockAnalysesHistory(repAfterData.reports, []);
+      assert.ok(listEl.innerHTML.includes('btn-export-asset-pdf') && listEl.innerHTML.includes('data-ticker="MU"'));
+      const pdfHtml = sandbox.window.AiReportsController.buildAssetAnalysesPdfHtml('MU', repAfterData.reports);
+      assert.ok(pdfHtml.includes('Dossier Analisi MU'));
+      assert.ok(pdfHtml.includes('Totale analisi incluse: <strong>3</strong>'));
+      assert.ok(pdfHtml.includes('Data / Ora:') && pdfHtml.includes('LLM utilizzato:'));
+      assert.ok(pdfHtml.includes('google/gemini-3-flash-preview') && pdfHtml.includes('anthropic/claude-sonnet-5.5'));
     } finally {
       global.fetch = origFetch;
       // Restore default 1-slot stock_analysis_llms for subsequent assertions
