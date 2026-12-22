@@ -160,6 +160,7 @@
 
     const text = String(outputText || '').trim();
     lastConsoleRawOutput = text;
+    clearAiConsoleThinking();
     if (outEl) {
       outEl.textContent = text;
       outEl.classList.toggle('hidden', !text);
@@ -170,12 +171,35 @@
   function clearAiConsole() {
     const logsEl = document.getElementById('aiConsoleLogLines');
     const outEl = document.getElementById('aiConsoleOutputText');
+    document.getElementById('aiConsoleLiveThinkingLine')?.remove();
     if (logsEl) logsEl.innerHTML = '';
     if (outEl) {
       outEl.textContent = '';
       outEl.classList.add('hidden');
     }
     lastConsoleRawOutput = '';
+  }
+
+  function setAiConsoleThinking(text) {
+    const logsEl = document.getElementById('aiConsoleLogLines');
+    const bodyEl = document.getElementById('aiExecutionConsoleBody');
+    document.getElementById('aiExecutionConsole')?.classList.remove('hidden');
+    if (!logsEl) return;
+    document.getElementById('aiConsoleLiveThinkingLine')?.remove();
+    if (!text) return;
+    const row = document.createElement('div');
+    row.id = 'aiConsoleLiveThinkingLine';
+    row.className = 'flex items-center space-x-2 text-amber-300 font-semibold py-0.5';
+    row.innerHTML = `
+      <span class="animate-spin inline-block w-3 h-3 border-2 border-amber-400 border-t-transparent rounded-full shrink-0"></span>
+      <span class="animate-pulse">${escapeHtml(text)}</span>
+    `;
+    logsEl.appendChild(row);
+    if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+  }
+
+  function clearAiConsoleThinking() {
+    document.getElementById('aiConsoleLiveThinkingLine')?.remove();
   }
 
   function closeAiConsole() {
@@ -1001,12 +1025,16 @@
     const thread = document.getElementById('aiChatThread');
     if (!thread) return;
 
+    const scopeMsg = resolveAiAdvisorSectionMode() === 'asset'
+      ? 'sta analizzando il titolo...'
+      : 'sta analizzando il portafoglio...';
+
     const ind = document.createElement('div');
     ind.id = 'aiThinkingIndicator';
     ind.className = 'flex items-center space-x-2 text-xs font-mono text-emerald-600 dark:text-emerald-400 py-2 px-1';
     ind.innerHTML = `
       <span class="animate-spin w-3.5 h-3.5 border-2 border-emerald-500 border-t-transparent rounded-full"></span>
-      <span class="animate-pulse">${escapeHtml(modelLabel)} sta analizzando il portafoglio...</span>
+      <span class="animate-pulse">${escapeHtml(modelLabel)} ${scopeMsg}</span>
     `;
     thread.appendChild(ind);
     thread.scrollTop = thread.scrollHeight;
@@ -1138,7 +1166,9 @@
       }
 
     } catch (err) {
-      removeThinkingIndicator();
+      clearAiConsoleThinking();
+      logAiConsole(`Errore di rete: ${err.message}`, 'error');
+      updateConsoleStatusBadge('error');
       appendModelMessage(`⚠️ **Errore di rete:** ${err.message}`, { model: 'Errore' });
     } finally {
       if (sendBtn) sendBtn.disabled = false;
@@ -1415,15 +1445,14 @@
     const cachedPromptObj = preparedWatchlistPrompts.get(ticker);
     const selectedLlm = getSelectedStockLlm(false);
 
-    appendUserMessage(`🔎 Analisi AI Titolo Watchlist (${selectedLlm.model}): ${ticker}${styleTag}`);
-    showThinkingIndicator(`${selectedLlm.model} (${ticker})`);
     openAiConsole({
       title: `🖥️ Analisi AI Titolo • ${ticker} (${selectedLlm.model})`,
       status: 'running',
       badgeText: 'IN ESECUZIONE'
     });
-    logAiConsole(`Avvio analisi fondamentale su ${ticker}${styleTag} con ${selectedLlm.provider}/${selectedLlm.model}`, 'step');
-    logAiConsole('Compilazione snapshot multi-periodo e regole stile azionario...', 'info');
+    logAiConsole(`🔎 Analisi AI Titolo Watchlist (${selectedLlm.model}): ${ticker}${styleTag}`, 'step');
+    logAiConsole(`Compilazione snapshot multi-periodo e regole stile azionario (${selectedLlm.provider})...`, 'info');
+    setAiConsoleThinking(`${selectedLlm.model} (${ticker}) sta analizzando il titolo ${ticker}...`);
 
     const runBtn = document.getElementById('btnRunWatchlistAnalysis');
     const sendBtn = document.getElementById('btnSendPrompt');
@@ -1443,7 +1472,7 @@
         })
       });
       const data = await res.json();
-      removeThinkingIndicator();
+      clearAiConsoleThinking();
 
       if (!res.ok || !data.success || !data.response) {
         logAiConsole(data.error || `Operazione non riuscita su ${ticker}`, 'error');
@@ -1491,7 +1520,9 @@
         refreshActiveReportsList();
       }
     } catch (err) {
-      removeThinkingIndicator();
+      clearAiConsoleThinking();
+      logAiConsole(`Errore di rete: ${err.message}`, 'error');
+      updateConsoleStatusBadge('error');
       appendModelMessage(`⚠️ **Errore di rete:** ${err.message}`, { model: 'Errore' });
     } finally {
       if (runBtn) runBtn.disabled = false;
