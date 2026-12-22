@@ -110,49 +110,172 @@ function normalizeStockRating(raw) {
 }
 
 /**
+ * Extracts strictly the first canonical rating token in left-to-right order of appearance,
+ * avoiding false positives from narrative words like "sopravvalutato", "attendere", "accumulare".
+ */
+function extractExactCanonicalRatingToken(raw) {
+  if (!raw) return null;
+  const cleaned = String(raw)
+    .replace(/~~[^~]*~~/g, ' ')
+    .toUpperCase()
+    .replace(/[*_`[\]()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  // Ignore unedited prompt template placeholders listing multiple options separated by pipes
+  if (/STRONG[\s_-]*BUY\s*\|\s*BUY\s*\|/.test(cleaned)) return null;
+  const m = cleaned.match(/\b(STRONG[\s_-]*BUY|BUY|ACCUMULATE|HOLD|WATCHLIST|SELL)\b/);
+  if (!m) return null;
+  const tok = m[1].replace(/[\s_-]+/g, ' ').trim();
+  return tok === 'STRONG BUY' ? 'STRONG BUY' : tok;
+}
+
+/**
+ * Parses a rating field value, checking the head token before any dash/colon explanation first.
+ */
+function parseRatingCandidateText(rawValue) {
+  if (!rawValue) return null;
+  const str = String(rawValue).trim();
+  if (!str) return null;
+  const head = str.split(/\s+[—–-]\s+|\s*[:|]\s*/)[0].trim();
+  return extractExactCanonicalRatingToken(head)
+    || normalizeStockRating(head)
+    || extractExactCanonicalRatingToken(str);
+}
+
+function extractRatingSummaryText(rawValue, nextLine = '') {
+  const str = String(rawValue || '').trim();
+  const afterDash = str.split(/\s+[—–-]\s+/);
+  let summary = '';
+  if (afterDash.length > 1) {
+    summary = afterDash.slice(1).join(' — ').trim();
+  } else {
+    summary = str
+      .replace(/^\[?\s*(STRONG[\s_-]+BUY|BUY|ACCUMULATE|HOLD|WATCHLIST|SELL)\s*\]?[:.\s—–-]*/i, '')
+      .trim();
+  }
+  if (!summary && nextLine && !/^(?:#|[-•\d.\s]*[A-Za-zÀ-ÿ\s]+\s*:)/.test(nextLine)) {
+    summary = String(nextLine).trim();
+  }
+  return summary;
+}
+
+function stripMdForRating(s) {
+  return String(s || '')
+    .replace(/~~[^~]*~~/g, ' ')
+    .replace(/[*_`#]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extracts explicit operational rating from Section 5 ("Verdetto Finale & Sintesi Operativa")
+ * or explicit `Rating Operativo` / `Sintesi Operativa / Rating` lines.
+ * Returns null if no explicit operational rating marker is found.
+ */
+function extractExplicitSection5Verdict(responseText) {
+  const text = String(responseText || '');
+  if (!text) return null;
+  const rawLines = text.split(/\r?\n/);
+  const lines = rawLines.map(stripMdForRating).filter(Boolean);
+  if (lines.length === 0) return null;
+
+  // Locate Section 5 slice ("5. Verdetto Finale & Sintesi Operativa" up to Section 6)
+  let sec5Start = -1;
+  let sec5End = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (sec5Start < 0 && /^(?:5\.?\s*)?(?:Verdetto\s+Finale(?:\s*&\s*Sintesi\s+Operativa)?|Verdetto\s*&\s*Sintesi\s+Operativa|Rating\s+Operativo\s+Finale)\b/i.test(l)) {
+      sec5Start = i;
+      continue;
+    }
+    if (sec5Start >= 0 && i > sec5Start && /^(?:6\.?\s*Verifiche\s+Critiche|Disclaimer\b)/i.test(l)) {
+      sec5End = i;
+      break;
+    }
+  }
+  const section5Lines = sec5Start >= 0 ? lines.slice(sec5Start, sec5End) : [];
+
+  const explicitOpRatingRegex = /^(?:[-•\d.)\s]*)?(?:Sintesi\s+Operativa(?:\s*\/\s*Rating(?:\s+Operativo)?)?|Rating\s+Operativo(?:\s+Finale)?|Verdetto\s+Operativo|Raccomandazione\s+Operativa)\s*(?::|\s+[—–-])\s*(.*)$/i;
+  const genericRatingRegex = /^(?:[-•\d.)\s]*)?(?:Rating|Verdetto|Raccomandazione)\s*:\s*(.+)$/i;
+
+  const tryExtractFromList = (targetLines, regex, { skipConsenso = true, reverse = false } = {}) => {
+    const indices = targetLines.map((_, i) => i);
+    if (reverse) indices.reverse();
+    for (const idx of indices) {
+      const line = targetLines[idx];
+      if (skipConsenso && /\bconsenso\b/i.test(line)) continue;
+      const m = line.match(regex);
+      if (!m) continue;
+      let val = String(m[1] || '').trim();
+      let candidate = parseRatingCandidateText(val);
+      let usedNextLine = false;
+      if (!candidate && targetLines[idx + 1]) {
+        const nextL = targetLines[idx + 1];
+        candidate = parseRatingCandidateText(nextL);
+        if (candidate) {
+          val = nextL;
+          usedNextLine = true;
+        }
+      }
+      if (candidate) {
+        const afterNext = targetLines[idx + (usedNextLine ? 2 : 1)] || '';
+        let summary = extractRatingSummaryText(val, afterNext);
+        if (summary.length > 180) summary = summary.slice(0, 177).trim() + '...';
+        return { verdict: candidate, verdictSummary: summary };
+      }
+    }
+    return null;
+  };
+
+  // Pass 1: Section 5 explicit `Rating Operativo` line
+  if (section5Lines.length > 0) {
+    const s5Explicit = tryExtractFromList(section5Lines, explicitOpRatingRegex, { skipConsenso: true })
+      || tryExtractFromList(section5Lines, genericRatingRegex, { skipConsenso: true, reverse: true });
+    if (s5Explicit) return s5Explicit;
+
+    // Pass 1b: Section 5 canonical token on lines other than "Giudizio sul Prezzo"
+    for (const line of section5Lines) {
+      if (/^[-•\s]*Giudizio\b/i.test(line)) continue;
+      const tok = extractExactCanonicalRatingToken(line);
+      if (tok) {
+        let summary = extractRatingSummaryText(line);
+        if (summary.length > 180) summary = summary.slice(0, 177).trim() + '...';
+        return { verdict: tok, verdictSummary: summary };
+      }
+    }
+  }
+
+  // Pass 2: Explicit operational rating anywhere in report (last occurrence wins if executive summary + final section both exist)
+  const anyExplicit = tryExtractFromList(lines, explicitOpRatingRegex, { skipConsenso: true, reverse: true });
+  if (anyExplicit) return anyExplicit;
+
+  // Pass 3: Generic Rating / Verdetto / Raccomandazione (excluding Consenso, bottom-to-top)
+  const anyGeneric = tryExtractFromList(lines, genericRatingRegex, { skipConsenso: true, reverse: true });
+  if (anyGeneric) return anyGeneric;
+
+  return null;
+}
+
+/**
  * Extracts structured rating (`verdict`) and 1-line summary (`verdictSummary`)
  * from an AI or heuristic stock analysis markdown text.
  */
 function extractStockAnalysisVerdict(responseText, stockContext = null) {
   const text = String(responseText || '');
-  const stripMd = (s) => String(s || '').replace(/[*_`#]/g, '').replace(/\s+/g, ' ').trim();
-  const lines = text.split(/\r?\n/).map(stripMd).filter(Boolean);
+  const lines = text.split(/\r?\n/).map(stripMdForRating).filter(Boolean);
 
-  let verdict = null;
-  let verdictSummary = '';
-
-  // Priority 1: Explicit Sintesi Operativa / Rating / Rating Operativo / Raccomandazione / Verdetto lines
-  const ratingLineRegex = /^(?:[-•\d.)\s]*)?(?:Sintesi\s+Operativa(?:\s*\/\s*Rating)?|Rating(?:\s+Operativo)?|Verdetto\s+Operativo|Raccomandazione(?:\s+Operativa)?)\s*:\s*(.+)$/i;
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    const m = line.match(ratingLineRegex);
-    if (m && m[1]) {
-      const candidate = normalizeStockRating(m[1]);
-      if (candidate) {
-        verdict = candidate;
-        const afterDash = m[1].split(/\s+[—–-]\s+/);
-        if (afterDash.length > 1) {
-          verdictSummary = afterDash.slice(1).join(' — ').trim();
-        } else {
-          verdictSummary = m[1]
-            .replace(/^\[?\s*(STRONG\s+BUY|BUY|ACCUMULATE|HOLD|WATCHLIST|SELL)\s*\]?[:.\s—–-]*/i, '')
-            .trim();
-        }
-        if (!verdictSummary && lines[idx + 1] && !/^[A-Za-z\s]+:/.test(lines[idx + 1])) {
-          verdictSummary = lines[idx + 1];
-        }
-        break;
-      }
-    }
-  }
+  const explicit = extractExplicitSection5Verdict(text);
+  let verdict = explicit ? explicit.verdict : null;
+  let verdictSummary = explicit ? explicit.verdictSummary : '';
 
   // Priority 2: Giudizio Esplicito / Giudizio sul Prezzo / Giudizio Quantitativo / Verdetto Rapido
   if (!verdict) {
     const judgRegex = /(?:Giudizio\s+(?:Esplicito\s+)?(?:sul\s+Prezzo)?|Giudizio\s+Quantitativo|Verdetto\s+Rapido)\s*:\s*(.+)$/i;
-    for (const line of lines) {
+    for (const line of [...lines].reverse()) {
       const m = line.match(judgRegex);
       if (m && m[1]) {
-        const candidate = normalizeStockRating(m[1]);
+        const candidate = parseRatingCandidateText(m[1]);
         if (candidate) {
           verdict = candidate;
           if (!verdictSummary) verdictSummary = m[1].trim();
@@ -162,23 +285,22 @@ function extractStockAnalysisVerdict(responseText, stockContext = null) {
     }
   }
 
-  // Priority 3: Scan any line mentioning canonical rating tokens cleanly
+  // Priority 3: Scan any line mentioning canonical rating tokens cleanly (excluding snapshot headers & consensus)
   if (!verdict) {
-    for (const line of lines) {
-      const tokMatch = line.match(/\b(STRONG\s+BUY|ACCUMULATE|WATCHLIST|SELL|BUY|HOLD)\b/i);
-      if (tokMatch) {
-        verdict = normalizeStockRating(tokMatch[1]);
-        if (verdict && !verdictSummary) {
-          verdictSummary = line;
-        }
-        if (verdict) break;
+    for (const line of [...lines].reverse()) {
+      if (/\b(?:Consenso\s+Analisti|Livelli\s+Watchlist|Analisi\s+AI)\b/i.test(line)) continue;
+      const tok = extractExactCanonicalRatingToken(line);
+      if (tok) {
+        verdict = tok;
+        if (!verdictSummary) verdictSummary = line;
+        break;
       }
     }
   }
 
   // Priority 4: Fallback from price/valuation keywords or context
   if (!verdict) {
-    const upperAll = stripMd(text).toUpperCase();
+    const upperAll = stripMdForRating(text).toUpperCase();
     if (upperAll.includes('SOTTOVALUTAT')) verdict = 'BUY';
     else if (upperAll.includes('SOPRAVVALUTAT')) verdict = 'SELL';
     else if (upperAll.includes('PREZZO EQUO') || upperAll.includes('FAIR VALUE')) verdict = 'HOLD';
@@ -1989,6 +2111,7 @@ module.exports = {
   STYLE_CONFIG,
   STOCK_RATINGS,
   normalizeStockRating,
+  extractExplicitSection5Verdict,
   extractStockAnalysisVerdict,
   extractStockSensitivityMatrix,
   getWatchlistEquitiesList,

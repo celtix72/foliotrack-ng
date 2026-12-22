@@ -311,7 +311,7 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.ok(reportData.report.report_title.includes('MU'));
   });
 
-  test('normalizeStockRating & extractStockAnalysisVerdict support HOLD, STRONG BUY, BUY, SELL, WATCHLIST, ACCUMULATE', () => {
+  test('normalizeStockRating & extractStockAnalysisVerdict support HOLD, STRONG BUY, BUY, SELL, WATCHLIST, ACCUMULATE', async () => {
     assert.equal(normalizeStockRating('STRONG BUY'), 'STRONG BUY');
     assert.equal(normalizeStockRating('Forte Acquisto'), 'STRONG BUY');
     assert.equal(normalizeStockRating('Accumulate'), 'ACCUMULATE');
@@ -345,6 +345,45 @@ Ottimi margini.
     `);
     assert.equal(growthSection5Extracted.verdict, 'WATCHLIST');
     assert.ok(growthSection5Extracted.verdictSummary.includes('Multiplo EV/Sales tirato'));
+
+    // Regression: Section 5 Rating Operativo must never be hijacked by Consensus Rating or narrative words ("sopravvalutato", "accumulare", "sell")
+    const trickyHold = extractStockAnalysisVerdict(`
+#### 2. Fondamentali & Consenso
+- Rating: **BUY** (Consenso Analisti: 25 analisti)
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **PREZZO EQUO (FAIR)** — Non è un SELL ma neppure da acquistare subito.
+- **Rating Operativo:** **HOLD** — Pur non essendo sopravvalutato rispetto al passato, conviene attendere conferma in watchlist invece di acquistare subito.
+    `);
+    assert.equal(trickyHold.verdict, 'HOLD');
+
+    const trickyBuy = extractStockAnalysisVerdict(`
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **SOTTOVALUTATO** — Margine di sicurezza solido.
+- **Rating Operativo:** **BUY** — Titolo sottovalutato, accumulare gradualmente evitando di ridurre sulla volatilità.
+    `);
+    assert.equal(trickyBuy.verdict, 'BUY');
+
+    const trickyWatchlist = extractStockAnalysisVerdict(`
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **SOPRAVVALUTATO** — Multipli elevati.
+- **Rating Operativo:**
+**WATCHLIST** — Multiplo leggermente sopravvalutato, evitare BUY impulsivi.
+    `);
+    assert.equal(trickyWatchlist.verdict, 'WATCHLIST');
+
+    // Verify stored mismatched verdict in DB is corrected dynamically by /api/ai/reports
+    const db = getDb();
+    db.prepare(`DELETE FROM ai_reports WHERE ticker = 'VERDICTFIX'`).run();
+    const fixIns = db.prepare(`
+      INSERT INTO ai_reports (user_id, portfolio_id, portfolio_name, report_type, report_title, ticker, equity_category, verdict, verdict_summary, model, provider, prompt, content)
+      VALUES (1, 'watchlist', 'Watchlist (VERDICTFIX)', 'WATCHLIST_STOCK_ANALYSIS', 'Analisi AI VERDICTFIX', 'VERDICTFIX', 'GROWTH', 'SELL', 'Old buggy', 'gemini', 'gemini', 'p', ?)
+    `).run(`#### 5. Verdetto Finale & Sintesi Operativa\n- **Rating Operativo:** **ACCUMULATE** — Non è sopravvalutato, ingressi a tranche.`);
+    const repFixRes = await fetch(`${baseUrl}/api/ai/reports?reportType=WATCHLIST_STOCK_ANALYSIS&ticker=VERDICTFIX`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const repFixData = await repFixRes.json();
+    assert.equal(repFixData.reports[0].verdict, 'ACCUMULATE');
+    db.prepare(`DELETE FROM ai_reports WHERE id = ?`).run(fixIns.lastInsertRowid);
 
     // Extract Bear / Base / Bull sensitivity matrix for compact Stock History rendering
     const sampleTableMd = `

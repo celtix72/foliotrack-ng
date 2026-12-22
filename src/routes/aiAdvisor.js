@@ -37,6 +37,7 @@ const marketService = require('../services/marketService');
 const {
   STOCK_RATINGS,
   normalizeStockRating,
+  extractExplicitSection5Verdict,
   extractStockAnalysisVerdict,
   extractStockSensitivityMatrix,
   getWatchlistEquitiesList,
@@ -361,12 +362,18 @@ router.get('/reports', (req, res) => {
       WHERE user_id = ? AND verdict IS NOT NULL AND TRIM(verdict) <> ''
     `).all(req.user.id);
 
-    const enrichedRows = rows.map(r => ({
-      ...r,
-      sensitivityMatrix: r.report_type === 'WATCHLIST_STOCK_ANALYSIS'
-        ? extractStockSensitivityMatrix(r.content)
-        : null
-    }));
+    const enrichedRows = rows.map(r => {
+      if (r.report_type !== 'WATCHLIST_STOCK_ANALYSIS') {
+        return { ...r, sensitivityMatrix: null };
+      }
+      const explicit = r.content ? extractExplicitSection5Verdict(r.content) : null;
+      return {
+        ...r,
+        verdict: explicit?.verdict || r.verdict,
+        verdict_summary: r.verdict_summary || explicit?.verdictSummary || '',
+        sensitivityMatrix: extractStockSensitivityMatrix(r.content)
+      };
+    });
 
     const reservedBatchAnalyses = (!reportType || String(reportType).toUpperCase() === 'WATCHLIST_STOCK_ANALYSIS')
       ? getReservedStockBatchAnalyses(db, req.user.id, { ticker, equityCategory, q: keyword })
@@ -404,6 +411,13 @@ router.get('/reports/:id', (req, res) => {
     }
     if (row.user_id !== req.user.id && req.user.role !== 'admin') {
       return res.status(403).json({ success: false, error: 'Accesso negato al report.' });
+    }
+    if (row.report_type === 'WATCHLIST_STOCK_ANALYSIS' && row.content) {
+      const explicit = extractExplicitSection5Verdict(row.content);
+      if (explicit && explicit.verdict) {
+        row.verdict = explicit.verdict;
+        if (!row.verdict_summary && explicit.verdictSummary) row.verdict_summary = explicit.verdictSummary;
+      }
     }
     return res.json({ success: true, report: row });
   } catch (err) {

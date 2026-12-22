@@ -815,6 +815,25 @@ function createSchema(database) {
         r.id
       );
     }
+
+    // Repair any WATCHLIST_STOCK_ANALYSIS rows whose stored verdict mismatches explicit Section 5 Rating Operativo
+    const { extractExplicitSection5Verdict } = require('./utils/watchlistAiPrompt');
+    const existingStockRows = database.prepare(`
+      SELECT id, verdict, verdict_summary, content
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND content IS NOT NULL AND TRIM(content) <> ''
+    `).all();
+    const repairReportStmt = database.prepare(`UPDATE ai_reports SET verdict = ?, verdict_summary = ? WHERE id = ?`);
+    const repairSchedStmt = database.prepare(`UPDATE ai_stock_schedules SET last_verdict = ? WHERE last_report_id = ?`);
+    for (const r of existingStockRows) {
+      const explicit = extractExplicitSection5Verdict(r.content);
+      if (explicit && explicit.verdict && (explicit.verdict !== r.verdict || (!r.verdict_summary && explicit.verdictSummary))) {
+        const nextSummary = explicit.verdictSummary || r.verdict_summary || null;
+        repairReportStmt.run(explicit.verdict, nextSummary, r.id);
+        repairSchedStmt.run(explicit.verdict, r.id);
+      }
+    }
   } catch {}
 
   // Recover any interrupted scheduled AI stock jobs after restart
