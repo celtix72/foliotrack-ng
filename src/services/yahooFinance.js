@@ -884,7 +884,7 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
     region = norm.region;
   }
 
-  const { isEquityAssetType, classifyEquityStyleCategory } = require('../utils/equityStyle');
+  const { isEquityAssetType, resolveEffectiveEquityCategory } = require('../utils/equityStyle');
 
   // Update in database if dbInstance is provided
   let equityCategory = null;
@@ -892,17 +892,21 @@ async function enrichEquityClassification(symbol, existingAsset = null, dbInstan
     if (existingAsset?.equityCategorySource === 'MANUAL' && existingAsset?.equityCategory) {
       equityCategory = existingAsset.equityCategory;
     } else {
-      equityCategory = classifyEquityStyleCategory({
+      let cachedFund = null;
+      if (dbInstance) {
+        try {
+          const fRow = dbInstance.prepare('SELECT data FROM analysis_fundamentals_cache WHERE ticker = ?').get(cleanSymbol);
+          if (fRow?.data) cachedFund = JSON.parse(fRow.data);
+        } catch {}
+      }
+      equityCategory = resolveEffectiveEquityCategory({
+        ...(existingAsset || {}),
         type: existingAsset?.type || 'EQUITY',
         ticker: cleanSymbol,
         name: existingAsset?.name || cleanSymbol,
         sector,
-        industry,
-        pe: existingAsset?.pe,
-        forwardPE: existingAsset?.forwardPE,
-        beta: existingAsset?.beta,
-        dividendYield: existingAsset?.dividendYield
-      }).category;
+        industry
+      }, cachedFund).equityCategory;
     }
   }
 

@@ -66,6 +66,7 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
       { ticker: 'MU', name: 'Micron Technology, Inc.', type: 'EQUITY', currency: 'USD', price: 110.0, sector: 'Information Technology', industry: 'Semiconductors', pe: 9.5, div: 0.4, beta: 2.3, cat: 'CICLICO' },
       { ticker: 'ISP.MI', name: 'Intesa Sanpaolo', type: 'EQUITY', currency: 'EUR', price: 4.10, sector: 'Financials', industry: 'Banks - Regional', pe: 8.8, div: 6.8, beta: 0.85, cat: 'FINANCIAL_SERVICES' },
       { ticker: 'ENI.MI', name: 'Eni S.p.A.', type: 'EQUITY', currency: 'EUR', price: 14.20, sector: 'Energy', industry: 'Oil & Gas Integrated', pe: 8.2, div: 6.3, beta: 0.92, cat: 'VALUE' },
+      { ticker: 'V', name: 'Visa Inc.', type: 'EQUITY', currency: 'USD', price: 310.0, sector: 'Financial Services', industry: 'Credit Services', pe: 26.5, div: 0.8, beta: 0.94, cat: 'GARP_QUALITY' },
       { ticker: 'ENEL.MI', name: 'Enel S.p.A.', type: 'EQUITY', currency: 'EUR', price: 7.15, sector: 'Utilities', industry: 'Utilities - Regulated Electric', pe: 12.2, div: 5.9, beta: 0.71, cat: 'DIFENSIVO' },
       { ticker: 'VWCE.DE', name: 'Vanguard FTSE All-World ETF', type: 'ETF', currency: 'EUR', price: 132.0, sector: 'Broad Market', industry: null, pe: null, div: 1.5, beta: null, cat: null }
     ];
@@ -223,7 +224,22 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
 
     const enelCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'ENEL.MI', skipLive: true });
     const enelPrompt = buildWatchlistStockAnalysisPrompt(enelCtx).prompt;
-    assert.ok(enelPrompt.includes('DIFENSIVO') && enelPrompt.includes('Sostenibilità del Dividendo'));
+    assert.ok(enelPrompt.includes('Azionario Difensivo'));
+    assert.ok(enelPrompt.includes('DIFENSIVO') && enelPrompt.includes('bond-proxy risk'));
+    assert.ok(enelPrompt.includes('Interest Coverage ='));
+    assert.ok(enelPrompt.includes('CAGR Dividendo 5Y:'));
+    assert.ok(enelPrompt.includes('Dividend Trap'));
+    assert.ok(enelPrompt.includes('Safe Company at an Unsafe Price'));
+    assert.ok(enelPrompt.includes('Relazione Finanziaria / Piano Industriale'));
+
+    const vCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'V', skipLive: true });
+    const vPrompt = buildWatchlistStockAnalysisPrompt(vCtx).prompt;
+    assert.ok(vPrompt.includes('Azionario GARP / Quality Compounder'));
+    assert.ok(vPrompt.includes('GARP / QUALITY'));
+    assert.ok(vPrompt.includes('Qualità del Moat'));
+    assert.ok(vPrompt.includes('Test GARP ("Reasonable Price")'));
+    assert.ok(vPrompt.includes('IRR Implicito'));
+    assert.ok(vPrompt.includes('circuiti di pagamento, borse e agenzie di rating'));
   });
 
   test('API /api/ai/watchlist-stocks, /prompts/watchlist-stock, and /watchlist-analyze work end-to-end and archive report', async () => {

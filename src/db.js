@@ -197,7 +197,7 @@ function createSchema(database) {
       region TEXT,
       sector TEXT,
       industry TEXT DEFAULT NULL,
-      equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO')),
+      equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'GARP_QUALITY', 'CICLICO')),
       equityCategorySource TEXT NOT NULL DEFAULT 'AUTO' CHECK(equityCategorySource IN ('AUTO', 'MANUAL')),
       riskCategory TEXT DEFAULT 'MEDIUM' CHECK(riskCategory IN ('LOW', 'MEDIUM', 'HIGH')),
       targetPrice REAL,
@@ -355,6 +355,8 @@ function createSchema(database) {
       stopLoss REAL DEFAULT NULL,
       takeProfit REAL DEFAULT NULL,
       notes TEXT DEFAULT NULL,
+      equityCategory TEXT DEFAULT NULL,
+      manualOverride INTEGER NOT NULL DEFAULT 0,
       isMonitored INTEGER DEFAULT 1,
       createdAt TEXT NOT NULL DEFAULT (datetime('now')),
       updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
@@ -544,6 +546,8 @@ function createSchema(database) {
   try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN alertPrice REAL DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN alertBaselinePrice REAL DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN analysisUrl TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN equityCategory TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN manualOverride INTEGER NOT NULL DEFAULT 0"); } catch {}
 
   // Safe migration for existing DBs where dashboard_alerts had strict CHECK(type IN ('EARNINGS', 'DIVIDEND'))
   try {
@@ -623,10 +627,10 @@ function createSchema(database) {
   try { database.exec("ALTER TABLE assets ADD COLUMN equityCategory TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN equityCategorySource TEXT NOT NULL DEFAULT 'AUTO'"); } catch {}
 
-  // Upgrade existing assets CHECK constraint to include FINANCIAL_SERVICES when missing
+  // Upgrade existing assets CHECK constraint to include FINANCIAL_SERVICES and GARP_QUALITY when missing
   try {
     const assetsSchemaRow = database.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='assets'").get();
-    if (assetsSchemaRow && assetsSchemaRow.sql && assetsSchemaRow.sql.includes('CHECK') && !assetsSchemaRow.sql.includes('FINANCIAL_SERVICES')) {
+    if (assetsSchemaRow && assetsSchemaRow.sql && assetsSchemaRow.sql.includes('CHECK') && (!assetsSchemaRow.sql.includes('FINANCIAL_SERVICES') || !assetsSchemaRow.sql.includes('GARP_QUALITY'))) {
       database.pragma('foreign_keys = OFF');
       database.exec(`
         BEGIN TRANSACTION;
@@ -649,7 +653,7 @@ function createSchema(database) {
           region TEXT,
           sector TEXT,
           industry TEXT DEFAULT NULL,
-          equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO')),
+          equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'GARP_QUALITY', 'CICLICO')),
           equityCategorySource TEXT NOT NULL DEFAULT 'AUTO' CHECK(equityCategorySource IN ('AUTO', 'MANUAL')),
           riskCategory TEXT DEFAULT 'MEDIUM' CHECK(riskCategory IN ('LOW', 'MEDIUM', 'HIGH')),
           targetPrice REAL,
@@ -705,6 +709,8 @@ function createSchema(database) {
   try {
     const { isEquityAssetType, resolveEffectiveEquityCategory } = require('./utils/equityStyle');
     const allAssets = database.prepare('SELECT id, ticker, name, type, sector, industry, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets').all();
+    const watchRows = database.prepare('SELECT id, ticker, equityCategory, COALESCE(manualOverride, 0) as manualOverride FROM analysis_watchlist').all();
+    const watchMap = new Map(watchRows.map(w => [String(w.ticker || '').toUpperCase(), w]));
     const fundMap = new Map();
     try {
       const fRows = database.prepare('SELECT ticker, data FROM analysis_fundamentals_cache').all();
@@ -715,17 +721,30 @@ function createSchema(database) {
 
     const clearNonEqStmt = database.prepare('UPDATE assets SET equityCategory = NULL WHERE id = ? AND equityCategory IS NOT NULL');
     const setAutoEqStmt = database.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO', industry = COALESCE(industry, ?) WHERE id = ?");
+    const syncManualFromWatchStmt = database.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'MANUAL' WHERE id = ?");
+    const syncWatchAutoStmt = database.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 0 WHERE id = ?');
 
     for (const a of allAssets) {
+      const cleanTicker = String(a.ticker || '').toUpperCase();
+      const wRow = watchMap.get(cleanTicker);
       if (!isEquityAssetType(a.type, a.ticker, a.name)) {
         clearNonEqStmt.run(a.id);
+      } else if (wRow && Number(wRow.manualOverride) === 1 && wRow.equityCategory) {
+        if (a.equityCategory !== wRow.equityCategory || a.equityCategorySource !== 'MANUAL') {
+          syncManualFromWatchStmt.run(wRow.equityCategory, a.id);
+        }
       } else if (a.equityCategorySource !== 'MANUAL') {
-        const fund = fundMap.get(String(a.ticker || '').toUpperCase()) || null;
+        const fund = fundMap.get(cleanTicker) || null;
         const fundIndustry = (fund && fund.industry && fund.industry !== 'N/D') ? fund.industry : null;
         const resolved = resolveEffectiveEquityCategory(a, fund);
         if (resolved.equityCategory && (resolved.equityCategory !== a.equityCategory || (!a.industry && fundIndustry))) {
           setAutoEqStmt.run(resolved.equityCategory, fundIndustry, a.id);
         }
+        if (wRow && Number(wRow.manualOverride) === 0 && resolved.equityCategory && wRow.equityCategory !== resolved.equityCategory) {
+          syncWatchAutoStmt.run(resolved.equityCategory, wRow.id);
+        }
+      } else if (wRow && Number(wRow.manualOverride) === 0 && a.equityCategory) {
+        database.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 1 WHERE id = ?').run(a.equityCategory, wRow.id);
       }
     }
   } catch {}

@@ -69,6 +69,18 @@ const STYLE_CONFIG = {
       '**Verifica Critica dell\'Ultima Trimestrale:** Confronta risultati trimestrali, margini e andamento post-trimestrale: se il mercato penalizza il titolo nonostante la natura difensiva, cerca le cause reali (taglio guidance, capex superiori alle attese, pressione regolatoria).',
       '**Matrice Bear / Base / Bull & Premio Difensivo:** Verifica con la tabella di sensibilità se il titolo non sia scambiato a multipli troppo cari ("bond proxy" sopravvalutato) rispetto al rendimento offerto, definendo ingressi scaglionati se sotto SMA 50/200gg.'
     ]
+  },
+  GARP_QUALITY: {
+    label: 'GARP / Quality',
+    badge: '🌟 Azionario GARP / Quality Compounder',
+    roleFocus: 'analista azionario senior istituzionale specializzato in titoli **GARP (Growth at a Reasonable Price) e Quality Compounder**: moat competitivo durevole, ROIC strutturalmente elevato, alta conversione in FCF, capital allocation e disciplina valutativa sul rendimento atteso',
+    evaluationCriteria: [
+      '**Moat, ROIC & Conversione Cash Flow:** Analizza la tenuta di Gross/Operating Margin, ROIC e FCF Conversion (>80-85%) distinguendo tra business capital-light (inclusi circuiti pagamenti/borse/rating) e cicli di CapEx.',
+      '**Test GARP & IRR a 5 Anni:** Confronta P/E e P/FCF con lo storico pluriennale, calcola il PEG/PEGY su crescita EPS sostenibile e scomponi l\'IRR atteso (`FCF Yield + CAGR EPS +/- variazione multiplo`).',
+      '**Capital Allocation & Diluizione SBC:** Valuta buyback netti rispetto a eventuale diluizione azionaria da Stock-Based Compensation.',
+      '**Neutralità su Decelerazione & Rischi di Moat:** Indaga eventuali segnali di maturità, pressione regolatoria/antitrust o competizione strutturale.',
+      '**Matrice Bear / Base / Bull GARP:** Verifica il criterio *Reasonable Price* integrando il contesto tecnico rispetto a SMA 50/200gg.'
+    ]
   }
 };
 
@@ -263,7 +275,9 @@ function getWatchlistEquitiesList(dbInstance, userId, userRole) {
       w.alertType,
       w.alertPrice,
       w.notes,
-      w.analysisUrl
+      w.analysisUrl,
+      w.equityCategory as watchlistEquityCategory,
+      COALESCE(w.manualOverride, 0) as manualOverride
     FROM analysis_watchlist w
     LEFT JOIN assets a ON TRIM(UPPER(w.ticker)) = TRIM(UPPER(a.ticker))
   `).all();
@@ -482,11 +496,34 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
     } catch {}
   }
 
-  // Resolve effective style category
-  const styleInfo = resolveEffectiveEquityCategory(asset, fundamentals);
+  // Historical quotes from asset_quotes (fetch 5Y if sparse & live allowed)
+  let quotes = dbInstance.prepare(`
+    SELECT date, close, volume
+    FROM asset_quotes
+    WHERE ticker = ?
+    ORDER BY date ASC
+  `).all(cleanTicker);
+
+  if (quotes.length < 10 && !skipLive && marketService && asset.dataSource !== 'MANUAL') {
+    try {
+      await marketService.fetchUnifiedHistorical(cleanTicker, '5Y');
+      quotes = dbInstance.prepare(`
+        SELECT date, close, volume
+        FROM asset_quotes
+        WHERE ticker = ?
+        ORDER BY date ASC
+      `).all(cleanTicker);
+    } catch {}
+  }
+
+  // Resolve effective style category (respecting manual overrides from either assets or watchlist)
+  const effectiveSourceAsset = (watchRow && Number(watchRow.manualOverride) === 1 && watchRow.equityCategory)
+    ? { ...asset, equityCategory: watchRow.equityCategory, equityCategorySource: 'MANUAL', manualOverride: 1 }
+    : asset;
+  const styleInfo = resolveEffectiveEquityCategory(effectiveSourceAsset, fundamentals, { numSessions: quotes.length });
 
   // Sync refined sector/industry/AUTO category back to DB if asset exists
-  if (asset.id && fundamentals && asset.equityCategorySource !== 'MANUAL') {
+  if (asset.id && fundamentals && effectiveSourceAsset.equityCategorySource !== 'MANUAL') {
     try {
       const nextSec = (fundamentals.sector && fundamentals.sector !== 'N/D' && yahooFinance?.normalizeGicsSector)
         ? yahooFinance.normalizeGicsSector(fundamentals.sector, fundamentals.industry)
@@ -508,26 +545,9 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
         styleInfo.equityCategory,
         asset.id
       );
-    } catch {}
-  }
-
-  // Historical quotes from asset_quotes (fetch 5Y if sparse & live allowed)
-  let quotes = dbInstance.prepare(`
-    SELECT date, close, volume
-    FROM asset_quotes
-    WHERE ticker = ?
-    ORDER BY date ASC
-  `).all(cleanTicker);
-
-  if (quotes.length < 10 && !skipLive && marketService && asset.dataSource !== 'MANUAL') {
-    try {
-      await marketService.fetchUnifiedHistorical(cleanTicker, '5Y');
-      quotes = dbInstance.prepare(`
-        SELECT date, close, volume
-        FROM asset_quotes
-        WHERE ticker = ?
-        ORDER BY date ASC
-      `).all(cleanTicker);
+      if (watchRow && Number(watchRow.manualOverride) === 0 && styleInfo.equityCategory) {
+        dbInstance.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 0 WHERE ticker = ?').run(styleInfo.equityCategory, cleanTicker);
+      }
     } catch {}
   }
 
@@ -668,6 +688,7 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
     equityCategory: styleInfo.equityCategory || 'VALUE',
     equityCategorySource: styleInfo.equityCategorySource || 'AUTO',
     equityCategoryReason: styleInfo.equityCategoryReason || '',
+    equityCategoryFlags: styleInfo.equityCategoryFlags || [],
     fundamentalsSource,
     asset,
     watchlist: watchRow || null,
@@ -682,9 +703,14 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
 
 function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines }) {
   const todayStr = pc.quoteDate || new Date().toISOString().split('T')[0];
-  const classNote = ctx.equityCategorySource === 'MANUAL'
+  let classNote = ctx.equityCategorySource === 'MANUAL'
     ? 'Manuale utente'
-    : `Automatica${ctx.equityCategoryReason ? ` — ${ctx.equityCategoryReason}` : ''}`;
+    : (ctx.equityCategoryReason && /^(Automatica|Override)/i.test(ctx.equityCategoryReason)
+      ? ctx.equityCategoryReason
+      : `Automatica${ctx.equityCategoryReason ? ` — ${ctx.equityCategoryReason}` : ''}`);
+  if (Array.isArray(ctx.equityCategoryFlags) && ctx.equityCategoryFlags.includes('is_reit_use_ffo_warning') && !/FFO\/AFFO/i.test(classNote)) {
+    classNote += ' — ⚠️ REIT: verifica FFO/AFFO';
+  }
 
   const stopLossStr = (w && w.stopLoss) ? `${sym} ${fmtNum(w.stopLoss)}` : 'N/D';
   const takeProfitStr = (w && w.takeProfit) ? `${sym} ${fmtNum(w.takeProfit)}` : 'N/D';
@@ -792,6 +818,15 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
   const capitalRatioStr = formatOptionalFinancialKpi(f.capitalRatio ?? f.cet1Ratio ?? f.solvencyRatio);
   const efficiencyRatioStr = formatOptionalFinancialKpi(f.efficiencyRatio ?? f.costToIncomeRatio ?? f.combinedRatio);
   const creditQualityStr = formatOptionalFinancialKpi(f.creditQuality ?? f.nplRatio ?? f.costOfRisk);
+  const interestCoverageStr = (f.interestCoverage !== null && f.interestCoverage !== undefined && isFinite(Number(f.interestCoverage)))
+    ? `${fmtNum(f.interestCoverage, 2)}x`
+    : ((f.operatingIncome !== null && f.operatingIncome !== undefined && f.interestExpense && Number(f.interestExpense) !== 0)
+      ? `${fmtNum(Math.abs(Number(f.operatingIncome) / Number(f.interestExpense)), 2)}x`
+      : 'N/D');
+  const divGrowth5yRaw = f.dividendGrowth5Y ?? f.fiveYearDividendGrowth;
+  const divGrowth5yStr = (divGrowth5yRaw !== null && divGrowth5yRaw !== undefined && divGrowth5yRaw !== '')
+    ? (typeof divGrowth5yRaw === 'number' && isFinite(divGrowth5yRaw) ? fmtPct(divGrowth5yRaw) : String(divGrowth5yRaw))
+    : 'N/D';
 
   const runRateRev = (qp && qp.revenue && Number(qp.revenue) > 0) ? Number(qp.revenue) * 4 : null;
   const hp = ctx.historicalPeriods || {};
@@ -825,6 +860,8 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
     capitalRatioStr,
     efficiencyRatioStr,
     creditQualityStr,
+    interestCoverageStr,
+    divGrowth5yStr,
     capexStr,
     fcfConversionStr,
     debtYoYStr,
@@ -1264,11 +1301,235 @@ ${s.annualSeriesTable}
 - Breve disclaimer finale (scopo informativo ed educativo, non consulenza finanziaria personalizzata).`;
 }
 
+function buildDefensiveWatchlistPrompt(ctx, base) {
+  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const s = buildPromptSnapshotMetrics(ctx, base);
+
+  const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
+
+  return `### RUOLO SPECIALISTICO (Azionario Difensivo)
+Agisci come un analista azionario senior istituzionale (buy-side) specializzato in titoli **DIFENSIVI** (Consumer Staples, Healthcare/Pharma, Utilities, Infrastrutture regolate, Telco mature).
+Il tuo mandato è verificare la **resilienza reale degli utili e dei flussi di cassa**, la **sostenibilità del dividendo**, la **tenuta del bilancio** e il **rischio di sopravvalutazione ("bond-proxy risk")**.
+Mantieni una postura **simmetricamente neutrale**: un business stabile non è un buon investimento a qualsiasi multiplo (evita il rischio di pagare troppo la sicurezza), ma riconosci quando un titolo difensivo di qualità tratta a sconto rispetto al proprio storico offrendo protezione asimmetrica.
+
+Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **DIFENSIVO** (${s.classNote}).
+
+---
+
+### DATI IN INGRESSO (SNAPSHOT AL ${s.todayStr})
+
+#### 1. PREZZO, POSIZIONAMENTO & CONTESTO TECNICO
+- Prezzo Odierno: **${sym} ${fmtNum(pc.currentPrice)}** (Var. 1D: ${fmtPct(pc.dayChangePercent)} | Chiusura prec.: ${sym} ${fmtNum(pc.previousClose)})
+- Range 52 Settimane: Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)}) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)})
+- Storico Disponibile in DB: **${ctx.quotesCount} sedute**
+- Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
+- Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+
+#### 2. FONDAMENTALI DIFENSIVI, DEBITO, DIVIDENDO & CONSENSO
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
+- Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | P/FCF = ${s.pFcfRatio} | FCF Yield = ${s.fcfYieldStr} | P/B = ${fmtNum(f.priceToBook, 2)}x | P/S = ${fmtNum(f.priceToSales, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'})
+- Margini & Qualità (TTM): Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio, Leva & Copertura: Cassa Totale = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Interest Coverage = ${s.interestCoverageStr} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr})
+- Dividendo & Profilo Difensivo: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout su EPS: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Payout su FCF: ${s.payoutFcfStr} | Media Yield 5Y: ${s.yield5yStr} | CAGR Dividendo 5Y: ${s.divGrowth5yStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal} | **Beta = ${fmtNum(beta, 2)}**
+- Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
+
+#### 3. ULTIMA TRIMESTRALE
+- Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
+- EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
+- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
+- Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
+
+#### 4. STORICO MULTI-PERIODO
+- Performance Prezzo: 1W: ${fmtPct(s.hp['1W']?.changePct)} | 1M: ${fmtPct(s.hp['1M']?.changePct)} | 3M: ${fmtPct(s.hp['3M']?.changePct)} | 6M: ${fmtPct(s.hp['6M']?.changePct)} | 1Y: ${fmtPct(s.hp['1Y']?.changePct)} | 2Y: ${fmtPct(s.hp['2Y']?.changePct)} | 3Y: ${fmtPct(s.hp['3Y']?.changePct)} | 5Y: ${fmtPct(s.hp['5Y']?.changePct)}
+- Storico Multiplo P/E: ${peHistLines}
+- Serie Annuale (Ricavi, Utili & Margini):
+${s.annualSeriesTable}
+
+---
+
+### DISCIPLINA METODOLOGICA OBBLIGATORIA
+
+1. **Step 0 — Audit Dati & Identificazione del Sotto-Settore Difensivo (Priorità Assoluta):**
+   Verifica prima di tutto la coerenza aritmetica dello snapshot:
+   - Controlla \`EV ≈ Market Cap + Debito Totale - Cassa\`, la scala di \`Debt/Equity\` (intercettando valori espressi in \`%\` senza simbolo), \`Dividend Rate / EPS\` vs \`Payout\`, la \`FCF Conversion\`, l'allineamento **FY vs CY** e la validità statistica delle SMA rispetto a ${ctx.quotesCount} sedute.
+   - **Calibra i driver di rischio sul sotto-settore (${ctx.sector} / ${ctx.industry}):**
+     - **Consumer Staples:** pricing power reale vs erosione dei volumi (concorrenza *private label*), tenuta del Gross Margin e rotazione del portafoglio marchi.
+     - **Utilities & Infrastrutture Regolate:** peso di \`Net Debt/EBITDA\`, \`CapEx\` strutturale (spesso superiore a OCF in fase di investimenti su reti/rinnovabili), sensibilità ai tassi reali (*bond-proxy*) e rischio regolatorio/tariffario (WACC riconosciuto, RAB).
+     - **Healthcare / Big Pharma:** sostenibilità dei margini R&D, rischio **Patent Cliff** (scadenza brevetti blockbuster), pipeline e pressioni regolatorie sui prezzi dei farmaci.
+     - *(Nota eccezioni: se il titolo è un **REIT**, segnala che \`P/E\` e \`FCF\` standard sono distorti dagli ammortamenti e richiedono verifica di \`FFO/AFFO\` su bilancio).*
+
+2. **Test di Sostenibilità del Dividendo & Rischio Debito ("Dividend Trap"):**
+   Un Dividend Yield elevato o superiore alla media 5Y può indicare valore, ma anche stress nascosto. Verifica:
+   - Il **Free Cash Flow** copre interamente il dividendo (\`Payout su FCF < 80-85%\`) o l'azienda sta finanziando la cedola emettendo nuovo debito / diluendo gli azionisti? *(Per Utilities ad alto CapEx di sviluppo, distingui esplicitamente tra OCF e CapEx di mantenimento vs crescita).*
+   - Quanto è esposta l'azienda al **rifinanziamento del debito** a tassi più alti (peso di \`Net Debt/EBITDA\` e \`Interest Coverage\`)?
+
+3. **Rischio Valutativo ("Safe Company at an Unsafe Price"):**
+   Confronta \`P/E attuale\` con lo storico pluriennale (\`${peHistLines}\`) e \`Dividend Yield attuale\` con la \`Media Yield 5Y\` (\`${s.yield5yStr}\`). Non giustificare mai un multiplo storicamente tirato solo perché il titolo è "difensivo" o ha un Beta basso: quantifica il rischio di compressione del multiplo in caso di rialzo dei tassi d'interesse o rallentamento della crescita organica.
+
+4. **Neutralità sulla Reazione del Mercato:**
+   Non liquidare una sottoperformance o un calo post-trimestrale come "semplice rotazione settoriale": testa prima le spiegazioni fondamentali (calo volumi, pressione margini, debito crescente, revisione guidance) e poi verifica se il prezzo sconti già lo scenario avverso.
+
+5. **Ancoraggio Valutativo nella Matrice di Sensibilità:**
+   Combina **\`EPS Normalizzato × P/E Target\`** (ancorato allo storico pluriennale del titolo) con almeno un controllo di coerenza:
+   - **Controllo Dividend Yield / DDM** (es. prezzo implicito al ritorno verso la \`Media Yield 5Y\`, o Gordon Growth \`D1 / (Ke - g)\` se dividendo stabile e crescente); oppure
+   - **\`EV/EBITDA Target\` (dedotta la PFN)** per Utilities, Infrastrutture e Telco ad alta leva.
+
+6. **Divieto di Allucinazione & Fonti Coerenti con ${ctx.country}:**
+   Non inventare dati mancanti nello snapshot (scadenze debito, tasso medio fisso/variabile, crescita organica volumi vs prezzi, scadenze brevetti, RAB/WACC regolatorio): segnalali come **verifiche critiche** indicando i documenti ufficiali della giurisdizione (\`Relazione Finanziaria / Piano Industriale\` per EU/IT; \`Form 10-Q / 10-K\` per US).
+
+---
+
+### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
+*Completa audit, analisi e calcoli PRIMA del rating finale, affinché il verdetto discenda dai numeri.*
+
+#### 1. Audit Dati, Sotto-Settore Difensivo & Allineamento FY/CY
+- Identifica il sotto-settore difensivo (**Consumer Staples / Utilities-Infra / Healthcare / Telco**) e in 2-4 bullet segnala eventuali anomalie dello snapshot rilevate nello Step 0 (EV, D/E, Payout, FCF Conversion, FY/CY, validità SMA).
+
+#### 2. Resilienza Fondamentale, Sostenibilità Dividendo/Debito & Trimestrale
+- **Qualità Difensiva & Trimestrale:** Stabilità pluriennale di ricavi, margini e ROIC/ROE; lettura dell'ultima trimestrale e verifica dei rischi specifici del sotto-settore (volumi vs prezzi, CapEx/regolazione, brevetti).
+- **Bilancio & Tenuta del Dividendo:** Valutazione di \`Net Debt/EBITDA\`, copertura interessi, generazione di OCF/FCF rispetto alla cedola (test anti-Dividend Trap) e confronto \`Dividend Yield\` attuale vs \`Media 5Y\`.
+- **Sicurezza Reale vs Rischi Prezzati:** Confronto equilibrato tra qualità difensiva del business e rischi prezzati o ignorati dal mercato (effetto tassi/bond-proxy, debito, crescita anemica).
+
+#### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità
+*Specifica il metodo principale (\`P/E storico\` o \`EV/EBITDA\` dedotta PFN) e il controllo di coerenza sul Dividend Yield / DDM.*
+
+| Scenario | Assunzioni Chiave (EPS / EBITDA Normalizzato, Tassi & Driver Settoriali) | Multiplo / Yield Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
+| :--- | :--- | :--- | :--- | :--- |
+| **Bear Case (Stress)** | *(es. tassi più alti / compressione multiplo bond-proxy, calo volumi o costo debito)* | ... | ${sym} ... | ...% |
+| **Base Case** | *(crescita organica moderata / multiplo in linea con storico)* | ... | ${sym} ... | ...% |
+| **Bull Case** | *(espansione margini / normalizzazione tassi / re-rating)* | ... | ${sym} ... | ...% |
+
+#### 4. Contesto Tecnico, Volatilità & Disciplina d'Ingresso
+- Valuta il posizionamento rispetto a SMA 50gg e SMA 200gg rapportandolo al Beta (${fmtNum(beta, 2)}): sui titoli difensivi a bassa volatilità, uno scarto moderato dalle medie segnala spesso consolidamento o rotazione sui tassi più che un crollo strutturale. Definisci una strategia di accumulo coerente (tranche/PAC su supporti o yield target).
+- Valuta la coerenza di Stop Loss, Take Profit e Alert Watchlist tenendo conto del profilo difensivo e dello stacco cedole.
+
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Specifica chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} il titolo offre margine di sicurezza anche in uno scenario di compressione dei multipli (Bear Case) oppure se si sta pagando un premio eccessivo per la stabilità.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi netta in 2-3 frasi che integra valutazione, sicurezza del dividendo, solidità del bilancio e ruolo in portafoglio.
+
+#### 6. Verifiche Critiche (Bilancio / Piano Industriale) & Disclaimer
+- **3-4 verifiche puntuali** calibrate sul sotto-settore (es. profilo scadenze debito e quota a tasso fisso; split crescita organica volumi vs prezzi; CapEx di mantenimento vs sviluppo e quadro regolatorio/WACC; scadenze brevetti/pipeline R&D).
+- Breve disclaimer finale (scopo informativo ed educativo, non consulenza finanziaria personalizzata).`;
+}
+
+function buildGarpQualityWatchlistPrompt(ctx, base) {
+  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const s = buildPromptSnapshotMetrics(ctx, base);
+
+  const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
+
+  return `### RUOLO SPECIALISTICO (Azionario GARP / Quality Compounder)
+Agisci come un analista azionario senior istituzionale (buy-side) specializzato in **GARP (Growth at a Reasonable Price) e Quality Compounder**: aziende con moat competitivo durevole, **ROIC strutturalmente elevato**, alta conversione degli utili in Free Cash Flow, potere di prezzo e crescita composta degli utili sostenibile a lungo termine.
+Mantieni una postura **simmetricamente neutrale**: non scambiare mai un'azienda eccellente per un investimento eccellente a qualsiasi prezzo (rischio compressione multipli), ma riconosci quando un pullback temporaneo porta un compounder di alta qualità su valutazioni storicamente ragionevoli.
+
+Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GARP / QUALITY** (${s.classNote}).
+
+---
+
+### DATI IN INGRESSO (SNAPSHOT AL ${s.todayStr})
+
+#### 1. PREZZO, POSIZIONAMENTO & CONTESTO TECNICO
+- Prezzo Odierno: **${sym} ${fmtNum(pc.currentPrice)}** (Var. 1D: ${fmtPct(pc.dayChangePercent)} | Chiusura prec.: ${sym} ${fmtNum(pc.previousClose)})
+- Range 52 Settimane: Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)}) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)})
+- Storico Disponibile in DB: **${ctx.quotesCount} sedute**
+- Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
+- Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+
+#### 2. FONDAMENTALI QUALITY, CAPITAL ALLOCATION & CONSENSO
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
+- Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'}) | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x | P/FCF = ${s.pFcfRatio} | FCF Yield = ${s.fcfYieldStr} | P/B = ${fmtNum(f.priceToBook, 2)}x
+- Crescita & Qualità del Moat (TTM): Ricavi YoY = ${s.revGrowthYoY} | Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | FCF Margin = ${s.fcfMarginVal} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio, Cassa & Diluizione/Buyback: Cassa Totale = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
+- Remunerazione & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Media Yield 5Y: ${s.yield5yStr}) | Beta = ${fmtNum(beta, 2)}
+- Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
+
+#### 3. ULTIMA TRIMESTRALE
+- Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
+- EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
+- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
+- Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
+
+#### 4. STORICO MULTI-PERIODO
+- Performance Prezzo: 1W: ${fmtPct(s.hp['1W']?.changePct)} | 1M: ${fmtPct(s.hp['1M']?.changePct)} | 3M: ${fmtPct(s.hp['3M']?.changePct)} | 6M: ${fmtPct(s.hp['6M']?.changePct)} | 1Y: ${fmtPct(s.hp['1Y']?.changePct)} | 2Y: ${fmtPct(s.hp['2Y']?.changePct)} | 3Y: ${fmtPct(s.hp['3Y']?.changePct)} | 5Y: ${fmtPct(s.hp['5Y']?.changePct)}
+- Storico Multiplo P/E: ${peHistLines}
+- Serie Annuale (Ricavi, Utili & Margini):
+${s.annualSeriesTable}
+
+---
+
+### DISCIPLINA METODOLOGICA OBBLIGATORIA
+
+1. **Step 0 — Audit Preliminare dei Dati (Priorità Assoluta):**
+   Verifica prima di tutto la coerenza aritmetica dello snapshot:
+   - Controlla \`EV ≈ Market Cap + Debito Totale - Cassa\`, la scala di \`Debt/Equity\` (intercettando valori in \`%\` senza simbolo), la \`FCF Conversion\` (\`FCF / Utile Netto\`), eventuali \`PEG\` distorti, l'allineamento **FY vs CY** e la validità statistica delle SMA rispetto a ${ctx.quotesCount} sedute.
+   - *(Nota settoriale: circuiti di pagamento, borse e agenzie di rating — es. Visa, S&P Global — sono business capital-light valutabili pienamente su FCF ed EV/EBITDA anche se classificati sotto Financial Services).*
+   Segnala in apertura eventuali anomalie ed esplicita la base dati coerente adottata.
+
+2. **Verifica Reale del Moat, ROIC & Qualità del Cash Flow:**
+   Un compounder merita un premio valutativo solo se dimostra:
+   - **Pricing power e margini resilienti:** stabilità o espansione di \`Gross Margin\`, \`Operating Margin\` e \`Profit Margin\` nel tempo.
+   - **Alta efficienza del capitale:** \`ROIC\` elevato e **\`FCF Conversion\` elevata** (idealmente sopra l'80-85%). Se la \`FCF Conversion\` è compressa, indaga se sia dovuta a un ciclo di CapEx straordinario (che può ridurre il ROIC incrementale) o a qualità contabile debole.
+   - **Capital Allocation disciplinata:** valuta se il numero di azioni diluite sta calando (buyback realmente accrescitivi) o aumentando (diluizione da Stock-Based Compensation che erode il FCF per azione).
+
+3. **Test GARP ("Reasonable Price") & Scomposizione del Rendimento Atteso (5Y):**
+   Non giustificare mai un multiplo elevato solo per la "qualità del brand". Verifica:
+   - **Posizionamento vs Storico:** confronta \`P/E attuale\` e \`P/FCF\` con la media storica (\`${peHistLines}\`) e calcola il **PEG / PEGY** reale su un tasso di crescita EPS sostenibile (non su un singolo anno di picco).
+   - **Aspettative Implicite & IRR a 5 anni:** scomponi il rendimento annuo atteso come \`FCF Yield (o Dividendo + Buyback netto) + CAGR EPS/FCF sostenibile +/- effetto compressione/espansione del multiplo\`. Mostra chiaramente quanto il multiplo d'ingresso incida sul rendimento finale.
+
+4. **Neutralità su Decelerazione & Rischi di Moat:**
+   Non liquidare una correzione del titolo come "semplice rotazione growth/value": testa se il mercato stia prezzando segnali reali di maturità/saturazione, pressione antitrust/regolatoria, disintermediazione tecnologica (AI) o rallentamento della domanda nei mercati chiave.
+
+5. **Divieto di Allucinazione & Fonti Coerenti con ${ctx.country}:**
+   Non inventare dati assenti nello snapshot (tasso di ritenzione NRR, incidenza SBC sui ricavi, split crescita organica vs M&A, CapEx di crescita vs mantenimento, concentrazione geografica): segnalali come **verifiche critiche** rimandando ai documenti ufficiali della giurisdizione (\`Relazione Finanziaria / Piano Strategico\` per EU/IT; \`Form 10-Q / 10-K\` per US).
+
+---
+
+### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
+*Completa audit, analisi e calcoli PRIMA del rating finale, affinché il verdetto discenda dai numeri.*
+
+#### 1. Audit Dati & Allineamento FY/CY
+- In 2-4 bullet sintetici segnala eventuali anomalie dello snapshot rilevate nello Step 0 (EV, D/E, FCF Conversion, PEG, FY/CY, validità SMA) e conferma la base dati adottata.
+
+#### 2. Analisi del Moat, Qualità del Cash Flow & Trimestrale
+- **Forza del Compounding & Trimestrale:** Evoluzione pluriennale di ricavi, utili e margini (FY allineato), lettura critica dell'ultima trimestrale e verifica se la crescita organica stia accelerando, stabilizzandosi o decelerando.
+- **ROIC, FCF Conversion & Capital Allocation:** Qualità della conversione in cassa, peso di CapEx/debito (\`Net Debt/EBITDA\`), impatto di buyback vs diluizione SBC.
+- **Qualità Durevole vs Rischi di Moat / Multiplo:** Confronto equilibrato tra vantaggi competitivi strutturali e rischi reali prezzati o sottovalutati dal mercato.
+
+#### 3. Valutazione GARP al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità & IRR Implicito
+*Usa \`EPS Normalizzato × P/E Target\` (o \`FCF/azione × P/FCF Target\`), confrontando il multiplo con \`${peHistLines}\` e indicando il rendimento annuo composto implicito (IRR) nello scenario Base.*
+
+| Scenario | Assunzioni Chiave (CAGR EPS/FCF Sostenibile & Margine) | Multiplo Target (P/E o P/FCF) | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
+| :--- | :--- | :--- | :--- | :--- |
+| **Bear Case (De-rating)** | *(decelerazione crescita + compressione multiplo sotto media storica)* | ...x | ${sym} ... | ...% |
+| **Base Case (GARP)** | *(compounding sostenibile + multiplo normalizzato)* | ...x | ${sym} ... | ...% |
+| **Bull Case (Premium)** | *(crescita superiore / tenuta multiplo premium)* | ...x | ${sym} ... | ...% |
+
+#### 4. Contesto Tecnico & Disciplina d'Ingresso
+- Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg: sui Quality Compounder i pullback controllati verso o sotto la SMA 200 rappresentano spesso finestre di accumulo a tranche/PAC, purché la tesi fondamentale e i margini restino intatti.
+- Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto a Beta (${fmtNum(beta, 2)}) e volatilità storica.
+
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Specifica chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} il prezzo rispetta il criterio *Reasonable Price* (rendimento atteso adeguato anche con lieve compressione del multiplo) oppure sconta già perfezione esecutiva.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi netta in 2-3 frasi che integra qualità del moat, prezzo/multiplo e timing tecnico.
+
+#### 6. Verifiche Critiche (Bilancio / Earnings Call) & Disclaimer
+- **3-4 verifiche puntuali** (es. incidenza SBC su FCF e buyback netto reale; split crescita organica vs M&A/cambi; traiettoria CapEx e ROIC incrementale; rischi competitivi/regolatori o esposizione geografica).
+- Breve disclaimer finale (scopo informativo ed educativo, non consulenza finanziaria personalizzata).`;
+}
+
 const DEDICATED_STYLE_PROMPT_BUILDERS = {
   GROWTH: buildGrowthWatchlistPrompt,
   CICLICO: buildCyclicalWatchlistPrompt,
   FINANCIAL_SERVICES: buildFinancialServicesWatchlistPrompt,
-  VALUE: buildValueWatchlistPrompt
+  VALUE: buildValueWatchlistPrompt,
+  DIFENSIVO: buildDefensiveWatchlistPrompt,
+  GARP_QUALITY: buildGarpQualityWatchlistPrompt
 };
 
 /**
@@ -1507,6 +1768,18 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
   } else if (cat === 'DIFENSIVO') {
     if (divYield >= 3.5) { score += 1; valuationReasons.push(`Dividend Yield generoso (${fmtPct(divYield, false)})`); }
     if (effectivePe && effectivePe <= 18) { score += 1; valuationReasons.push(`P/E difensivo ragionevole (${fmtNum(effectivePe, 1)}x)`); }
+  } else if (cat === 'GARP_QUALITY') {
+    if (peg !== null) {
+      if (peg <= 1.35) { score += 2; valuationReasons.push(`PEG GARP favorevole (${fmtNum(peg)}x)`); }
+      else if (peg > 2.2) { score -= 1; valuationReasons.push(`PEG tirato (${fmtNum(peg)}x)`); }
+    }
+    if (effectivePe) {
+      if (effectivePe <= 24) { score += 1; valuationReasons.push(`Multiplo ragionevole per un Compounder (${fmtNum(effectivePe, 1)}x)`); }
+      else if (effectivePe > 38) { score -= 2; valuationReasons.push(`P/E elevato (${fmtNum(effectivePe, 1)}x — rischio compressione multipli)`); }
+    }
+    if (f.freeCashflow && f.netIncome && Number(f.netIncome) > 0 && (Number(f.freeCashflow) / Number(f.netIncome)) >= 0.85) {
+      score += 1; valuationReasons.push('Alta conversione FCF (>85%)');
+    }
     else if (effectivePe && effectivePe > 26) { score -= 2; valuationReasons.push(`Premio eccessivo sul P/E difensivo (${fmtNum(effectivePe, 1)}x)`); }
   }
 

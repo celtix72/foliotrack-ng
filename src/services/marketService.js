@@ -245,13 +245,15 @@ async function fetchUnifiedQuote(ticker, exchange, forcedSource = null) {
 
       // Auto-classify equity style category when applicable (preserving manual overrides)
       try {
-        const savedRow = db.prepare('SELECT id, ticker, name, type, sector, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get(symbol);
+        const savedRow = db.prepare('SELECT id, ticker, name, type, sector, industry, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get(symbol);
         if (savedRow) {
+          const watchRow = db.prepare('SELECT equityCategory, COALESCE(manualOverride, 0) as manualOverride FROM analysis_watchlist WHERE ticker = ?').get(symbol);
+          const isLockedManual = savedRow.equityCategorySource === 'MANUAL' || (watchRow && Number(watchRow.manualOverride) === 1);
           if (!isEquityAssetType(savedRow.type, savedRow.ticker, savedRow.name)) {
             if (savedRow.equityCategory !== null) {
               db.prepare('UPDATE assets SET equityCategory = NULL WHERE id = ?').run(savedRow.id);
             }
-          } else if (savedRow.equityCategorySource !== 'MANUAL' || !savedRow.equityCategory) {
+          } else if (!isLockedManual || !savedRow.equityCategory) {
             let cachedFund = null;
             try {
               const fRow = db.prepare('SELECT data FROM analysis_fundamentals_cache WHERE ticker = ?').get(symbol);
@@ -260,6 +262,9 @@ async function fetchUnifiedQuote(ticker, exchange, forcedSource = null) {
             const resolvedStyle = resolveEffectiveEquityCategory(savedRow, cachedFund);
             if (resolvedStyle.equityCategory && resolvedStyle.equityCategory !== savedRow.equityCategory) {
               db.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO' WHERE id = ?").run(resolvedStyle.equityCategory, savedRow.id);
+            }
+            if (watchRow && Number(watchRow.manualOverride) === 0 && resolvedStyle.equityCategory && resolvedStyle.equityCategory !== watchRow.equityCategory) {
+              db.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 0 WHERE ticker = ?').run(resolvedStyle.equityCategory, symbol);
             }
           }
         }

@@ -97,6 +97,7 @@ router.get('/', async (req, res) => {
         MAX(a.country) as country,
         MAX(a.region) as region,
         MAX(a.sector) as sector,
+        MAX(a.industry) as industry,
         MAX(a.pe) as pe,
         MAX(a.forwardPE) as forwardPE,
         MAX(a.beta) as beta,
@@ -151,6 +152,8 @@ router.get('/', async (req, res) => {
           w.analysisUrl,
           w.notes,
           w.isMonitored,
+          w.equityCategory as watchlistEquityCategory,
+          COALESCE(w.manualOverride, 0) as manualOverride,
           COALESCE(a.name, w.name, w.ticker) as assetName,
           COALESCE(a.type, 'EQUITY') as type,
           COALESCE(a.currentPrice, 0.0) as currentPrice,
@@ -158,6 +161,7 @@ router.get('/', async (req, res) => {
           a.country,
           a.region,
           a.sector,
+          a.industry,
           a.pe,
           a.forwardPE,
           a.beta,
@@ -197,6 +201,7 @@ router.get('/', async (req, res) => {
     const itemsMap = new Map();
 
     const persistAutoCatStmt = db.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO' WHERE ticker = ? AND (equityCategorySource IS NULL OR equityCategorySource != 'MANUAL')");
+    const persistWatchAutoCatStmt = db.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 0 WHERE ticker = ? AND COALESCE(manualOverride, 0) = 0');
 
     // Add portfolio equities
     // Origin is 'OPEN' if remaining position > 0, or 'CLOSE' if historical trades exist but net position is 0
@@ -215,15 +220,22 @@ router.get('/', async (req, res) => {
         name: eq.name,
         type: eq.type || 'EQUITY',
         sector: eq.sector,
+        industry: eq.industry,
         pe: eq.pe,
         forwardPE: eq.forwardPE,
         beta: eq.beta,
         dividendYield: eq.dividendYield,
-        equityCategory: eq.equityCategory,
-        equityCategorySource: eq.equityCategorySource
+        equityCategory: (w && Number(w.manualOverride) === 1 && w.watchlistEquityCategory) ? w.watchlistEquityCategory : eq.equityCategory,
+        equityCategorySource: (w && Number(w.manualOverride) === 1 && w.watchlistEquityCategory) ? 'MANUAL' : eq.equityCategorySource,
+        manualOverride: w ? Number(w.manualOverride) === 1 : false
       }, fund);
-      if (styleInfo.equityCategory && styleInfo.equityCategory !== eq.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
-        try { persistAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
+      if (styleInfo.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
+        if (styleInfo.equityCategory !== eq.equityCategory) {
+          try { persistAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
+        }
+        if (w && Number(w.manualOverride) === 0 && styleInfo.equityCategory !== w.watchlistEquityCategory) {
+          try { persistWatchAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
+        }
       }
 
       itemsMap.set(sym, {
@@ -273,15 +285,22 @@ router.get('/', async (req, res) => {
           name: w.assetName || w.watchlistName || sym,
           type: w.type || 'EQUITY',
           sector: w.sector,
+          industry: w.industry,
           pe: w.pe,
           forwardPE: w.forwardPE,
           beta: w.beta,
           dividendYield: w.dividendYield,
-          equityCategory: w.equityCategory,
-          equityCategorySource: w.equityCategorySource
+          equityCategory: (Number(w.manualOverride) === 1 && w.watchlistEquityCategory) ? w.watchlistEquityCategory : w.equityCategory,
+          equityCategorySource: (Number(w.manualOverride) === 1 && w.watchlistEquityCategory) ? 'MANUAL' : w.equityCategorySource,
+          manualOverride: Number(w.manualOverride) === 1
         }, fund);
-        if (styleInfo.equityCategory && styleInfo.equityCategory !== w.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
-          try { persistAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
+        if (styleInfo.equityCategory && styleInfo.equityCategorySource === 'AUTO') {
+          if (styleInfo.equityCategory !== w.equityCategory) {
+            try { persistAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
+          }
+          if (Number(w.manualOverride) === 0 && styleInfo.equityCategory !== w.watchlistEquityCategory) {
+            try { persistWatchAutoCatStmt.run(styleInfo.equityCategory, sym); } catch {}
+          }
         }
 
         itemsMap.set(sym, {
@@ -391,6 +410,7 @@ router.get('/', async (req, res) => {
         GROWTH: assets.filter(x => x.equityCategory === 'GROWTH').length,
         VALUE: assets.filter(x => x.equityCategory === 'VALUE').length,
         FINANCIAL_SERVICES: assets.filter(x => x.equityCategory === 'FINANCIAL_SERVICES').length,
+        GARP_QUALITY: assets.filter(x => x.equityCategory === 'GARP_QUALITY').length,
         CICLICO: assets.filter(x => x.equityCategory === 'CICLICO').length
       },
       gainers1mCount: assets.filter(x => x.variations['1M'] !== null && x.variations['1M'] > 0).length,
@@ -464,14 +484,20 @@ router.get('/:ticker/fundamentals', async (req, res) => {
 
       // Refine automatic equity style classification using newly fetched fundamentals (unless MANUAL override)
       try {
-        const assetRow = db.prepare('SELECT id, ticker, name, type, sector, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get(ticker);
-        if (assetRow && isEquityAssetType(assetRow.type, assetRow.ticker, assetRow.name) && assetRow.equityCategorySource !== 'MANUAL') {
+        const assetRow = db.prepare('SELECT id, ticker, name, type, sector, industry, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get(ticker);
+        const watchManual = db.prepare('SELECT COALESCE(manualOverride, 0) as manualOverride FROM analysis_watchlist WHERE ticker = ?').get(ticker);
+        const isLockedManual = (assetRow && assetRow.equityCategorySource === 'MANUAL') || (watchManual && Number(watchManual.manualOverride) === 1);
+        if (assetRow && isEquityAssetType(assetRow.type, assetRow.ticker, assetRow.name) && !isLockedManual) {
           const nextSector = (liveFundamentals.sector && liveFundamentals.sector !== 'N/D')
             ? yahooFinance.normalizeGicsSector(liveFundamentals.sector, liveFundamentals.industry)
             : assetRow.sector;
+          const nextIndustry = (liveFundamentals.industry && liveFundamentals.industry !== 'N/D')
+            ? liveFundamentals.industry
+            : assetRow.industry;
           const styleInfo = resolveEffectiveEquityCategory({
             ...assetRow,
             sector: nextSector,
+            industry: nextIndustry,
             pe: liveFundamentals.trailingPE ?? assetRow.pe,
             forwardPE: liveFundamentals.forwardPE ?? assetRow.forwardPE,
             beta: liveFundamentals.beta ?? assetRow.beta,
@@ -480,6 +506,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
           db.prepare(`
             UPDATE assets
             SET sector = COALESCE(?, sector),
+                industry = COALESCE(?, industry),
                 beta = COALESCE(?, beta),
                 equityCategory = COALESCE(?, equityCategory),
                 equityCategorySource = 'AUTO',
@@ -487,10 +514,14 @@ router.get('/:ticker/fundamentals', async (req, res) => {
             WHERE id = ?
           `).run(
             (nextSector && nextSector !== 'Unclassified') ? nextSector : null,
+            nextIndustry || null,
             liveFundamentals.beta ?? null,
             styleInfo.equityCategory,
             assetRow.id
           );
+          if (styleInfo.equityCategory) {
+            db.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 0 WHERE ticker = ? AND COALESCE(manualOverride, 0) = 0').run(styleInfo.equityCategory, ticker);
+          }
         }
       } catch {}
 
@@ -619,10 +650,10 @@ router.post('/watchlist', async (req, res) => {
     if (equityCategory !== undefined && equityCategory !== null && String(equityCategory).trim() !== '' && String(equityCategory).trim().toUpperCase() !== 'AUTO') {
       const normCat = normalizeEquityStyleCategory(equityCategory);
       if (!normCat) {
-        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, CICLICO, AUTO.' });
+        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, GARP_QUALITY, CICLICO, AUTO.' });
       }
       if (!isEquity) {
-        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Financial Services/Ciclico è consentita solo per asset azionari.' });
+        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Financial Services/GARP Quality/Ciclico è consentita solo per asset azionari.' });
       }
       db.prepare(`
         UPDATE assets
@@ -662,8 +693,8 @@ router.post('/watchlist', async (req, res) => {
     const cleanNotes = (notes && typeof notes === 'string' && notes.trim()) ? notes.trim() : null;
 
     db.prepare(`
-      INSERT INTO analysis_watchlist (ticker, name, stopLoss, takeProfit, alertType, alertPrice, alertBaselinePrice, analysisUrl, notes, isMonitored, updatedAt)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
+      INSERT INTO analysis_watchlist (ticker, name, stopLoss, takeProfit, alertType, alertPrice, alertBaselinePrice, analysisUrl, notes, equityCategory, manualOverride, isMonitored, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, datetime('now'))
       ON CONFLICT(ticker) DO UPDATE SET
         name = COALESCE(excluded.name, analysis_watchlist.name),
         stopLoss = excluded.stopLoss,
@@ -673,6 +704,8 @@ router.post('/watchlist', async (req, res) => {
         alertBaselinePrice = excluded.alertBaselinePrice,
         analysisUrl = COALESCE(excluded.analysisUrl, analysis_watchlist.analysisUrl),
         notes = COALESCE(excluded.notes, analysis_watchlist.notes),
+        equityCategory = COALESCE(excluded.equityCategory, analysis_watchlist.equityCategory),
+        manualOverride = excluded.manualOverride,
         isMonitored = 1,
         updatedAt = datetime('now')
     `).run(
@@ -684,7 +717,9 @@ router.post('/watchlist', async (req, res) => {
       parsed.alertPrice,
       parsed.alertBaselinePrice,
       parsed.analysisUrl !== undefined ? parsed.analysisUrl : null,
-      cleanNotes
+      cleanNotes,
+      resolvedStyle.equityCategory || null,
+      resolvedStyle.equityCategorySource === 'MANUAL' ? 1 : 0
     );
 
     if (parsed.alertType && parsed.alertPrice > 0) {
@@ -906,7 +941,7 @@ router.put('/:ticker/category', (req, res) => {
   const rawCat = req.body?.equityCategory !== undefined ? req.body.equityCategory : req.body?.category;
   const rawUpper = rawCat === null || rawCat === undefined ? '' : String(rawCat).trim().toUpperCase();
   if (!rawUpper) {
-    return res.status(400).json({ success: false, error: 'Categoria obbligatoria (DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, CICLICO o AUTO).' });
+    return res.status(400).json({ success: false, error: 'Categoria obbligatoria (DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, GARP_QUALITY, CICLICO o AUTO).' });
   }
 
   try {
@@ -927,7 +962,7 @@ router.put('/:ticker/category', (req, res) => {
     if (!isEquityAssetType(asset.type, asset.ticker, asset.name)) {
       return res.status(400).json({
         success: false,
-        error: 'La categorizzazione Difensivo/Growth/Value/Financial Services/Ciclico è consentita solo per asset azionari.'
+        error: 'La categorizzazione Difensivo/Growth/Value/Financial Services/GARP Quality/Ciclico è consentita solo per asset azionari.'
       });
     }
 
@@ -950,7 +985,7 @@ router.put('/:ticker/category', (req, res) => {
       if (!normCat) {
         return res.status(400).json({
           success: false,
-          error: 'Categoria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, CICLICO, AUTO.'
+          error: 'Categoria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, GARP_QUALITY, CICLICO, AUTO.'
         });
       }
       nextCat = normCat;
@@ -966,11 +1001,22 @@ router.put('/:ticker/category', (req, res) => {
       WHERE ticker = ?
     `).run(nextCat, nextSource, ticker);
 
+    try {
+      db.prepare(`
+        UPDATE analysis_watchlist
+        SET equityCategory = ?,
+            manualOverride = ?,
+            updatedAt = datetime('now')
+        WHERE ticker = ?
+      `).run(nextCat, nextSource === 'MANUAL' ? 1 : 0, ticker);
+    } catch {}
+
     return res.json({
       success: true,
       ticker,
       equityCategory: nextCat,
       equityCategorySource: nextSource,
+      manualOverride: nextSource === 'MANUAL',
       equityCategoryReason: nextReason
     });
   } catch (err) {

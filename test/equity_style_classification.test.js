@@ -14,6 +14,8 @@ const { initDb, closeDb, getDb } = require('../src/db');
 const app = require('../src/app');
 const {
   EQUITY_STYLE_CATEGORIES,
+  normalizePercentageTo100,
+  buildNormalizedStockSnapshot,
   normalizeEquityStyleCategory,
   isEquityAssetType,
   classifyEquityStyleCategory,
@@ -69,14 +71,16 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     }
   });
 
-  test('Unit: classifyEquityStyleCategory auto-classifies equities into DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, CICLICO and returns null for non-equities', () => {
-    assert.deepEqual(EQUITY_STYLE_CATEGORIES, ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO']);
+  test('Unit: classifyEquityStyleCategory auto-classifies equities into DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, GARP_QUALITY, CICLICO and returns null for non-equities', () => {
+    assert.deepEqual(EQUITY_STYLE_CATEGORIES, ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'GARP_QUALITY', 'CICLICO']);
     assert.equal(normalizeEquityStyleCategory('difensivi'), 'DIFENSIVO');
     assert.equal(normalizeEquityStyleCategory('Ciclici'), 'CICLICO');
     assert.equal(normalizeEquityStyleCategory('growth'), 'GROWTH');
     assert.equal(normalizeEquityStyleCategory('value'), 'VALUE');
     assert.equal(normalizeEquityStyleCategory('Financial Services'), 'FINANCIAL_SERVICES');
     assert.equal(normalizeEquityStyleCategory('banche'), 'FINANCIAL_SERVICES');
+    assert.equal(normalizeEquityStyleCategory('GARP / Quality Compounder'), 'GARP_QUALITY');
+    assert.equal(normalizeEquityStyleCategory('garp'), 'GARP_QUALITY');
     assert.equal(normalizeEquityStyleCategory('UNKNOWN'), null);
 
     // Equities: Difensivo vs Financial Services vs Value vs Growth vs Ciclico
@@ -92,11 +96,95 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     for (const fin of [
       { type: 'EQUITY', ticker: 'ISP.MI', name: 'Intesa Sanpaolo', sector: 'Financials', industry: 'Banks - Regional', pe: 8.5, priceToBook: 1.0, dividendYield: 6.5 },
       { type: 'EQUITY', ticker: 'JPM', name: 'JPMorgan Chase & Co.', sector: 'Financial Services', industry: 'Banks - Diversified', pe: 12.0, priceToBook: 1.8, dividendYield: 2.3 },
-      { type: 'EQUITY', ticker: 'G.MI', name: 'Assicurazioni Generali', sector: 'Financial Services', industry: 'Insurance - Diversified', pe: 11.2, dividendYield: 4.9 },
-      { type: 'EQUITY', ticker: 'PYPL', name: 'PayPal Holdings', sector: 'Financial Services', industry: 'Credit Services', pe: 14.5 }
+      { type: 'EQUITY', ticker: 'G.MI', name: 'Assicurazioni Generali', sector: 'Financial Services', industry: 'Insurance - Diversified', pe: 11.2, dividendYield: 4.9 }
     ]) {
       assert.equal(classifyEquityStyleCategory(fin).category, 'FINANCIAL_SERVICES', `${fin.ticker} must classify as FINANCIAL_SERVICES`);
     }
+
+    // Corporate fintech (e.g. PayPal Credit Services) passes Step 2 to corporate scoring
+    assert.equal(classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'PYPL',
+      name: 'PayPal Holdings',
+      sector: 'Financial Services',
+      industry: 'Credit Services',
+      pe: 14.5
+    }).category, 'VALUE');
+
+    // Quality Compounder / GARP quantitative scoring works identically with Yahoo decimals (0.1469) or Finviz 0-100 scale (14.69)
+    assert.equal(normalizePercentageTo100(0.1469, { kind: 'ratio' }), 14.69);
+    assert.equal(normalizePercentageTo100(14.69, { kind: 'ratio' }), 14.69);
+    assert.equal(normalizePercentageTo100(0.1469, { kind: 'profitability_auto' }), 14.69);
+    assert.equal(normalizePercentageTo100(14.69, { kind: 'profitability_auto' }), 14.69);
+    const normSnap = buildNormalizedStockSnapshot({
+      ticker: 'ACN',
+      sector: 'Technology',
+      industry: 'Information Technology Services',
+      forwardPE: 25,
+      returnOnEquity: 0.285,
+      roe: 0.285,
+      operatingMargin: 0.22,
+      grossMargins: 0.48
+    });
+    assert.equal(normSnap.roe, 28.5);
+    assert.equal(normSnap.operatingMargin, 22);
+    assert.equal(normSnap.grossMargin, 48);
+
+    // Waterfall Overrides & Quality Compounders -> GARP_QUALITY
+    for (const garp of [
+      { type: 'EQUITY', ticker: 'V', name: 'Visa Inc.', sector: 'Financial Services', industry: 'Credit Services', pe: 26.5, pegRatio: 1.5 },
+      { type: 'EQUITY', ticker: 'RACE.MI', name: 'Ferrari N.V.', sector: 'Consumer Cyclical', industry: 'Auto Manufacturers', pe: 42.0, beta: 1.05 },
+      { type: 'EQUITY', ticker: 'COST', name: 'Costco Wholesale', sector: 'Consumer Defensive', industry: 'Discount Stores', peForward: 31.0, revGrowthYoY: 14.0, operatingMargin: 21.0 },
+      { type: 'EQUITY', ticker: 'ACN', name: 'Accenture plc', sector: 'Technology', industry: 'Information Technology Services', peForward: 25.0, roic: 26.0, operatingMargin: 22.0, grossMargin: 48.0, fcf: 9e9, netIncome: 8.5e9 }
+    ]) {
+      assert.equal(classifyEquityStyleCategory(garp).category, 'GARP_QUALITY', `${garp.ticker} must classify as GARP_QUALITY`);
+    }
+
+    // REIT -> DIFENSIVO with FFO/AFFO warning flag
+    const reitRes = classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'O',
+      name: 'Realty Income',
+      sector: 'Real Estate',
+      industry: 'REIT - Retail',
+      dividendYield: 5.5
+    });
+    assert.equal(reitRes.category, 'DIFENSIVO');
+    assert.ok(reitRes.flags.includes('is_reit_use_ffo_warning'));
+
+    // Defensive with excessive debt (non-utility) -> downgraded to VALUE
+    const levPharma = classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'TEVA',
+      name: 'Teva Pharmaceutical',
+      sector: 'Healthcare',
+      industry: 'Drug Manufacturers - Specialty & Generic',
+      netDebtEbitda: 6.2
+    });
+    assert.equal(levPharma.category, 'VALUE');
+    assert.ok(levPharma.flags.includes('high_leverage_downgraded_from_defensive'));
+
+    // Pure Growth: Biotech, Pre-profit / recent IPO, and hyper-growth
+    assert.equal(classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'MRNA',
+      name: 'Moderna',
+      sector: 'Healthcare',
+      industry: 'Biotechnology'
+    }).category, 'GROWTH');
+
+    const ipoGrowth = classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'NEWCO',
+      name: 'New Tech Corp',
+      sector: 'Technology',
+      industry: 'Software - Application',
+      epsForward: -0.8,
+      ps: 15.0,
+      numSessions: 32
+    });
+    assert.equal(ipoGrowth.category, 'GROWTH');
+    assert.ok(ipoGrowth.flags.includes('recent_ipo'));
 
     assert.equal(classifyEquityStyleCategory({
       type: 'EQUITY',
@@ -106,7 +194,8 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
       industry: 'Oil & Gas Integrated',
       pe: 8.2,
       priceToBook: 1.1,
-      dividendYield: 6.3
+      dividendYield: 6.3,
+      beta: 0.92
     }).category, 'VALUE');
 
     // Pure Growth software/tech vs Cyclical semiconductors (STM.MI, MU, NVDA, AMD.DE, 1ASML.MI)
@@ -185,7 +274,7 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     });
     assert.equal(taxRes.status, 200);
     const taxData = await taxRes.json();
-    assert.deepEqual(taxData.taxonomy.equityCategories, ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO']);
+    assert.deepEqual(taxData.taxonomy.equityCategories, ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'GARP_QUALITY', 'CICLICO']);
 
     // 2. Create Equities + Non-Equity assets directly via /api/assets
     const createAsset = async (payload) => {
@@ -325,6 +414,52 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     const db = getDb();
     assert.equal(db.prepare('SELECT equityCategory FROM assets WHERE ticker = ?').get('VWCE.DE').equityCategory, null);
     assert.equal(db.prepare('SELECT equityCategory FROM assets WHERE ticker = ?').get('MSFT').equityCategory, 'GROWTH');
+
+    // 9. Watchlist persistence & manualOverride guard against subsequent refresh (e.g. NVDA AUTO CICLICO -> MANUAL GROWTH)
+    const nvdaAddRes = await fetch(`${baseUrl}/api/analysis/watchlist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ ticker: 'NVDA', name: 'NVIDIA Corporation' })
+    });
+    assert.equal(nvdaAddRes.status, 201);
+    let nvdaWatch = db.prepare('SELECT equityCategory, manualOverride FROM analysis_watchlist WHERE ticker = ?').get('NVDA');
+    assert.equal(nvdaWatch.equityCategory, 'CICLICO');
+    assert.equal(nvdaWatch.manualOverride, 0);
+
+    const nvdaForcePut = await fetch(`${baseUrl}/api/analysis/NVDA/category`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ equityCategory: 'GROWTH' })
+    });
+    assert.equal(nvdaForcePut.status, 200);
+    const nvdaForceData = await nvdaForcePut.json();
+    assert.equal(nvdaForceData.manualOverride, true);
+    assert.equal(nvdaForceData.equityCategory, 'GROWTH');
+
+    nvdaWatch = db.prepare('SELECT equityCategory, manualOverride FROM analysis_watchlist WHERE ticker = ?').get('NVDA');
+    assert.equal(nvdaWatch.equityCategory, 'GROWTH');
+    assert.equal(nvdaWatch.manualOverride, 1);
+
+    // Subsequent GET /api/analysis refresh must preserve MANUAL override (GROWTH) instead of reverting to CICLICO
+    const refreshRes = await fetch(`${baseUrl}/api/analysis`, { headers: { Authorization: `Bearer ${authToken}` } });
+    const refreshData = await refreshRes.json();
+    const nvdaItem = refreshData.assets.find(x => x.ticker === 'NVDA');
+    assert.equal(nvdaItem.equityCategory, 'GROWTH');
+    assert.equal(nvdaItem.equityCategorySource, 'MANUAL');
+
+    // Resetting NVDA back to AUTO clears manualOverride=0 and reverts to CICLICO
+    const nvdaResetPut = await fetch(`${baseUrl}/api/analysis/NVDA/category`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ equityCategory: 'AUTO' })
+    });
+    assert.equal(nvdaResetPut.status, 200);
+    const nvdaResetData = await nvdaResetPut.json();
+    assert.equal(nvdaResetData.manualOverride, false);
+    assert.equal(nvdaResetData.equityCategory, 'CICLICO');
+    nvdaWatch = db.prepare('SELECT equityCategory, manualOverride FROM analysis_watchlist WHERE ticker = ?').get('NVDA');
+    assert.equal(nvdaWatch.equityCategory, 'CICLICO');
+    assert.equal(nvdaWatch.manualOverride, 0);
   });
 
   test('Frontend views & scripts expose category filters, selectors, and equity-only guards', () => {
@@ -334,7 +469,7 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     const detailHtml = fs.readFileSync(path.join(__dirname, '../private_views/portfolio_detail.html'), 'utf8');
     const drawerJs = fs.readFileSync(path.join(__dirname, '../public/asset_drawer.js'), 'utf8');
 
-    for (const cat of ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO']) {
+    for (const cat of ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'GARP_QUALITY', 'CICLICO']) {
       assert.ok(analysisHtml.includes(cat), `Desktop analysis.html missing ${cat}`);
       assert.ok(analysisMobileHtml.includes(cat), `Mobile analysis_mobile.html missing ${cat}`);
       assert.ok(analysisJs.includes(cat), `analysis.js missing ${cat}`);
@@ -348,7 +483,7 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     assert.ok(drawerJs.includes('drawerEquityCategorySelect'), 'Category editing must be available inside portfolio asset detail drawer');
   });
 
-  test('Legacy DB startup migration expands assets CHECK constraint to allow FINANCIAL_SERVICES and re-classifies AUTO banks', () => {
+  test('Legacy DB startup migration expands assets CHECK constraint to allow FINANCIAL_SERVICES & GARP_QUALITY and re-classifies AUTO stocks', () => {
     const Database = require('better-sqlite3');
     const LEGACY_DB = path.join(__dirname, 'test_legacy_assets_finserv.db');
     for (const f of [LEGACY_DB, `${LEGACY_DB}-wal`, `${LEGACY_DB}-shm`]) {
@@ -371,21 +506,26 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
           dividendYield REAL DEFAULT 0.0,
           sector TEXT,
           industry TEXT DEFAULT NULL,
-          equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO')),
+          equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO')),
           equityCategorySource TEXT NOT NULL DEFAULT 'AUTO' CHECK(equityCategorySource IN ('AUTO', 'MANUAL')),
           dataSource TEXT DEFAULT 'YAHOO',
           updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
         );
         INSERT INTO assets (ticker, name, type, sector, industry, pe, dividendYield, equityCategory, equityCategorySource)
         VALUES ('UCG.MI', 'UniCredit S.p.A.', 'EQUITY', 'Financials', 'Banks - Regional', 7.5, 5.2, 'VALUE', 'AUTO');
+        INSERT INTO assets (ticker, name, type, sector, industry, pe, dividendYield, equityCategory, equityCategorySource)
+        VALUES ('V', 'Visa Inc.', 'EQUITY', 'Financial Services', 'Credit Services', 26.5, 0.8, 'FINANCIAL_SERVICES', 'AUTO');
       `);
       raw.close();
 
       closeDb();
       const upgraded = initDb(LEGACY_DB);
-      const row = upgraded.prepare("SELECT equityCategory, equityCategorySource FROM assets WHERE ticker = 'UCG.MI'").get();
-      assert.equal(row.equityCategory, 'FINANCIAL_SERVICES');
-      assert.equal(row.equityCategorySource, 'AUTO');
+      const ucg = upgraded.prepare("SELECT equityCategory, equityCategorySource FROM assets WHERE ticker = 'UCG.MI'").get();
+      assert.equal(ucg.equityCategory, 'FINANCIAL_SERVICES');
+      assert.equal(ucg.equityCategorySource, 'AUTO');
+      const visa = upgraded.prepare("SELECT equityCategory, equityCategorySource FROM assets WHERE ticker = 'V'").get();
+      assert.equal(visa.equityCategory, 'GARP_QUALITY');
+      assert.equal(visa.equityCategorySource, 'AUTO');
     } finally {
       closeDb();
       initDb(TEST_DB);

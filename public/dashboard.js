@@ -2090,11 +2090,14 @@
                             GROWTH: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30',
                             VALUE: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
                             FINANCIAL_SERVICES: 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30',
+                            GARP_QUALITY: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/30',
                             CICLICO: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30'
                           }[h.equityCategory] || 'bg-gray-100 text-gray-500 border-gray-300';
                           const lbl = h.equityCategory === 'FINANCIAL_SERVICES'
                             ? 'Financial'
-                            : (h.equityCategory.charAt(0) + h.equityCategory.slice(1).toLowerCase());
+                            : (h.equityCategory === 'GARP_QUALITY'
+                              ? 'GARP'
+                              : (h.equityCategory.charAt(0) + h.equityCategory.slice(1).toLowerCase()));
                           return `<span class="text-[9px] font-mono px-1.5 py-0.5 rounded font-bold border ${m}" title="Categoria azionaria: ${lbl}">${lbl}</span>`;
                         })() : ''}
                         ${isNonEur ? `<span class="text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${isUSD ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20'}">${curr}</span>` : ''}
