@@ -420,8 +420,6 @@ Ottimi margini.
       'archiveSearchInput',
       'archiveVerdictFilter',
       'viewerReportVerdictBadge',
-      'tabAiPortfolio',
-      'tabAiAsset',
       'assetWatchlistPanelSection',
       'portfolioPromptChipsSection',
       'portfolioScorecardSection',
@@ -435,6 +433,10 @@ Ottimi margini.
     ]) {
       assert.ok(deskHtml.includes(id), `Desktop ai_advisor.html missing ${id}`);
       assert.ok(mobHtml.includes(id), `Mobile ai_advisor_mobile.html missing ${id}`);
+    }
+    for (const removedId of ['tabAiPortfolio', 'tabAiAsset', 'geminiKeyModalBtn', 'geminiStatusLabel']) {
+      assert.ok(!deskHtml.includes(removedId), `Desktop ai_advisor.html should not contain ${removedId}`);
+      assert.ok(!mobHtml.includes(removedId), `Mobile ai_advisor_mobile.html should not contain ${removedId}`);
     }
     assert.ok(deskHtml.includes('gemini-flash-latest'));
     assert.ok(mobHtml.includes('gemini-flash-latest'));
@@ -457,6 +459,7 @@ Ottimi margini.
     assert.ok(aiJs.includes('recallStockAnalysisIntoChat'));
     assert.ok(aiJs.includes('resolveAiAdvisorSectionMode'));
     assert.ok(aiJs.includes('applyAiAdvisorSectionLayout'));
+    assert.ok(aiJs.includes("'reportPortfolioSelect'") && aiJs.includes("'chatModelSelect'"));
     assert.ok(aiJs.includes('openAiConsole') && aiJs.includes('setAiConsoleOutput'));
   });
 

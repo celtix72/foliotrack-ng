@@ -25,7 +25,14 @@
     const mode = forcedMode || resolveAiAdvisorSectionMode();
     const isAsset = mode === 'asset';
 
-    const portfolioOnlyIds = ['portfolioPromptChipsSection', 'portfolioScorecardSection'];
+    const portfolioOnlyIds = [
+      'portfolioPromptChipsSection',
+      'portfolioScorecardSection',
+      'reportPortfolioSelect',
+      'chatModelSelect',
+      'btnSaveCustomPrompt',
+      'chatActivePortfolioLabel'
+    ];
     const assetOnlyIds = ['assetWatchlistPanelSection', 'stockAnalysesHistorySection'];
     portfolioOnlyIds.forEach(id => {
       document.getElementById(id)?.classList.toggle('hidden', isAsset);
@@ -39,29 +46,33 @@
     if (titleEl) titleEl.textContent = isAsset ? 'AI Advisor Asset' : 'AI Advisor Portafoglio';
     if (subEl) {
       subEl.textContent = isAsset
-        ? 'Analisi fondamentale e operativa dei singoli titoli in Watchlist e Portafoglio'
-        : 'Analisi quantitativa e qualitativa dell\'asset allocation con intelligenza artificiale';
+        ? 'Analisi fondamentale dei singoli titoli in Watchlist e Portafoglio'
+        : 'Analisi quantitativa e qualitativa dell\'asset allocation con AI';
     }
 
-    const tabP = document.getElementById('tabAiPortfolio');
-    const tabA = document.getElementById('tabAiAsset');
-    if (tabP && tabA) {
-      const isMob = tabP.textContent.trim() === '🤖 Portafoglio';
-      const activeCls = isMob
-        ? 'text-center py-1.5 rounded-lg font-semibold bg-emerald-600 text-white shadow-sm'
-        : 'px-3.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition flex items-center space-x-1.5 bg-emerald-600 text-white shadow-sm';
-      const idleCls = isMob
-        ? 'text-center py-1.5 rounded-lg font-semibold text-gray-600 dark:text-gray-300'
-        : 'px-3.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition flex items-center space-x-1.5 text-gray-600 dark:text-gray-300 hover:bg-white/60 dark:hover:bg-white/5';
-      tabP.className = isAsset ? idleCls : activeCls;
-      tabA.className = isAsset ? activeCls : idleCls;
+    const cardTitle = document.getElementById('aiCardTitle');
+    const cardSub = document.getElementById('aiCardSubtitle');
+    if (cardTitle) cardTitle.textContent = isAsset ? 'Analisi & Approfondimento Titolo' : 'Chat & Prompt sul Portafoglio';
+    if (cardSub) {
+      cardSub.textContent = isAsset
+        ? 'Prompt automatico per stile, esecuzione in console, coda schedulata e follow-up'
+        : 'Domande personalizzate e report con contesto portafoglio in tempo reale';
+    }
+
+    const welcomeBanner = document.getElementById('chatWelcomeBanner');
+    if (welcomeBanner) {
+      welcomeBanner.innerHTML = isAsset
+        ? `<span class="font-bold text-emerald-600 dark:text-emerald-400 block">🔎 Analisi Titoli pronta</span>
+           <p class="text-gray-600 dark:text-gray-300 leading-relaxed">Seleziona un titolo dalla Watchlist sopra e clicca <strong>Analizza Titolo</strong> per vedere l'output nella mini-console e qui sotto, oppure usa l'input per domande di approfondimento.</p>`
+        : `<span class="font-bold text-emerald-600 dark:text-emerald-400 block">✦ AI Advisor Portafoglio pronto</span>
+           <p class="text-gray-600 dark:text-gray-300 leading-relaxed">Seleziona un suggerimento rapido o scrivi una domanda: i dati del portafoglio (pesi %, liquidità, P&amp;L e settori) vengono allegati automaticamente.</p>`;
     }
 
     const promptInput = document.getElementById('aiPromptInput');
     if (promptInput) {
       promptInput.placeholder = isAsset
         ? 'Fai una domanda di approfondimento sul titolo analizzato...'
-        : 'Fai una domanda sul tuo portafoglio o seleziona un suggerimento in alto per visualizzarlo, modificarlo e salvarlo...';
+        : 'Fai una domanda sul tuo portafoglio o seleziona un suggerimento in alto...';
     }
 
     return mode;
@@ -1006,6 +1017,15 @@
   }
 
   function resolveSelectedChatModelAndProvider() {
+    if (resolveAiAdvisorSectionMode() === 'asset') {
+      const stockLlm = getSelectedStockLlm(false);
+      return {
+        model: stockLlm.model || 'gemini-flash-latest',
+        provider: stockLlm.provider || 'gemini',
+        modelDisplayName: stockLlm.model || 'gemini-flash-latest'
+      };
+    }
+
     const modelSelect = document.getElementById('chatModelSelect');
     const model = modelSelect ? modelSelect.value : 'gemini-flash-latest';
     const selectedOpt = modelSelect?.selectedOptions?.[0];

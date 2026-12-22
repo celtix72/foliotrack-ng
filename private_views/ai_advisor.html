@@ -18,17 +18,13 @@
   <div class="flex-1 flex flex-col min-w-0 overflow-y-auto">
     <div id="live-ticker-container" class="no-print"></div>
 
-    <header class="px-8 pt-8 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 max-w-7xl mx-auto w-full">
+    <header class="px-8 pt-5 pb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 max-w-7xl mx-auto w-full">
       <div>
-        <h1 id="aiPageMainTitle" class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">AI Advisor Portafoglio</h1>
-        <p id="aiPageMainSubtitle" class="text-xs font-mono text-gray-500 dark:text-gray-400 mt-1">Analisi quantitativa e qualitativa dell'asset allocation con intelligenza artificiale</p>
+        <h1 id="aiPageMainTitle" class="text-xl font-bold tracking-tight text-gray-900 dark:text-white">AI Advisor Portafoglio</h1>
+        <p id="aiPageMainSubtitle" class="text-xs font-mono text-gray-500 dark:text-gray-400 mt-0.5">Analisi quantitativa e qualitativa dell'asset allocation con intelligenza artificiale</p>
       </div>
 
-      <div class="flex items-center space-x-3 no-print">
-        <a href="/settings#ai" id="geminiKeyModalBtn" class="btn-pill px-3 py-1.5 bg-gray-100 dark:bg-white/5 hover:bg-gray-200 dark:hover:bg-white/10 text-xs font-mono flex items-center space-x-1.5 transition border border-gray-200/50 dark:border-white/10" title="Configura Chiavi API (Gemini, NVIDIA Nemotron, OpenAI, Tavily) in Impostazioni">
-          <span id="geminiStatusDot" class="w-2 h-2 rounded-full bg-amber-500"></span>
-          <span id="geminiStatusLabel">Chiavi AI & Modelli</span>
-        </a>
+      <div class="flex items-center space-x-2.5 no-print">
         <select id="reportPortfolioSelect" class="px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
           <option value="all">Tutti i Portafogli (Aggregato)</option>
         </select>
@@ -39,38 +35,21 @@
       </div>
     </header>
 
-    <!-- AI Advisor Section Switcher (Portafoglio vs Asset) -->
-    <div class="px-8 pb-4 max-w-7xl mx-auto w-full no-print">
-      <div class="inline-flex p-1 rounded-2xl bg-gray-100/80 dark:bg-white/[0.04] border border-gray-200/70 dark:border-white/10 gap-1">
-        <a href="/ai-advisor" id="tabAiPortfolio" data-ai-tab="portfolio" class="px-3.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition flex items-center space-x-1.5 bg-emerald-600 text-white shadow-sm">
-          <span>🤖</span>
-          <span>AI Advisor Portafoglio</span>
-        </a>
-        <a href="/ai-advisor-asset" id="tabAiAsset" data-ai-tab="asset" class="px-3.5 py-1.5 rounded-xl text-xs font-mono font-semibold transition flex items-center space-x-1.5 text-gray-600 dark:text-gray-300 hover:bg-white/60 dark:hover:bg-white/5">
-          <span>🔎</span>
-          <span>AI Advisor Asset</span>
-        </a>
-      </div>
-    </div>
-
-    <main class="flex-1 px-8 pb-16 space-y-8 max-w-7xl mx-auto w-full">
+    <main class="flex-1 px-8 pb-10 space-y-4 max-w-7xl mx-auto w-full">
 
       <!-- ========================================== -->
-      <!-- SECTION 1: GEMINI PRO INTERACTIVE CHAT     -->
+      <!-- SECTION 1: INTERACTIVE AI / STOCK ANALYSIS -->
       <!-- ========================================== -->
-      <section class="space-y-4">
-        <div class="signature-card p-6 space-y-5">
-          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-gray-100 dark:border-white/5 pb-4 gap-3">
-            <div class="flex items-center space-x-3">
-              <div class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-white shadow-md shadow-emerald-500/20 text-lg font-bold">
+      <section class="space-y-3">
+        <div class="signature-card p-5 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-gray-100 dark:border-white/5 pb-3 gap-2.5">
+            <div class="flex items-center space-x-2.5">
+              <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-400 flex items-center justify-center text-white shadow-sm shadow-emerald-500/20 text-sm font-bold shrink-0">
                 ✦
               </div>
               <div>
-                <div class="flex items-center space-x-2">
-                  <h2 class="text-base font-bold text-gray-900 dark:text-white">Chat & Prompt Personalizzato con AI Advisor</h2>
-                  <span class="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">Live AI</span>
-                </div>
-                <p class="text-xs text-gray-500 font-mono">Fai qualsiasi domanda o analisi sul tuo portafoglio a Gemini, OpenRouter, NVIDIA Nemotron o OpenAI</p>
+                <h2 id="aiCardTitle" class="text-sm font-bold text-gray-900 dark:text-white">Chat & Prompt sul Portafoglio</h2>
+                <p id="aiCardSubtitle" class="text-[11px] text-gray-500 font-mono">Domande personalizzate e report con contesto portafoglio in tempo reale</p>
               </div>
             </div>
 
@@ -691,7 +670,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261222_02"></script>
+  <script src="/ai_reports.js?v=20261222_03"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

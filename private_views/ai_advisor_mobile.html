@@ -20,45 +20,31 @@
 <body class="signature-bg h-full flex flex-col overflow-x-hidden text-gray-900 dark:text-gray-100 transition-colors duration-200 pb-24">
 
   <!-- Mobile Top Header Bar -->
-  <header class="px-4 py-3 bg-white/80 dark:bg-[#121214]/80 backdrop-blur-md sticky top-0 z-30 border-b border-gray-200/50 dark:border-white/5 flex items-center justify-between">
-    <div>
-      <h1 class="text-base font-bold text-gray-900 dark:text-white flex items-center space-x-1.5">
-        <span id="aiPageMainTitle">AI Advisor Portafoglio</span>
-        <a href="/settings?tab=ai" id="geminiKeyModalBtn" class="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded-full text-[9px] font-mono bg-gray-100 dark:bg-white/10 text-gray-600 dark:text-gray-300">
-          <span id="geminiStatusDot" class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-          <span id="geminiStatusLabel">Chiavi AI</span>
-        </a>
-      </h1>
-      <span id="aiPageMainSubtitle" class="text-[10px] font-mono text-gray-400">Analisi Portafoglio</span>
+  <header class="px-3 py-2.5 bg-white/80 dark:bg-[#121214]/80 backdrop-blur-md sticky top-0 z-30 border-b border-gray-200/50 dark:border-white/5 flex items-center justify-between gap-2">
+    <div class="min-w-0">
+      <h1 id="aiPageMainTitle" class="text-sm font-bold text-gray-900 dark:text-white truncate">AI Advisor Portafoglio</h1>
+      <span id="aiPageMainSubtitle" class="text-[10px] font-mono text-gray-400 block truncate">Analisi Portafoglio</span>
     </div>
-    <select id="reportPortfolioSelect" class="px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono">
+    <select id="reportPortfolioSelect" class="px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono shrink-0">
       <option value="all">Tutti i portafogli</option>
     </select>
   </header>
 
   <div id="live-ticker-container"></div>
 
-  <!-- Mobile Section Switcher (Portafoglio vs Asset) -->
-  <div class="px-2 pt-2">
-    <div class="grid grid-cols-2 gap-1 p-1 rounded-xl bg-gray-100/80 dark:bg-white/[0.04] border border-gray-200/60 dark:border-white/10 text-[11px] font-mono">
-      <a href="/ai-advisor" id="tabAiPortfolio" data-ai-tab="portfolio" class="text-center py-1.5 rounded-lg font-semibold bg-emerald-600 text-white shadow-sm">🤖 Portafoglio</a>
-      <a href="/ai-advisor-asset" id="tabAiAsset" data-ai-tab="asset" class="text-center py-1.5 rounded-lg font-semibold text-gray-600 dark:text-gray-300">🔎 Asset</a>
-    </div>
-  </div>
-
   <!-- Mobile Main Content -->
-  <main class="flex-1 px-2 py-2 space-y-3">
+  <main class="flex-1 px-2 py-2 space-y-2.5">
 
     <!-- ========================================== -->
-    <!-- SECTION 1: GEMINI PRO MOBILE CHAT          -->
+    <!-- SECTION 1: INTERACTIVE AI / STOCK ANALYSIS -->
     <!-- ========================================== -->
-    <div class="signature-card p-3 space-y-3">
-      <div class="flex items-center justify-between border-b border-gray-100 dark:border-white/5 pb-2">
-        <div class="flex items-center space-x-2">
-          <span class="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center text-xs font-bold shadow-sm shadow-emerald-500/20">✦</span>
-          <div>
-            <h2 class="text-xs font-bold text-gray-900 dark:text-white">Chat con AI Advisor</h2>
-            <p class="text-[9px] font-mono text-gray-400">Analisi personalizzata live</p>
+    <div class="signature-card p-2.5 space-y-2.5">
+      <div class="flex items-center justify-between border-b border-gray-100 dark:border-white/5 pb-2 gap-1.5">
+        <div class="flex items-center space-x-2 min-w-0">
+          <span class="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center text-xs font-bold shadow-sm shadow-emerald-500/20 shrink-0">✦</span>
+          <div class="min-w-0">
+            <h2 id="aiCardTitle" class="text-xs font-bold text-gray-900 dark:text-white truncate">Chat Portafoglio</h2>
+            <p id="aiCardSubtitle" class="text-[9px] font-mono text-gray-400 truncate">Analisi personalizzata live</p>
           </div>
         </div>
         <div class="flex items-center space-x-1.5">
@@ -106,7 +92,7 @@
           <select id="watchlistLlmSelect" class="flex-1 min-w-0 px-2 py-1 rounded-lg border border-blue-500/30 bg-white dark:bg-[#141416] text-[10px] font-mono font-semibold text-blue-800 dark:text-blue-300">
             <option value="gemini::gemini-flash-latest" data-provider="gemini" data-model="gemini-flash-latest">✦ gemini-flash-latest</option>
           </select>
-          <a href="/settings#ai" class="px-1.5 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[9px] font-mono text-gray-500 shrink-0" title="Configura fino a 4 LLM">⚙️</a>
+          <a href="/settings?tab=ai" class="px-1.5 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[9px] font-mono text-gray-500 shrink-0" title="Configura fino a 4 LLM">⚙️</a>
         </div>
         <select id="watchlistStockSelect" class="w-full px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white">
           <option value="">Caricamento watchlist...</option>
@@ -495,7 +481,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261222_02"></script>
+  <script src="/ai_reports.js?v=20261222_03"></script>
 
   <script>
     async function initMobilePortfolios() {
