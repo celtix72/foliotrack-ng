@@ -4,6 +4,7 @@
  * - DIFENSIVO
  * - GROWTH
  * - VALUE
+ * - FINANCIAL_SERVICES
  * - CICLICO
  *
  * Combines GICS sector, Yahoo industry, valuation multiples (P/E, Forward P/E, P/B, PEG),
@@ -20,6 +21,7 @@ const EQUITY_STYLE_LABELS = {
   DIFENSIVO: 'Difensivo',
   GROWTH: 'Growth',
   VALUE: 'Value',
+  FINANCIAL_SERVICES: 'Financial Services',
   CICLICO: 'Ciclico'
 };
 
@@ -74,6 +76,7 @@ function classifyEquityStyleCategory(input = {}) {
     DIFENSIVO: 0,
     GROWTH: 0,
     VALUE: 0,
+    FINANCIAL_SERVICES: 0,
     CICLICO: 0
   };
   const reasons = [];
@@ -98,6 +101,7 @@ function classifyEquityStyleCategory(input = {}) {
     SEMICONDUCTOR_SYMBOLS.has(baseSym)
   );
   let isCyclicalIndustry = isSemiconductor;
+  let isFinancialIndustry = false;
 
   // 1. GICS Sector & Yahoo Industry anchor
   if (isSemiconductor) {
@@ -145,15 +149,11 @@ function classifyEquityStyleCategory(input = {}) {
   } else if (
     sec === 'FINANCIALS' ||
     sec === 'FINANCIAL SERVICES' ||
-    /BANK|INSUR|FINANCIAL|CAPITAL MARKETS|CREDIT/i.test(textCombined)
+    /BANK|INSUR|FINANCIAL|CAPITAL MARKETS|CREDIT|ASSET MANAGEMENT|BROKERAGE|MORTGAGE|FINTECH|PAYMENTS/i.test(textCombined)
   ) {
-    if (/FINTECH|PAYMENTS/i.test(textCombined)) {
-      scores.GROWTH += 2.5;
-      scores.VALUE += 1.5;
-    } else {
-      scores.VALUE += 4.0;
-      reasons.push(`settore finanziario/value (${sector || industry})`);
-    }
+    isFinancialIndustry = true;
+    scores.FINANCIAL_SERVICES += 6.5;
+    reasons.push(`settore Financial Services (${sector || industry})`);
   } else if (sec === 'REAL ESTATE' || /REIT|REAL ESTATE/i.test(textCombined)) {
     scores.VALUE += 2.8;
     scores.DIFENSIVO += 2.2;
@@ -194,14 +194,15 @@ function classifyEquityStyleCategory(input = {}) {
   }
 
   // 2. Quantitative Valuation Multiples (P/E, Forward P/E, P/B, PEG, Revenue Growth)
-  // Note: cyclical industries (Semiconductors, Materials, Industrials, Autos) exhibit inverted P/E at cycle peaks/troughs,
-  // so valuation multiples should not override a strongly cyclical sector into VALUE/GROWTH.
+  // Note: cyclical industries (Semiconductors, Materials, Industrials, Autos) and Financial Services
+  // have structurally distinct multiples (e.g. banks naturally trade at lower P/E and P/B), so multiples
+  // do not override a strongly cyclical or financial sector into generic VALUE/GROWTH.
   const effectivePe = parsePositiveNum(forwardPE) || parsePositiveNum(trailingPE) || parsePositiveNum(pe);
   const pb = parsePositiveNum(priceToBook);
   const peg = parsePositiveNum(pegRatio);
   const revCagr = computeRevenueCagrPct(revenueHistory);
 
-  if (effectivePe !== null && !isCyclicalIndustry) {
+  if (effectivePe !== null && !isCyclicalIndustry && !isFinancialIndustry) {
     if (effectivePe >= 27) {
       scores.GROWTH += 3.0;
       reasons.push(`P/E elevato (${effectivePe.toFixed(1)}x)`);
@@ -215,7 +216,7 @@ function classifyEquityStyleCategory(input = {}) {
     }
   }
 
-  if (pb !== null && !isCyclicalIndustry) {
+  if (pb !== null && !isCyclicalIndustry && !isFinancialIndustry) {
     if (pb >= 5.0) {
       scores.GROWTH += 1.5;
     } else if (pb <= 1.8) {
@@ -223,11 +224,11 @@ function classifyEquityStyleCategory(input = {}) {
     }
   }
 
-  if (peg !== null && !isCyclicalIndustry && effectivePe !== null && effectivePe >= 18 && peg <= 1.8) {
+  if (peg !== null && !isCyclicalIndustry && !isFinancialIndustry && effectivePe !== null && effectivePe >= 18 && peg <= 1.8) {
     scores.GROWTH += 1.2;
   }
 
-  if (revCagr !== null && !isCyclicalIndustry) {
+  if (revCagr !== null && !isCyclicalIndustry && !isFinancialIndustry) {
     if (revCagr >= 14) {
       scores.GROWTH += 2.2;
       reasons.push(`crescita ricavi ${revCagr.toFixed(0)}%/a`);
@@ -246,12 +247,12 @@ function classifyEquityStyleCategory(input = {}) {
   if (div !== null) {
     if (div >= 4.0) {
       scores.DIFENSIVO += 1.8;
-      scores.VALUE += 1.8;
+      if (!isFinancialIndustry) scores.VALUE += 1.8;
       reasons.push(`dividendo ${div.toFixed(1)}%`);
     } else if (div >= 2.2) {
       scores.DIFENSIVO += 0.9;
-      scores.VALUE += 0.9;
-    } else if (!isCyclicalIndustry && div < 0.8 && (effectivePe === null || effectivePe >= 18)) {
+      if (!isFinancialIndustry) scores.VALUE += 0.9;
+    } else if (!isCyclicalIndustry && !isFinancialIndustry && div < 0.8 && (effectivePe === null || effectivePe >= 18)) {
       scores.GROWTH += 0.9;
     }
   }
@@ -290,8 +291,13 @@ function classifyEquityStyleCategory(input = {}) {
     scores.GROWTH += 2.5;
   }
   if (
-    ['ISP', 'UCG', 'BAMI', 'BMED', 'BPER', 'G', 'PST', 'ENI', 'MB', 'BGN', 'ALV', 'AXA', 'BNP', 'JPM', 'BAC', 'WFC', 'BRK', 'XOM', 'CVX', 'TTE', 'SHEL', 'NOMD', 'PYPL'].includes(baseSym) ||
-    /\b(BANCA|BANK|INTESA|UNICREDIT|GENERALI|POSTE|INSURANCE|ASSICUR|FINANCIAL|ALLIANZ)\b/i.test(identityText)
+    ['ISP', 'UCG', 'BAMI', 'BMED', 'BPER', 'G', 'PST', 'MB', 'BGN', 'ALV', 'AXA', 'BNP', 'JPM', 'BAC', 'WFC', 'BRK', 'PYPL', 'NU', 'KSPI', 'GS', 'MS', 'BLK', 'V', 'MA', 'AXP', 'FBK', 'C', 'HSBC', 'UBS', 'ING', 'SAN', 'BBVA', 'CB', 'PGR'].includes(baseSym) ||
+    /\b(BANCA|BANK|INTESA|UNICREDIT|GENERALI|POSTE|INSURANCE|ASSICUR|FINANCIAL|ALLIANZ|MEDIOBANCA|JPMORGAN|GOLDMAN|BLACKROCK|PAYPAL|VISA|MASTERCARD)\b/i.test(identityText)
+  ) {
+    scores.FINANCIAL_SERVICES += 4.5;
+  }
+  if (
+    ['ENI', 'XOM', 'CVX', 'TTE', 'SHEL', 'BP', 'NOMD'].includes(baseSym)
   ) {
     scores.VALUE += 2.5;
   }
@@ -303,8 +309,8 @@ function classifyEquityStyleCategory(input = {}) {
     scores.CICLICO += 2.5;
   }
 
-  // Deterministic tie-break order: VALUE, GROWTH, DIFENSIVO, CICLICO
-  const order = ['VALUE', 'GROWTH', 'DIFENSIVO', 'CICLICO'];
+  // Deterministic tie-break order: VALUE, FINANCIAL_SERVICES, GROWTH, DIFENSIVO, CICLICO
+  const order = ['VALUE', 'FINANCIAL_SERVICES', 'GROWTH', 'DIFENSIVO', 'CICLICO'];
   let best = 'VALUE';
   let bestScore = -Infinity;
   for (const cat of order) {

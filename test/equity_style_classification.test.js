@@ -69,15 +69,17 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     }
   });
 
-  test('Unit: classifyEquityStyleCategory auto-classifies equities into DIFENSIVO, GROWTH, VALUE, CICLICO and returns null for non-equities', () => {
-    assert.deepEqual(EQUITY_STYLE_CATEGORIES, ['DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO']);
+  test('Unit: classifyEquityStyleCategory auto-classifies equities into DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, CICLICO and returns null for non-equities', () => {
+    assert.deepEqual(EQUITY_STYLE_CATEGORIES, ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO']);
     assert.equal(normalizeEquityStyleCategory('difensivi'), 'DIFENSIVO');
     assert.equal(normalizeEquityStyleCategory('Ciclici'), 'CICLICO');
     assert.equal(normalizeEquityStyleCategory('growth'), 'GROWTH');
     assert.equal(normalizeEquityStyleCategory('value'), 'VALUE');
+    assert.equal(normalizeEquityStyleCategory('Financial Services'), 'FINANCIAL_SERVICES');
+    assert.equal(normalizeEquityStyleCategory('banche'), 'FINANCIAL_SERVICES');
     assert.equal(normalizeEquityStyleCategory('UNKNOWN'), null);
 
-    // Equities
+    // Equities: Difensivo vs Financial Services vs Value vs Growth vs Ciclico
     assert.equal(classifyEquityStyleCategory({
       type: 'EQUITY',
       ticker: 'ENEL.MI',
@@ -86,6 +88,26 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
       beta: 0.72,
       dividendYield: 5.8
     }).category, 'DIFENSIVO');
+
+    for (const fin of [
+      { type: 'EQUITY', ticker: 'ISP.MI', name: 'Intesa Sanpaolo', sector: 'Financials', industry: 'Banks - Regional', pe: 8.5, priceToBook: 1.0, dividendYield: 6.5 },
+      { type: 'EQUITY', ticker: 'JPM', name: 'JPMorgan Chase & Co.', sector: 'Financial Services', industry: 'Banks - Diversified', pe: 12.0, priceToBook: 1.8, dividendYield: 2.3 },
+      { type: 'EQUITY', ticker: 'G.MI', name: 'Assicurazioni Generali', sector: 'Financial Services', industry: 'Insurance - Diversified', pe: 11.2, dividendYield: 4.9 },
+      { type: 'EQUITY', ticker: 'PYPL', name: 'PayPal Holdings', sector: 'Financial Services', industry: 'Credit Services', pe: 14.5 }
+    ]) {
+      assert.equal(classifyEquityStyleCategory(fin).category, 'FINANCIAL_SERVICES', `${fin.ticker} must classify as FINANCIAL_SERVICES`);
+    }
+
+    assert.equal(classifyEquityStyleCategory({
+      type: 'EQUITY',
+      ticker: 'ENI.MI',
+      name: 'Eni S.p.A.',
+      sector: 'Energy',
+      industry: 'Oil & Gas Integrated',
+      pe: 8.2,
+      priceToBook: 1.1,
+      dividendYield: 6.3
+    }).category, 'VALUE');
 
     // Pure Growth software/tech vs Cyclical semiconductors (STM.MI, MU, NVDA, AMD.DE, 1ASML.MI)
     assert.equal(classifyEquityStyleCategory({
@@ -117,7 +139,7 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
       sector: 'Financials',
       pe: 8.5,
       dividendYield: 6.5
-    }).category, 'VALUE');
+    }).category, 'FINANCIAL_SERVICES');
 
     assert.equal(classifyEquityStyleCategory({
       type: 'EQUITY',
@@ -163,7 +185,7 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     });
     assert.equal(taxRes.status, 200);
     const taxData = await taxRes.json();
-    assert.deepEqual(taxData.taxonomy.equityCategories, ['DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO']);
+    assert.deepEqual(taxData.taxonomy.equityCategories, ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO']);
 
     // 2. Create Equities + Non-Equity assets directly via /api/assets
     const createAsset = async (payload) => {
@@ -186,7 +208,13 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
       ticker: 'ISP.MI', name: 'Intesa Sanpaolo', type: 'EQUITY', currency: 'EUR', currentPrice: 3.8,
       sector: 'Financials', pe: 8.5, dividendYield: 6.5, dataSource: 'MANUAL'
     });
-    assert.equal(ispRes.asset.equityCategory, 'VALUE');
+    assert.equal(ispRes.asset.equityCategory, 'FINANCIAL_SERVICES');
+
+    const eniRes = await createAsset({
+      ticker: 'ENI.MI', name: 'Eni S.p.A.', type: 'EQUITY', currency: 'EUR', currentPrice: 14.0,
+      sector: 'Energy', pe: 8.0, dividendYield: 6.2, dataSource: 'MANUAL'
+    });
+    assert.equal(eniRes.asset.equityCategory, 'VALUE');
 
     const stlaRes = await createAsset({
       ticker: 'STLAM.MI', name: 'Stellantis', type: 'EQUITY', currency: 'EUR', currentPrice: 12.5,
@@ -306,7 +334,7 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     const detailHtml = fs.readFileSync(path.join(__dirname, '../private_views/portfolio_detail.html'), 'utf8');
     const drawerJs = fs.readFileSync(path.join(__dirname, '../public/asset_drawer.js'), 'utf8');
 
-    for (const cat of ['DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO']) {
+    for (const cat of ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO']) {
       assert.ok(analysisHtml.includes(cat), `Desktop analysis.html missing ${cat}`);
       assert.ok(analysisMobileHtml.includes(cat), `Mobile analysis_mobile.html missing ${cat}`);
       assert.ok(analysisJs.includes(cat), `analysis.js missing ${cat}`);
@@ -318,5 +346,52 @@ describe('Equity Style Categorization (DIFENSIVO, GROWTH, VALUE, CICLICO)', () =
     assert.ok(!detailHtml.includes('data-holding-eq-cat'), 'Category editing must not appear inline in portfolio holdings list rows');
     assert.ok(analysisJs.includes('modalEquityCategorySelect'), 'Category editing must be available inside fundamentals detail modal');
     assert.ok(drawerJs.includes('drawerEquityCategorySelect'), 'Category editing must be available inside portfolio asset detail drawer');
+  });
+
+  test('Legacy DB startup migration expands assets CHECK constraint to allow FINANCIAL_SERVICES and re-classifies AUTO banks', () => {
+    const Database = require('better-sqlite3');
+    const LEGACY_DB = path.join(__dirname, 'test_legacy_assets_finserv.db');
+    for (const f of [LEGACY_DB, `${LEGACY_DB}-wal`, `${LEGACY_DB}-shm`]) {
+      if (fs.existsSync(f)) fs.unlinkSync(f);
+    }
+
+    try {
+      const raw = new Database(LEGACY_DB);
+      raw.exec(`
+        CREATE TABLE assets (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ticker TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          name TEXT NOT NULL,
+          type TEXT DEFAULT 'EQUITY',
+          currency TEXT NOT NULL DEFAULT 'EUR',
+          currentPrice REAL NOT NULL DEFAULT 0.0,
+          pe REAL,
+          forwardPE REAL,
+          beta REAL,
+          dividendYield REAL DEFAULT 0.0,
+          sector TEXT,
+          industry TEXT DEFAULT NULL,
+          equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO')),
+          equityCategorySource TEXT NOT NULL DEFAULT 'AUTO' CHECK(equityCategorySource IN ('AUTO', 'MANUAL')),
+          dataSource TEXT DEFAULT 'YAHOO',
+          updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO assets (ticker, name, type, sector, industry, pe, dividendYield, equityCategory, equityCategorySource)
+        VALUES ('UCG.MI', 'UniCredit S.p.A.', 'EQUITY', 'Financials', 'Banks - Regional', 7.5, 5.2, 'VALUE', 'AUTO');
+      `);
+      raw.close();
+
+      closeDb();
+      const upgraded = initDb(LEGACY_DB);
+      const row = upgraded.prepare("SELECT equityCategory, equityCategorySource FROM assets WHERE ticker = 'UCG.MI'").get();
+      assert.equal(row.equityCategory, 'FINANCIAL_SERVICES');
+      assert.equal(row.equityCategorySource, 'AUTO');
+    } finally {
+      closeDb();
+      initDb(TEST_DB);
+      for (const f of [LEGACY_DB, `${LEGACY_DB}-wal`, `${LEGACY_DB}-shm`]) {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      }
+    }
   });
 });

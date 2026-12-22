@@ -30,6 +30,11 @@
       icon: '💎',
       badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30'
     },
+    FINANCIAL_SERVICES: {
+      label: 'Financial Services',
+      icon: '🏦',
+      badgeClass: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border-cyan-500/30'
+    },
     CICLICO: {
       label: 'Ciclico',
       icon: '🔄',
@@ -66,6 +71,7 @@
           <option value="DIFENSIVO" ${cat === 'DIFENSIVO' ? 'selected' : ''}>🛡️ Difensivo${cat === 'DIFENSIVO' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
           <option value="GROWTH" ${cat === 'GROWTH' ? 'selected' : ''}>🚀 Growth${cat === 'GROWTH' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
           <option value="VALUE" ${cat === 'VALUE' ? 'selected' : ''}>💎 Value${cat === 'VALUE' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
+          <option value="FINANCIAL_SERVICES" ${cat === 'FINANCIAL_SERVICES' ? 'selected' : ''}>🏦 Financial Services${cat === 'FINANCIAL_SERVICES' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
           <option value="CICLICO" ${cat === 'CICLICO' ? 'selected' : ''}>🔄 Ciclico${cat === 'CICLICO' && item.equityCategorySource === 'AUTO' ? ' (Auto)' : ''}</option>
           <option value="AUTO">🤖 Ricalcola Auto</option>
         </select>
@@ -120,15 +126,18 @@
       DIFENSIVO: allAssets.filter(x => x.equityCategory === 'DIFENSIVO').length,
       GROWTH: allAssets.filter(x => x.equityCategory === 'GROWTH').length,
       VALUE: allAssets.filter(x => x.equityCategory === 'VALUE').length,
+      FINANCIAL_SERVICES: allAssets.filter(x => x.equityCategory === 'FINANCIAL_SERVICES').length,
       CICLICO: allAssets.filter(x => x.equityCategory === 'CICLICO').length
     };
     if (document.getElementById('countCatDifensivo')) document.getElementById('countCatDifensivo').textContent = counts.DIFENSIVO;
     if (document.getElementById('countCatGrowth')) document.getElementById('countCatGrowth').textContent = counts.GROWTH;
     if (document.getElementById('countCatValue')) document.getElementById('countCatValue').textContent = counts.VALUE;
+    if (document.getElementById('countCatFinancialServices')) document.getElementById('countCatFinancialServices').textContent = counts.FINANCIAL_SERVICES;
     if (document.getElementById('countCatCiclico')) document.getElementById('countCatCiclico').textContent = counts.CICLICO;
     if (document.getElementById('mCountCatDifensivo')) document.getElementById('mCountCatDifensivo').textContent = counts.DIFENSIVO;
     if (document.getElementById('mCountCatGrowth')) document.getElementById('mCountCatGrowth').textContent = counts.GROWTH;
     if (document.getElementById('mCountCatValue')) document.getElementById('mCountCatValue').textContent = counts.VALUE;
+    if (document.getElementById('mCountCatFinancialServices')) document.getElementById('mCountCatFinancialServices').textContent = counts.FINANCIAL_SERVICES;
     if (document.getElementById('mCountCatCiclico')) document.getElementById('mCountCatCiclico').textContent = counts.CICLICO;
   }
 

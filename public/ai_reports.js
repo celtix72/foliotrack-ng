@@ -963,6 +963,7 @@
     DIFENSIVO: { label: 'Difensivo', icon: '🛡️', cls: 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-500/30' },
     GROWTH: { label: 'Growth', icon: '🚀', cls: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-500/30' },
     VALUE: { label: 'Value', icon: '💎', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30' },
+    FINANCIAL_SERVICES: { label: 'Financial Services', icon: '🏦', cls: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border-cyan-500/30' },
     CICLICO: { label: 'Ciclico', icon: '🔄', cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-500/30' }
   };
 

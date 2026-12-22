@@ -34,6 +34,18 @@ const STYLE_CONFIG = {
       '**Sensibilità Bear / Base / Bull & Timing Operativo:** Verifica se il prezzo odierno offre un reale Margine di Sicurezza anche nello scenario Bear e definisci un piano d\'ingresso prudente in base al trend rispetto a SMA 50/200gg.'
     ]
   },
+  FINANCIAL_SERVICES: {
+    label: 'Financial Services',
+    badge: '🏦 Financial Services',
+    roleFocus: 'analista azionario senior istituzionale specializzato in titoli **FINANCIAL SERVICES** (banche commerciali/d\'investimento, assicurazioni, asset manager, reti di pagamento e società finanziarie: esperto in P/TBV, P/B vs ROE/ROTCE, margine d\'interesse NIM, CET1/Solvency II, Cost/Income e Costo del Rischio)',
+    evaluationCriteria: [
+      '**Redditività del Capitale & Multiplo Patrimoniale (ROE vs P/B):** Nel settore finanziario il valore dipende dallo spread tra **ROE/ROTCE** e Costo del Capitale (Ke). Analizza P/B e P/E rispetto al ROE attuale e normalizzato.',
+      '**Sensibilità ai Tassi & Qualità del Credito (NIM & CoR):** Esamina l\'esposizione a tagli dei tassi d\'interesse (compressione Net Interest Margin), crescita delle commissioni (fee/AuM) e possibili perdite su crediti (NPL / accantonamenti).',
+      '**Solidità Patrimoniale & Remunerazione (CET1 / Payout):** Ricorda che **EV** e **Debt/Equity** tradizionali non si applicano alle banche (i depositi sono raccolta operativa). Verifica sostenibilità di dividendi e buyback in base al capitale regolamentare (CET1 / Solvency II).',
+      '**Lettura Critica dell\'Ultima Trimestrale:** Confronta risultati trimestrali, sorpresa EPS e reazione post-trimestrale per individuare segnali su margine d\'interesse, qualità dell\'attivo o guidance.',
+      '**Matrice Bear / Base / Bull (Gordon Growth P/B & P/E Normalizzato):** Applica stress test ribassisti con compressione NIM / aumento costo del credito.'
+    ]
+  },
   CICLICO: {
     label: 'Ciclico',
     badge: '🔄 Azionario Ciclico',
@@ -97,9 +109,10 @@ function extractStockAnalysisVerdict(responseText, stockContext = null) {
   let verdict = null;
   let verdictSummary = '';
 
-  // Priority 1: Explicit Sintesi Operativa / Rating / Raccomandazione / Verdetto lines
+  // Priority 1: Explicit Sintesi Operativa / Rating / Rating Operativo / Raccomandazione / Verdetto lines
   const ratingLineRegex = /^(?:[-•\d.)\s]*)?(?:Sintesi\s+Operativa(?:\s*\/\s*Rating)?|Rating(?:\s+Operativo)?|Verdetto\s+Operativo|Raccomandazione(?:\s+Operativa)?)\s*:\s*(.+)$/i;
-  for (const line of lines) {
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
     const m = line.match(ratingLineRegex);
     if (m && m[1]) {
       const candidate = normalizeStockRating(m[1]);
@@ -110,17 +123,20 @@ function extractStockAnalysisVerdict(responseText, stockContext = null) {
           verdictSummary = afterDash.slice(1).join(' — ').trim();
         } else {
           verdictSummary = m[1]
-            .replace(/^(STRONG\s+BUY|BUY|ACCUMULATE|HOLD|WATCHLIST|SELL)\b[:\s—–-]*/i, '')
+            .replace(/^\[?\s*(STRONG\s+BUY|BUY|ACCUMULATE|HOLD|WATCHLIST|SELL)\s*\]?[:.\s—–-]*/i, '')
             .trim();
+        }
+        if (!verdictSummary && lines[idx + 1] && !/^[A-Za-z\s]+:/.test(lines[idx + 1])) {
+          verdictSummary = lines[idx + 1];
         }
         break;
       }
     }
   }
 
-  // Priority 2: Giudizio Esplicito / Giudizio Quantitativo / Verdetto Rapido
+  // Priority 2: Giudizio Esplicito / Giudizio sul Prezzo / Giudizio Quantitativo / Verdetto Rapido
   if (!verdict) {
-    const judgRegex = /(?:Giudizio\s+Esplicito(?:\s+sul\s+Prezzo)?|Giudizio\s+Quantitativo|Verdetto\s+Rapido)\s*:\s*(.+)$/i;
+    const judgRegex = /(?:Giudizio\s+(?:Esplicito\s+)?(?:sul\s+Prezzo)?|Giudizio\s+Quantitativo|Verdetto\s+Rapido)\s*:\s*(.+)$/i;
     for (const line of lines) {
       const m = line.match(judgRegex);
       if (m && m[1]) {
@@ -664,8 +680,423 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
   };
 }
 
+function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines }) {
+  const todayStr = pc.quoteDate || new Date().toISOString().split('T')[0];
+  const classNote = ctx.equityCategorySource === 'MANUAL'
+    ? 'Manuale utente'
+    : `Automatica${ctx.equityCategoryReason ? ` — ${ctx.equityCategoryReason}` : ''}`;
+
+  const stopLossStr = (w && w.stopLoss) ? `${sym} ${fmtNum(w.stopLoss)}` : 'N/D';
+  const takeProfitStr = (w && w.takeProfit) ? `${sym} ${fmtNum(w.takeProfit)}` : 'N/D';
+  const alertStr = (w && w.alertType && w.alertPrice) ? `${w.alertType} @ ${sym} ${fmtNum(w.alertPrice)}` : 'Nessuno';
+  const watchlistNotesLine = (w && w.notes) ? `\n- Note Tesi Utente: "${w.notes}"` : '';
+
+  const evFcfRatio = (f.enterpriseValue && f.freeCashflow)
+    ? (Number(f.freeCashflow) > 0 ? `${fmtNum(Number(f.enterpriseValue) / Number(f.freeCashflow), 2)}x` : 'N/A (FCF negativo)')
+    : 'N/D';
+
+  const pFcfRatio = (f.marketCap && f.freeCashflow)
+    ? (Number(f.freeCashflow) > 0 ? `${fmtNum(Number(f.marketCap) / Number(f.freeCashflow), 2)}x` : 'N/A (FCF negativo)')
+    : 'N/D';
+
+  const fcfMarginVal = (f.freeCashflow !== null && f.freeCashflow !== undefined && Number(f.totalRevenue) > 0)
+    ? fmtRatioPct(Number(f.freeCashflow) / Number(f.totalRevenue))
+    : 'N/D';
+
+  let revGrowthYoY = 'N/D';
+  if (f.revenueGrowth !== null && f.revenueGrowth !== undefined && isFinite(Number(f.revenueGrowth))) {
+    revGrowthYoY = fmtRatioPct(f.revenueGrowth);
+  } else if (Array.isArray(f.revenueHistory) && f.revenueHistory.length >= 2) {
+    const validRev = f.revenueHistory.filter(r => r && Number(r.revenue) > 0);
+    if (validRev.length >= 2) {
+      const prev = validRev[validRev.length - 2];
+      const last = validRev[validRev.length - 1];
+      const yoy = ((Number(last.revenue) - Number(prev.revenue)) / Number(prev.revenue)) * 100;
+      revGrowthYoY = `${fmtPct(yoy)} (da serie annuale ${prev.year}->${last.year})`;
+    }
+  }
+
+  const roicVal = (f.returnOnInvestedCapital !== null && f.returnOnInvestedCapital !== undefined)
+    ? fmtRatioPct(f.returnOnInvestedCapital)
+    : 'N/D';
+
+  const shareDilutionVal = (f.shareDilutionYoY !== null && f.shareDilutionYoY !== undefined)
+    ? fmtPct(f.shareDilutionYoY)
+    : 'N/D (verificare su 10-Q/10-K)';
+
+  const netDebtVal = (f.totalDebt !== null && f.totalDebt !== undefined && f.totalCash !== null && f.totalCash !== undefined)
+    ? (Number(f.totalDebt) - Number(f.totalCash))
+    : null;
+  const netDebtStr = netDebtVal !== null
+    ? `${fmtBigMoney(netDebtVal, cur)} (${netDebtVal < 0 ? 'Cassa Netta' : 'Debito Netto'})`
+    : 'N/D';
+
+  const derivedCapex = (f.capitalExpenditures !== null && f.capitalExpenditures !== undefined)
+    ? Number(f.capitalExpenditures)
+    : ((f.operatingCashflow !== null && f.operatingCashflow !== undefined && f.freeCashflow !== null && f.freeCashflow !== undefined)
+      ? Math.max(0, Number(f.operatingCashflow) - Number(f.freeCashflow))
+      : null);
+  const capexStr = derivedCapex !== null
+    ? (f.capitalExpenditures !== null && f.capitalExpenditures !== undefined
+      ? fmtBigMoney(derivedCapex, cur)
+      : `${fmtBigMoney(derivedCapex, cur)} (stim. OCF-FCF)`)
+    : 'N/D';
+
+  let fcfConversionStr = 'N/D';
+  if (f.freeCashflow !== null && f.freeCashflow !== undefined && f.netIncome !== null && f.netIncome !== undefined) {
+    if (Number(f.netIncome) > 0) {
+      fcfConversionStr = `${fmtNum((Number(f.freeCashflow) / Number(f.netIncome)) * 100, 1)}%`;
+    } else {
+      fcfConversionStr = 'N/A (Utile <= 0)';
+    }
+  }
+
+  const debtYoYStr = (f.debtGrowthYoY !== null && f.debtGrowthYoY !== undefined)
+    ? fmtPct(f.debtGrowthYoY)
+    : 'N/D (verificare su 10-Q/10-K)';
+
+  const inventoryTrendStr = f.inventoryTrend
+    ? String(f.inventoryTrend)
+    : 'N/D (verificare su 10-Q/10-K)';
+
+  const runRateRev = (qp && qp.revenue && Number(qp.revenue) > 0) ? Number(qp.revenue) * 4 : null;
+  const hp = ctx.historicalPeriods || {};
+
+  const annualSeriesTable = [
+    '| Anno | Ricavi | Utile Netto | Profit Margin |',
+    '| :--- | :--- | :--- | :--- |',
+    revHistLines
+  ].join('\n');
+
+  return {
+    todayStr,
+    classNote,
+    stopLossStr,
+    takeProfitStr,
+    alertStr,
+    watchlistNotesLine,
+    evFcfRatio,
+    pFcfRatio,
+    fcfMarginVal,
+    revGrowthYoY,
+    roicVal,
+    shareDilutionVal,
+    netDebtStr,
+    capexStr,
+    fcfConversionStr,
+    debtYoYStr,
+    inventoryTrendStr,
+    runRateRev,
+    hp,
+    annualSeriesTable
+  };
+}
+
+function buildGrowthWatchlistPrompt(ctx, base) {
+  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const s = buildPromptSnapshotMetrics(ctx, base);
+
+  return `### RUOLO SPECIALISTICO (Azionario Growth)
+Agisci come un analista azionario senior istituzionale (buy-side) specializzato in titoli **GROWTH** (crescita organica dei ricavi, traiettoria dei margini, Rule of 40, PEG di Peter Lynch normalizzato, efficienza del capitale, moat competitivo e disciplina valutativa).
+Mantieni un approccio rigorosamente empirico e **simmetricamente neutrale**: evita sia il bias rialzista/euforico sia lo scetticismo forzato non supportato dai dati.
+
+Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GROWTH** (${s.classNote}).
+
+---
+
+### DATI IN INGRESSO (SNAPSHOT AL ${s.todayStr})
+
+#### 1. PREZZO, POSIZIONAMENTO & CONTESTO TECNICO
+- Prezzo Odierno: **${sym} ${fmtNum(pc.currentPrice)}** (Var. 1D: ${fmtPct(pc.dayChangePercent)} | Chiusura prec.: ${sym} ${fmtNum(pc.previousClose)})
+- Range 52 Settimane: Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)}) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)})
+- Storico Disponibile in DB: **${ctx.quotesCount} sedute**
+- Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
+- Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+
+#### 2. FONDAMENTALI & CONSENSO
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
+- Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'}) | P/S = ${fmtNum(f.priceToSales, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/FCF = ${s.evFcfRatio}
+- Crescita & Redditività: Ricavi YoY = ${s.revGrowthYoY} | Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | FCF Margin = ${s.fcfMarginVal} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio, Cassa & Diluizione: Cassa = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} | PFN (Debito - Cassa) = ${s.netDebtStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Operating Cash Flow = ${fmtBigMoney(f.operatingCashflow, cur)} | Free Cash Flow = ${fmtBigMoney(f.freeCashflow, cur)} | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
+- Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'})
+- Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
+
+#### 3. ULTIMA TRIMESTRALE
+- Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || qp.reportedDate || 'N/D') : 'N/D'})
+- EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
+- Ricavi & Margini Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || qp.periodEndDate || 'N/D') : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'})
+
+#### 4. STORICO MULTI-PERIODO
+- Performance Prezzo: 1W: ${fmtPct(s.hp['1W']?.changePct)} | 1M: ${fmtPct(s.hp['1M']?.changePct)} | 3M: ${fmtPct(s.hp['3M']?.changePct)} | 6M: ${fmtPct(s.hp['6M']?.changePct)} | 1Y: ${fmtPct(s.hp['1Y']?.changePct)} | 3Y: ${fmtPct(s.hp['3Y']?.changePct)} | 5Y: ${fmtPct(s.hp['5Y']?.changePct)}
+- Storico Multiplo P/E: ${peHistLines}
+- Serie Annuale Ricavi & Utili:
+${s.annualSeriesTable}
+
+---
+
+### DISCIPLINA METODOLOGICA OBBLIGATORIA
+
+1. **Step 0 — Audit Preliminare dei Dati (Priorità Assoluta):**
+   Prima di ogni valutazione, verifica la coerenza aritmetica dello snapshot:
+   - Controlla che EV ≈ Market Cap + Debito Totale - Cassa (tolleranza per minoranze/azioni privilegiate).
+   - Verifica la coerenza tra Utile Netto / Ricavi e Profit Margin (segnala eventuali troncamenti a 0.00% del provider).
+   - Escludi multipli matematicamente privi di senso (es. PEG positivo con Forward P/E negativo).
+   - Valuta la validità statistica delle medie mobili rispetto a Storico Disponibile in DB: se le sedute sono inferiori a 50 o 200, dichiara le rispettive SMA non affidabili (es. IPO recente) e non basarci strategie di trend di lungo periodo.
+   Se rilevi anomalie, segnalale in apertura, scarta i dati corrotti ed esplicita la base dati coerente usata nei calcoli.
+
+2. **Allineamento Fiscale (FY vs CY):**
+   Esplicita l'eventuale sfasamento tra Anno Fiscale aziendale e Anno Solare nelle serie annuali. Non confrontare mai un singolo trimestre o il suo run-rate annualizzato con l'intero anno precedente senza dichiararlo chiaramente.
+
+3. **Neutralità Simmetrica & Analisi Contraria:**
+   - Se il titolo è sceso dopo la trimestrale o tratta a multipli compressi, non liquidare il movimento come "semplice sentiment": indaga cause fondamentali plausibili (decelerazione ordini, compressione margini, guidance cauta).
+   - Se il titolo è in forte rally o tratta a multipli estremi, non dare per scontata la realizzazione lineare del consenso: stressa la valutazione su scenari di normalizzazione della crescita e dei margini.
+
+4. **Regola Valutativa Adattiva (Pre-Profit vs Profitable Growth):**
+   Scegli il metodo coerente con la maturità del titolo nella Matrice di Sensibilità:
+   - **Azienda profittevole (EPS Forward > 0 e margini maturi):** usa **EPS Normalizzato × P/E Target** oppure **FCF/azione × P/FCF Target**.
+   - **Azienda in perdita o iper-crescita (EPS ≤ 0 o margini non ancora a regime):** NON inventare un EPS fittizio. Usa **Ricavi NTM / Run-Rate × EV/Sales Target** (o **Gross Profit × EV/Gross Profit**), esplicitando il *Steady-State Operating Margin* implicito necessario a giustificare quel multiplo e ricavando l'Equity Value (EV - Debito + Cassa) prima del Fair Value per azione (o scarto % diretto rispetto alla Market Cap/EV coerente).
+
+5. **Divieto di Allucinazione (Verifiche su Form 10-Q / 10-K):**
+   Calcola metriche come la **Rule of 40** (Crescita Ricavi YoY % + FCF Margin %) solo se gli input sono presenti o derivabili dai dati forniti. Per voci non incluse nello snapshot (impegni off-balance-sheet, data center/supply commitments, diluizione da SBC, concentrazione clienti, guidance margini), **non inventare cifre**: elencale come verifiche critiche da confermare su Form 10-Q / Earnings Call.
+
+---
+
+### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
+*Esegui l'analisi e i calcoli PRIMA di formulare il rating finale, affinché il verdetto derivi dai numeri e non viceversa.*
+
+#### 1. Audit Dati & Affidabilità dello Snapshot
+- Elenca in 2-4 bullet sintetici eventuali anomalie contabili/feed rilevate nello Step 0 (o conferma la coerenza dei dati), l'allineamento FY/CY e la validità statistica dello storico prezzi/SMA.
+
+#### 2. Analisi Fondamentale Growth, Trimestrale & Red Flag
+- **Motore di Crescita & Qualità:** Traiettoria ricavi (incluso run-rate trimestrale vs storico), Rule of 40 (se calcolabile), sostenibilità del Gross/Operating Margin.
+- **Bilancio, Cassa & Diluizione:** Generazione di OCF/FCF, peso del Debito Totale e della PFN, rischio diluizione azionaria.
+- **Lettura del Mercato:** Confronto equilibrato tra tesi fondamentale (Bull) e rischi reali prezzati o ignorati dal mercato (Bear), inclusa l'analisi della reazione post-trimestrale (se disponibile).
+
+#### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità Adattiva
+*Dichiara in una riga il metodo adottato (EV/Sales, EV/Gross Profit, P/E o P/FCF) in base alla regola adattiva.*
+
+| Scenario | Assunzioni Chiave (Crescita / Margini / Base Calcolo) | Multiplo Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
+| :--- | :--- | :--- | :--- | :--- |
+| **Bear Case (Stress)** | *(es. decelerazione crescita / compressione margini)* | ...x | ${sym} ... | ...% |
+| **Base Case** | *(scenario centrale normalizzato)* | ...x | ${sym} ... | ...% |
+| **Bull Case** | *(piena esecuzione / espansione margini)* | ...x | ${sym} ... | ...% |
+
+#### 4. Contesto Tecnico & Operatività Watchlist
+- Posizionamento rispetto alle sole medie mobili statisticamente valide (evitando ingressi all-in in downtrend o su estensioni paraboliche; valuta ingressi a tranche/PAC o attesa di conferma).
+- Coerenza operativa dei livelli Watchlist impostati (Stop Loss, Take Profit, Alert) rispetto al profilo di volatilità e agli scenari della matrice.
+
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Specifica chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} esiste margine di sicurezza anche nel Bear Case oppure solo nel Base/Bull Case.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintetizza in 2-3 frasi nette la conclusione operativa, integrando valutazione, qualità dei dati e timing tecnico.
+
+#### 6. Verifiche Critiche (Form 10-Q / Earnings Call) & Disclaimer
+- Elenca **3-4 verifiche puntuali** indispensabili prima di allocare capitale (es. capex/lease commitments, breakdown SBC, concentrazione clienti, guidance margini).
+- Breve disclaimer finale (analisi a scopo informativo ed educativo, non costituisce consulenza finanziaria personalizzata).`;
+}
+
+function buildCyclicalWatchlistPrompt(ctx, base) {
+  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const s = buildPromptSnapshotMetrics(ctx, base);
+
+  const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
+  const grossMarginQ = (qp && qp.grossMargin !== null && qp.grossMargin !== undefined)
+    ? `${fmtNum(qp.grossMargin, 2)}%`
+    : 'N/D';
+
+  return `### RUOLO SPECIALISTICO (Azionario Ciclico)
+Agisci come un analista azionario senior istituzionale (buy-side) specializzato in titoli **CICLICI** (semiconduttori, industriali, materie prime, auto, consumi discrezionali).
+Applica una disciplina **simmetricamente neutrale** sul ciclo:
+- Evita l'euforia al picco (trappola del P/E apparentemente basso su utili massimi insostenibili e leva operativa inversa).
+- Evita il pessimismo automatico al ribasso (riconosci quando il prezzo sconta già una contrazione severa offrendo asimmetria favorevole).
+
+Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **CICLICO** (${s.classNote}).
+
+---
+
+### DATI IN INGRESSO (SNAPSHOT AL ${s.todayStr})
+
+#### 1. PREZZO, POSIZIONAMENTO & CONTESTO TECNICO
+- Prezzo Odierno: **${sym} ${fmtNum(pc.currentPrice)}** (Var. 1D: ${fmtPct(pc.dayChangePercent)} | Chiusura prec.: ${sym} ${fmtNum(pc.previousClose)})
+- Range 52 Settimane: Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)}) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)})
+- Storico Disponibile in DB: **${ctx.quotesCount} sedute**
+- Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
+- Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+
+#### 2. FONDAMENTALI, QUALITÀ CASSA & CONSENSO
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
+- Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'}) | P/B = ${fmtNum(f.priceToBook, 2)}x | P/S = ${fmtNum(f.priceToSales, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x | P/FCF = ${s.pFcfRatio}
+- Margini & Ritorni (TTM): Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROA = ${fmtRatioPct(f.returnOnAssets)}
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio, Cassa & Ciclo Capitale Circolante: Cassa = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN (Debito - Cassa) = ${s.netDebtStr} | Debt/Equity Ratio = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr}) | Inventari YoY / DIO = ${s.inventoryTrendStr}
+- Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'})
+- Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
+
+#### 3. ULTIMA TRIMESTRALE
+- Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
+- EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
+- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Gross Margin Q = ${grossMarginQ} | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
+- Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
+
+#### 4. STORICO MULTI-PERIODO
+- Performance Prezzo: 1W: ${fmtPct(s.hp['1W']?.changePct)} | 1M: ${fmtPct(s.hp['1M']?.changePct)} | 3M: ${fmtPct(s.hp['3M']?.changePct)} | 6M: ${fmtPct(s.hp['6M']?.changePct)} | 1Y: ${fmtPct(s.hp['1Y']?.changePct)} | 3Y: ${fmtPct(s.hp['3Y']?.changePct)} | 5Y: ${fmtPct(s.hp['5Y']?.changePct)}
+- Storico Multiplo P/E: ${peHistLines}
+- Serie Annuale (Ricavi, Margini & Utili):
+${s.annualSeriesTable}
+
+---
+
+### DISCIPLINA METODOLOGICA OBBLIGATORIA
+
+1. **Step 0 — Audit Preliminare dei Dati (Priorità Assoluta):**
+   Verifica prima di tutto la coerenza aritmetica dello snapshot:
+   - Controlla **EV ≈ Market Cap + Debito - Cassa** (segnala EV stantii o segni PFN invertiti).
+   - Controlla la scala di **Debt/Equity** (verifica contro **Debito / (Market Cap / P/B)** per intercettare valori espressi in **%** senza simbolo).
+   - Verifica la coerenza tra **Profit Margin Q** vs **Profit Margin TTM**, la **FCF Conversion** (**FCF / Utile Netto**) e la validità statistica delle SMA rispetto a **Storico Disponibile in DB (${ctx.quotesCount} sedute)**.
+   Segnala in apertura ogni anomalia, scarta i multipli corrotti ed esplicita i valori coerenti usati.
+
+2. **Allineamento Fiscale (FY vs CY) & Posizione nel Ciclo:**
+   Chiarisci esplicitamente l'allineamento tra Anno Fiscale (FY) delle serie annuali e data contabile dell'ultima trimestrale prima di calcolare tassi di crescita o confrontare il run-rate. Identifica la fase ciclica (*trough/ripresa, espansione, picco/late-cycle, contrazione/destocking*).
+
+3. **Divieto di Ragionamento Circolare ("Trappola del P/E Invertito"):**
+   - NON usare mai un **Forward P/E** o un **PEG** bassi calcolati su EPS di consenso di picco come prova di sottovalutazione: nei ciclici gli utili di picco precedono spesso la contrazione.
+   - Allo stesso modo, non liquidare un calo post-trimestrale come "semplice sentiment": testa prima le spiegazioni fondamentali (compressione margini sequenziale, dipendenza da capex clienti, picco ordini), poi verifica se il mercato stia già prezzando eccessivamente lo scenario negativo.
+
+4. **Ancoraggio Obbligatorio della Valutazione Mid-Cycle:**
+   Nella Matrice di Sensibilità, costruisci i tre scenari ancorando esplicitamente l'**EPS Normalizzato (o EBITDA/FCF mid-cycle)** a parametri trasparenti:
+   - **Bear Case (Contrazione ciclica):** applica una contrazione esplicita dei ricavi e/o un ritorno dei margini verso la media storica di metà/basso ciclo (leva operativa inversa), usando un multiplo difensivo (**EV/EBITDA**, **P/E mid-cycle** o **P/B** coerente con ROE normalizzato).
+   - **Base Case (Mid-Cycle):** margini normalizzati sostenibili oltre il picco e crescita moderata.
+   - **Bull Case (Estensione del ciclo):** tenuta o espansione dei margini e conferma della traiettoria di consenso.
+
+5. **Divieto di Allucinazione (Verifiche su Form 10-Q / 10-K):**
+   Non inventare trend storici assenti nello snapshot (es. variazione storica del debito, ordini in portafoglio, impegni *take-or-pay* / supply commitments, garanzie capex, concentrazione clienti, breakdown inventari): segnalali come **verifiche critiche da confermare su Form 10-Q / Earnings Call**.
+
+---
+
+### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
+*Completa analisi, audit e matrice PRIMA di formulare il rating, affinché il verdetto discenda dai calcoli.*
+
+#### 1. Audit Dati & Allineamento FY/CY
+- Elenca in 2-4 bullet sintetici eventuali incongruenze rilevate nello Step 0 (EV, D/E, FCF Conversion, discrepanze FY/CY) e conferma la base dati adottata per l'analisi.
+
+#### 2. Fase del Ciclo, Qualità degli Utili & Red Flag
+- **Posizionamento nel Ciclo & Trimestrale:** Evoluzione pluriennale (FY allineato), dinamica di **Profit/Gross Margin** nell'ultimo trimestre vs TTM e lettura della reazione post-trimestrale.
+- **Qualità Cassa & Bilancio:** Analisi di OCF, FCF, FCF Conversion, PFN/Debito e segnali di leva operativa o capitale circolante (inventari, se presenti).
+- **Tesi Bull vs Scetticismo Bear:** Confronto equilibrato tra ciò che sostiene il ciclo e i rischi reali prezzati dal mercato.
+
+#### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità Mid-Cycle
+*Specifica il multiplo adottato (P/E mid-cycle, EV/EBITDA o P/FCF) e il metodo di normalizzazione dei margini.*
+
+| Scenario | Assunzioni Chiave (Ricavi / Margine Normalizzato / EPS o FCF) | Multiplo Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
+| :--- | :--- | :--- | :--- | :--- |
+| **Bear Case (Contrazione)** | *(es. leva operativa inversa / ritorno a margini storici)* | ...x | ${sym} ... | ...% |
+| **Base Case (Mid-Cycle)** | *(scenario centrale normalizzato)* | ...x | ${sym} ... | ...% |
+| **Bull Case (Estensione Ciclo)** | *(esecuzione consenso / tenuta margini)* | ...x | ${sym} ... | ...% |
+
+#### 4. Contesto Tecnico & Disciplina Operativa
+- Valuta autonomamente il regime tecnico rispetto a SMA 50gg e SMA 200gg (se statisticamente valide): se il titolo è sotto entrambe le medie, gestisci il rischio di ingresso prematuro (tranche/PAC o attesa di stabilizzazione/inversione) senza dogmatismi.
+- Valuta l'adeguatezza dei livelli Watchlist (Stop Loss, Take Profit, Alert) rispetto al Beta (${fmtNum(beta, 2)}) e ai livelli Bear/Base.
+
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Dichiara se a ${sym} ${fmtNum(pc.currentPrice)} il titolo offre margine di sicurezza anche nel Bear Case (scenario di contrazione ciclica) oppure solo nel Base/Bull Case.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi secca in 2-3 frasi che integra valutazione mid-cycle, qualità dei flussi di cassa e timing tecnico.
+
+#### 6. Verifiche Critiche (Form 10-Q / Earnings Call) & Disclaimer
+- **3-4 verifiche puntuali** (es. supply/capex commitments off-balance-sheet, concentrazione top clienti, dinamica inventari/backlog, guidance Gross Margin prossimo trimestre).
+- Breve disclaimer finale (scopo informativo ed educativo, non consulenza finanziaria personalizzata).`;
+}
+
+function buildFinancialServicesWatchlistPrompt(ctx, base) {
+  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const s = buildPromptSnapshotMetrics(ctx, base);
+
+  const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
+
+  return `### RUOLO SPECIALISTICO (🏦 Financial Services)
+Agisci come un analista azionario senior istituzionale (buy-side) specializzato in **FINANCIAL SERVICES** (banche commerciali e d'investimento, assicurazioni, asset manager, pagamenti e servizi finanziari).
+Mantieni un approccio rigorosamente empirico e **simmetricamente neutrale**, valutando questi titoli con i parametri propri del settore finanziario (**P/B vs ROE**, qualità degli attivi, sensibilità ai tassi e solidità patrimoniale), NON con metriche industriali improprie.
+
+Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **FINANCIAL_SERVICES** (Financial Services — ${s.classNote}).
+
+---
+
+### DATI IN INGRESSO (SNAPSHOT AL ${s.todayStr})
+
+#### 1. PREZZO, POSIZIONAMENTO & CONTESTO TECNICO
+- Prezzo Odierno: **${sym} ${fmtNum(pc.currentPrice)}** (Var. 1D: ${fmtPct(pc.dayChangePercent)} | Chiusura prec.: ${sym} ${fmtNum(pc.previousClose)})
+- Range 52 Settimane: Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)}) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)})
+- Storico Disponibile in DB: **${ctx.quotesCount} sedute**
+- Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
+- Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+
+#### 2. FONDAMENTALI FINANZIARI & CONSENSO
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}**
+- Multipli Settoriali: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | **Price/Book (P/B) = ${fmtNum(f.priceToBook, 2)}x** | Price/Sales = ${fmtNum(f.priceToSales, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x
+- Redditività Capitale & Margini: **ROE = ${fmtRatioPct(f.returnOnEquity)}** | **ROA = ${fmtRatioPct(f.returnOnAssets)}** | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)}
+- Conto Economico (TTM): Ricavi Netti / Intermediazione = ${fmtBigMoney(f.totalRevenue, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Remunerazione Azionisti & Rischio: **Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | **Payout Ratio: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'}**) | Beta = ${fmtNum(beta, 2)}
+- Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
+
+#### 3. ULTIMA TRIMESTRALE
+- Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
+- EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
+- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
+
+#### 4. STORICO MULTI-PERIODO
+- Performance Prezzo: 1W: ${fmtPct(s.hp['1W']?.changePct)} | 1M: ${fmtPct(s.hp['1M']?.changePct)} | 3M: ${fmtPct(s.hp['3M']?.changePct)} | 6M: ${fmtPct(s.hp['6M']?.changePct)} | 1Y: ${fmtPct(s.hp['1Y']?.changePct)} | 3Y: ${fmtPct(s.hp['3Y']?.changePct)} | 5Y: ${fmtPct(s.hp['5Y']?.changePct)}
+- Storico Multiplo P/E: ${peHistLines}
+- Serie Annuale (Ricavi & Utili):
+${s.annualSeriesTable}
+
+---
+
+### DISCIPLINA METODOLOGICA OBBLIGATORIA (FINANCIAL SERVICES)
+
+1. **Step 0 — Audit Preliminare & Regola Contabile Bancaria/Assicurativa:**
+   - **NON applicare EV, EV/EBITDA, FCF o Debt/Equity industriali** a banche e assicurazioni (la raccolta/depositi e le riserve tecniche fanno parte del modello operativo, non sono debito finanziario industriale).
+   - Verifica la coerenza di **Market Cap**, **P/B vs ROE** (Price-to-Book giustificato = **(ROE - g) / (Ke - g)**), **P/E**, **Payout Ratio** e validità statistica delle SMA rispetto alle **${ctx.quotesCount} sedute** in DB.
+2. **Allineamento Fiscale (FY vs CY):** Verifica l'allineamento tra periodo trimestrale e chiusure annuali storiche.
+3. **Analisi Sensibilità Tassi, Margini Commissioni & Rischio Credito:** Non considerare un basso P/E bancario/assicurativo automaticamente economico se il **ROE** è vicino al picco del ciclo dei tassi (NIM in calo su tagli BCE/Fed) o se il costo del rischio (NPL/accantonamenti) è artificialmente depresso.
+4. **Divieto di Allucinazione (Pillar 3 / Form 10-Q):** Non inventare CET1 Ratio, Combined Ratio, LCR, NII o AuM non forniti nello snapshot: elencali tra le verifiche critiche da confermare nei documenti regolamentari.
+
+---
+
+### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
+
+#### 1. Audit Dati & Coerenza Multipli Finanziari
+- Sintesi in 2-4 bullet su coerenza di P/B, ROE/ROA, P/E, Payout Ratio, allineamento FY/CY e validità SMA.
+
+#### 2. Modello di Business, Redditività (ROE vs P/B) & Ultima Trimestrale
+- **Qualità della Redditività:** Analisi di ROE, ROA, sostenibilità del rendimento da dividendi/buyback e mix di ricavi (NII vs commissioni/gestito/assicurativo o take-rate per pagamenti).
+- **Lettura Critica del Mercato:** Tesi Bull (remunerazione capitale, efficienza costi) vs rischi reali (taglio tassi su NIM, qualità credito/NPL, pressione regolatoria).
+
+#### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità (P/B & P/E Normalizzati)
+| Scenario | Assunzioni Chiave (ROE Normalizzato / Costo Credito / Tassi) | Multiplo Target (P/B o P/E) | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
+| :--- | :--- | :--- | :--- | :--- |
+| **Bear Case (Stress)** | *(es. tagli tassi su NIM / aumento accantonamenti)* | ...x | ${sym} ... | ...% |
+| **Base Case** | *(ROE mid-cycle e payout sostenibile)* | ...x | ${sym} ... | ...% |
+| **Bull Case** | *(tenuta margini / crescita commissioni / buyback)* | ...x | ${sym} ... | ...% |
+
+#### 4. Contesto Tecnico & Operatività Watchlist
+- Posizionamento rispetto a SMA 50/200gg (valide) e valutazione di Stop Loss, Take Profit e Alert impostati in watchlist.
+
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]**
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi in 2-3 frasi su valutazione ROE/P/B, sostenibilità dividendo e timing.
+
+#### 6. Verifiche Critiche (Pillar 3 / Form 10-Q / Earnings Call) & Disclaimer
+- Elenca **3-4 verifiche puntuali**: CET1 / Solvency II Ratio, sensibilità NII ai tassi, Cost/Income Ratio, Costo del Rischio / NPL o Combined Ratio.
+- Breve disclaimer finale (scopo informativo ed educativo, non consulenza finanziaria personalizzata).`;
+}
+
 /**
- * Builds the style-specific AI prompt (GROWTH / VALUE / CICLICO / DIFENSIVO)
+ * Builds the style-specific AI prompt (GROWTH / VALUE / FINANCIAL_SERVICES / CICLICO / DIFENSIVO)
  * populated with complete fundamentals, multi-year history, quarterly performance, and today's price.
  */
 function buildWatchlistStockAnalysisPrompt(ctx) {
@@ -758,6 +1189,42 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
     `- Storico Multiplo P/E degli ultimi anni: ${peHistLines}`,
     `- Storico Ricavi & Utili Annuali (ultimi anni):\n  | Anno | Ricavi | Utile Netto | Profit Margin |\n  | :--- | :--- | :--- | :--- |\n${revHistLines}`
   ].join('\n');
+
+  if (cat === 'GROWTH') {
+    return {
+      prompt: buildGrowthWatchlistPrompt(ctx, { f, pc, qp, cur, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines }),
+      ticker: ctx.ticker,
+      name: ctx.name,
+      currency: cur,
+      equityCategory: cat,
+      equityCategorySource: ctx.equityCategorySource,
+      styleLabel: styleCfg.label
+    };
+  }
+
+  if (cat === 'CICLICO') {
+    return {
+      prompt: buildCyclicalWatchlistPrompt(ctx, { f, pc, qp, cur, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines }),
+      ticker: ctx.ticker,
+      name: ctx.name,
+      currency: cur,
+      equityCategory: cat,
+      equityCategorySource: ctx.equityCategorySource,
+      styleLabel: styleCfg.label
+    };
+  }
+
+  if (cat === 'FINANCIAL_SERVICES') {
+    return {
+      prompt: buildFinancialServicesWatchlistPrompt(ctx, { f, pc, qp, cur, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines }),
+      ticker: ctx.ticker,
+      name: ctx.name,
+      currency: cur,
+      equityCategory: cat,
+      equityCategorySource: ctx.equityCategorySource,
+      styleLabel: styleCfg.label
+    };
+  }
 
   const prompt = `### RUOLO SPECIALISTICO (${styleCfg.badge})
 Agisci come un ${styleCfg.roleFocus}.
@@ -857,6 +1324,25 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
     if (f.priceToBook && f.priceToBook <= 1.5) {
       score += 1; valuationReasons.push(`Price/Book contenuto (${fmtNum(f.priceToBook, 2)}x)`);
     }
+  } else if (cat === 'FINANCIAL_SERVICES') {
+    const roePct = f.returnOnEquity !== null && f.returnOnEquity !== undefined
+      ? (Math.abs(Number(f.returnOnEquity)) <= 2 ? Number(f.returnOnEquity) * 100 : Number(f.returnOnEquity))
+      : null;
+    if (f.priceToBook && f.priceToBook <= 1.15) {
+      score += 1; valuationReasons.push(`P/B finanziario contenuto (${fmtNum(f.priceToBook, 2)}x)`);
+    } else if (f.priceToBook && f.priceToBook >= 2.6) {
+      score -= 1; valuationReasons.push(`P/B elevato per il comparto finanziario (${fmtNum(f.priceToBook, 2)}x)`);
+    }
+    if (roePct !== null && roePct >= 12) {
+      score += 1; valuationReasons.push(`ROE solido (${fmtNum(roePct, 1)}%)`);
+    }
+    if (effectivePe) {
+      if (effectivePe <= 10.5) { score += 1; valuationReasons.push(`P/E contenuto (${fmtNum(effectivePe, 1)}x)`); }
+      else if (effectivePe >= 22) { score -= 1; valuationReasons.push(`Multiplo P/E elevato (${fmtNum(effectivePe, 1)}x)`); }
+    }
+    if (divYield >= 4.0) {
+      score += 1; valuationReasons.push(`Dividend Yield attrattivo (${fmtPct(divYield, false)})`);
+    }
   } else if (cat === 'CICLICO') {
     if (f.priceToBook && f.priceToBook <= 1.6) { score += 1; valuationReasons.push(`P/B ciclico moderato (${fmtNum(f.priceToBook, 2)}x)`); }
     else if (f.priceToBook && f.priceToBook >= 4.5) { score -= 1; valuationReasons.push(`P/B elevato per un titolo ciclico (${fmtNum(f.priceToBook, 2)}x)`); }
@@ -910,6 +1396,7 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
   const epsRef = (f.forwardEps && f.forwardEps > 0) ? Number(f.forwardEps) : ((f.trailingEps && f.trailingEps > 0) ? Number(f.trailingEps) : null);
   const styleMult = cat === 'GROWTH' ? { bear: 18, base: 24, bull: 30 }
     : cat === 'CICLICO' ? { bear: 11, base: 14, bull: 17 }
+    : cat === 'FINANCIAL_SERVICES' ? { bear: 7, base: 10, bull: 13 }
     : cat === 'DIFENSIVO' ? { bear: 13, base: 16, bull: 19 }
     : { bear: 10, base: 13, bull: 16 };
 

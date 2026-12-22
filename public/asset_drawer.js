@@ -373,6 +373,7 @@
                       <option value="DIFENSIVO">🛡️ Difensivo</option>
                       <option value="GROWTH">🚀 Growth</option>
                       <option value="VALUE">💎 Value</option>
+                      <option value="FINANCIAL_SERVICES">🏦 Financial Services</option>
                       <option value="CICLICO">🔄 Ciclico</option>
                       <option value="AUTO">🤖 Ricalcola Automaticamente</option>
                     </select>
@@ -1095,6 +1096,7 @@
     DIFENSIVO: { text: '🛡️ Difensivo', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border-teal-500/30' },
     GROWTH: { text: '🚀 Growth', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-500/30' },
     VALUE: { text: '💎 Value', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30' },
+    FINANCIAL_SERVICES: { text: '🏦 Financial Services', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-cyan-100 text-cyan-800 dark:bg-cyan-950/60 dark:text-cyan-300 border-cyan-500/30' },
     CICLICO: { text: '🔄 Ciclico', cls: 'px-1.5 py-0.5 rounded text-[10px] font-bold font-mono border bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-500/30' }
   };
 

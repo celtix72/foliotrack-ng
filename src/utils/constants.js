@@ -254,20 +254,23 @@ const TRANSACTION_TYPES = [
 
 const RISK_CATEGORIES = ['LOW', 'MEDIUM', 'HIGH'];
 
-const EQUITY_STYLE_CATEGORIES = ['DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO'];
+const EQUITY_STYLE_CATEGORIES = ['DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO'];
 
 /**
  * Normalizes an equity style category string into one of:
- * 'DIFENSIVO' | 'GROWTH' | 'VALUE' | 'CICLICO' | null
+ * 'DIFENSIVO' | 'GROWTH' | 'VALUE' | 'FINANCIAL_SERVICES' | 'CICLICO' | null
  *
  * @param {string} [val]
- * @returns {'DIFENSIVO'|'GROWTH'|'VALUE'|'CICLICO'|null}
+ * @returns {'DIFENSIVO'|'GROWTH'|'VALUE'|'FINANCIAL_SERVICES'|'CICLICO'|null}
  */
 function normalizeEquityStyleCategory(val) {
   if (!val) return null;
   const clean = String(val).trim().toUpperCase().replace(/[\s-]+/g, '_');
   if (['DIFENSIVO', 'DIFENSIVI', 'DEFENSIVE', 'DEFENSIVO'].includes(clean)) return 'DIFENSIVO';
   if (['GROWTH', 'CRESCITA'].includes(clean)) return 'GROWTH';
+  if (['FINANCIAL_SERVICES', 'FINANCIAL', 'FINANCIALS', 'FINANCE', 'FINANZIARIO', 'FINANZIARI', 'FINTECH', 'BANCHE', 'BANCA', 'BANK', 'ASSICURAZIONI'].includes(clean)) {
+    return 'FINANCIAL_SERVICES';
+  }
   if (['VALUE', 'VALORE'].includes(clean)) return 'VALUE';
   if (['CICLICO', 'CICLICI', 'CYCLICAL', 'CYCLICALS'].includes(clean)) return 'CICLICO';
   return null;

@@ -60,11 +60,12 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
   test('Style-specific prompts include all fundamentals, multi-year history, post-quarterly change, and today price evaluation', async () => {
     const db = getDb();
 
-    // Seed 4 equity styles + non-equity ETF + multi-year quotes + cached fundamentals
+    // Seed 5 equity styles + non-equity ETF + multi-year quotes + cached fundamentals
     const seedAssets = [
       { ticker: 'MSFT', name: 'Microsoft Corporation', type: 'EQUITY', currency: 'USD', price: 430.0, sector: 'Information Technology', industry: 'Software - Infrastructure', pe: 34.0, div: 0.75, beta: 1.05, cat: 'GROWTH' },
       { ticker: 'MU', name: 'Micron Technology, Inc.', type: 'EQUITY', currency: 'USD', price: 110.0, sector: 'Information Technology', industry: 'Semiconductors', pe: 9.5, div: 0.4, beta: 2.3, cat: 'CICLICO' },
-      { ticker: 'ISP.MI', name: 'Intesa Sanpaolo', type: 'EQUITY', currency: 'EUR', price: 4.10, sector: 'Financials', industry: 'Banks - Regional', pe: 8.8, div: 6.8, beta: 0.85, cat: 'VALUE' },
+      { ticker: 'ISP.MI', name: 'Intesa Sanpaolo', type: 'EQUITY', currency: 'EUR', price: 4.10, sector: 'Financials', industry: 'Banks - Regional', pe: 8.8, div: 6.8, beta: 0.85, cat: 'FINANCIAL_SERVICES' },
+      { ticker: 'ENI.MI', name: 'Eni S.p.A.', type: 'EQUITY', currency: 'EUR', price: 14.20, sector: 'Energy', industry: 'Oil & Gas Integrated', pe: 8.2, div: 6.3, beta: 0.92, cat: 'VALUE' },
       { ticker: 'ENEL.MI', name: 'Enel S.p.A.', type: 'EQUITY', currency: 'EUR', price: 7.15, sector: 'Utilities', industry: 'Utilities - Regulated Electric', pe: 12.2, div: 5.9, beta: 0.71, cat: 'DIFENSIVO' },
       { ticker: 'VWCE.DE', name: 'Vanguard FTSE All-World ETF', type: 'ETF', currency: 'EUR', price: 132.0, sector: 'Broad Market', industry: null, pe: null, div: 1.5, beta: null, cat: null }
     ];
@@ -183,19 +184,31 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.ok(muBuilt.prompt.includes('Trappola del P/E Invertito'));
     assert.ok(muBuilt.prompt.includes('Prezzo Odierno'));
     assert.ok(muBuilt.prompt.includes('$ 110,00'));
-    assert.ok(muBuilt.prompt.includes('Variazione dal rilascio ad oggi: +10.00%'));
+    assert.ok(muBuilt.prompt.includes('Var.: +10.00%'));
     assert.ok(muBuilt.prompt.includes('2023'));
-    assert.ok(muBuilt.prompt.includes('VALUTAZIONE DEL PREZZO ODIERNO'));
-    assert.ok(muBuilt.prompt.includes('Target Price Medio = **$ 145,00**'));
+    assert.ok(muBuilt.prompt.includes('Valutazione al Prezzo Odierno'));
+    assert.ok(muBuilt.prompt.includes('Step 0 — Audit Preliminare dei Dati'));
+    assert.ok(muBuilt.prompt.includes('Matrice di Sensibilità Mid-Cycle'));
+    assert.ok(muBuilt.prompt.includes('FCF Conversion:'));
+    assert.ok(muBuilt.prompt.includes('Target Medio = **$ 145,00**'));
 
     // Verify all 4 styles produce their own tailored criteria
     const msftCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'MSFT', skipLive: true });
     const msftPrompt = buildWatchlistStockAnalysisPrompt(msftCtx).prompt;
     assert.ok(msftPrompt.includes('GROWTH') && msftPrompt.includes('PEG di Peter Lynch'));
+    assert.ok(msftPrompt.includes('Step 0 — Audit Preliminare dei Dati'));
+    assert.ok(msftPrompt.includes('Regola Valutativa Adattiva (Pre-Profit vs Profitable Growth)'));
+    assert.ok(msftPrompt.includes('Rule of 40'));
+    assert.ok(msftPrompt.includes('Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)'));
+    assert.ok(msftPrompt.includes('Rating Operativo:'));
 
     const ispCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'ISP.MI', skipLive: true });
     const ispPrompt = buildWatchlistStockAnalysisPrompt(ispCtx).prompt;
-    assert.ok(ispPrompt.includes('VALUE') && ispPrompt.includes('Value Trap'));
+    assert.ok(ispPrompt.includes('FINANCIAL_SERVICES') && ispPrompt.includes('P/B vs ROE'));
+
+    const eniCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'ENI.MI', skipLive: true });
+    const eniPrompt = buildWatchlistStockAnalysisPrompt(eniCtx).prompt;
+    assert.ok(eniPrompt.includes('VALUE') && eniPrompt.includes('Value Trap'));
 
     const enelCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'ENEL.MI', skipLive: true });
     const enelPrompt = buildWatchlistStockAnalysisPrompt(enelCtx).prompt;
@@ -248,7 +261,7 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.equal(analyzeData.equityCategory, 'CICLICO');
     assert.ok(STOCK_RATINGS.includes(analyzeData.verdict), `Expected canonical verdict, got ${analyzeData.verdict}`);
     assert.ok(analyzeData.verdictSummary && analyzeData.verdictSummary.length > 5);
-    assert.ok(analyzeData.prompt.includes('Bear Case (Stress)'));
+    assert.ok(analyzeData.prompt.includes('Bear Case (Contrazione)'));
     assert.ok(analyzeData.prompt.includes('DISCIPLINA METODOLOGICA OBBLIGATORIA'));
     assert.ok(analyzeData.prompt.includes('FY vs CY'));
     assert.ok(analyzeData.response.includes('Analisi Specifica (Ciclico)'));
@@ -293,6 +306,16 @@ Ottimi margini.
 - **Giudizio Esplicito sul Prezzo:** **POTENZIALMENTE SOTTOVALUTATO**
     `);
     assert.equal(fallbackExtracted.verdict, 'BUY');
+
+    const growthSection5Extracted = extractStockAnalysisVerdict(`
+#### 1. Audit Dati & Affidabilità dello Snapshot
+- Coerenza EV verificata.
+#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+- **Giudizio sul Prezzo:** **PREZZO EQUO (FAIR)** — Margine di sicurezza ridotto nel Bear Case.
+- **Rating Operativo:** **WATCHLIST** — Multiplo EV/Sales tirato in attesa di conferma trimestrale sulla crescita YoY.
+    `);
+    assert.equal(growthSection5Extracted.verdict, 'WATCHLIST');
+    assert.ok(growthSection5Extracted.verdictSummary.includes('Multiplo EV/Sales tirato'));
   });
 
   test('GET /api/ai/reports filters and searches stored stock analyses by ticker, category, verdict, and keyword q', async () => {

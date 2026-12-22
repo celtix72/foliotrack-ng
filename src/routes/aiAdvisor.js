@@ -487,7 +487,7 @@ router.post('/chat', async (req, res) => {
     if (prompt.includes('analista finanziario senior') || prompt.includes('report settimanale') || prompt.includes('Tabella Riepilogativa delle Performance')) {
       reportType = 'REPORT_SETTIMANALE';
       reportTitle = 'Report Settimanale Performance & News';
-    } else if (prompt.includes('RUOLO SPECIALISTICO') && prompt.includes('VALUTAZIONE DEL PREZZO ODIERNO')) {
+    } else if (prompt.includes('RUOLO SPECIALISTICO') && (/VALUTAZIONE DEL PREZZO ODIERNO/i.test(prompt) || /Valutazione al Prezzo Odierno/i.test(prompt))) {
       reportType = 'WATCHLIST_STOCK_ANALYSIS';
       const titleMatch = prompt.match(/Analizza il titolo \*\*([^*]+)\*\*/);
       stockTicker = titleMatch ? titleMatch[1].trim().toUpperCase() : null;

@@ -197,7 +197,7 @@ function createSchema(database) {
       region TEXT,
       sector TEXT,
       industry TEXT DEFAULT NULL,
-      equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'CICLICO')),
+      equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO')),
       equityCategorySource TEXT NOT NULL DEFAULT 'AUTO' CHECK(equityCategorySource IN ('AUTO', 'MANUAL')),
       riskCategory TEXT DEFAULT 'MEDIUM' CHECK(riskCategory IN ('LOW', 'MEDIUM', 'HIGH')),
       targetPrice REAL,
@@ -622,6 +622,84 @@ function createSchema(database) {
   try { database.exec("ALTER TABLE assets ADD COLUMN industry TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN equityCategory TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN equityCategorySource TEXT NOT NULL DEFAULT 'AUTO'"); } catch {}
+
+  // Upgrade existing assets CHECK constraint to include FINANCIAL_SERVICES when missing
+  try {
+    const assetsSchemaRow = database.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='assets'").get();
+    if (assetsSchemaRow && assetsSchemaRow.sql && assetsSchemaRow.sql.includes('CHECK') && !assetsSchemaRow.sql.includes('FINANCIAL_SERVICES')) {
+      database.pragma('foreign_keys = OFF');
+      database.exec(`
+        BEGIN TRANSACTION;
+        CREATE TABLE assets_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ticker TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          name TEXT NOT NULL,
+          type TEXT DEFAULT 'EQUITY',
+          exchange TEXT,
+          currency TEXT NOT NULL DEFAULT 'EUR',
+          currentPrice REAL NOT NULL DEFAULT 0.0,
+          changePercent REAL DEFAULT 0.0,
+          changeValue REAL DEFAULT 0.0,
+          pe REAL,
+          forwardPE REAL,
+          eps REAL,
+          beta REAL,
+          dividendYield REAL DEFAULT 0.0,
+          country TEXT,
+          region TEXT,
+          sector TEXT,
+          industry TEXT DEFAULT NULL,
+          equityCategory TEXT DEFAULT NULL CHECK(equityCategory IS NULL OR equityCategory IN ('DIFENSIVO', 'GROWTH', 'VALUE', 'FINANCIAL_SERVICES', 'CICLICO')),
+          equityCategorySource TEXT NOT NULL DEFAULT 'AUTO' CHECK(equityCategorySource IN ('AUTO', 'MANUAL')),
+          riskCategory TEXT DEFAULT 'MEDIUM' CHECK(riskCategory IN ('LOW', 'MEDIUM', 'HIGH')),
+          targetPrice REAL,
+          stopLoss REAL,
+          openPrice REAL DEFAULT 0.0,
+          highPrice REAL DEFAULT 0.0,
+          lowPrice REAL DEFAULT 0.0,
+          previousClose REAL DEFAULT 0.0,
+          dataSource TEXT DEFAULT 'YAHOO' CHECK(dataSource IN ('YAHOO', 'BORSA_ITALIANA', 'GOOGLE', 'MANUAL', 'DELISTED')),
+          quoteDate TEXT,
+          marketState TEXT,
+          regularMarketTime TEXT,
+          preMarketPrice REAL DEFAULT NULL,
+          preMarketChange REAL DEFAULT NULL,
+          preMarketChangePercent REAL DEFAULT NULL,
+          preMarketTime TEXT DEFAULT NULL,
+          postMarketPrice REAL DEFAULT NULL,
+          postMarketChange REAL DEFAULT NULL,
+          postMarketChangePercent REAL DEFAULT NULL,
+          postMarketTime TEXT DEFAULT NULL,
+          lastSyncStatus TEXT DEFAULT 'OK',
+          lastSyncError TEXT,
+          lastSyncAt TEXT,
+          historicalSyncStatus TEXT,
+          historicalSyncError TEXT,
+          historicalSyncAt TEXT,
+          taxRate REAL DEFAULT NULL,
+          taxCategory TEXT DEFAULT NULL,
+          updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+      `);
+      const oldCols = new Set(database.prepare('PRAGMA table_info(assets)').all().map(c => c.name));
+      const newCols = database.prepare('PRAGMA table_info(assets_new)').all().map(c => c.name);
+      const commonCols = newCols.filter(c => oldCols.has(c));
+      if (commonCols.length > 0) {
+        const colSql = commonCols.join(', ');
+        database.exec(`INSERT INTO assets_new (${colSql}) SELECT ${colSql} FROM assets;`);
+      }
+      database.exec(`
+        DROP TABLE assets;
+        ALTER TABLE assets_new RENAME TO assets;
+        COMMIT;
+      `);
+      database.pragma('foreign_keys = ON');
+    }
+  } catch (migErr) {
+    try { database.exec('ROLLBACK'); } catch {}
+    try { database.pragma('foreign_keys = ON'); } catch {}
+    console.warn('[DB Migration] Impossibile aggiornare CHECK assets.equityCategory:', migErr.message);
+  }
 
   // Ensure equityCategory is NULL for non-equity instruments and kept up-to-date automatically for AUTO equities
   try {

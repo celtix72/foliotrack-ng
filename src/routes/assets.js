@@ -311,10 +311,10 @@ router.post('/', (req, res) => {
   if (equityCategory !== undefined && equityCategory !== null && String(equityCategory).trim() !== '' && String(equityCategory).trim().toUpperCase() !== 'AUTO') {
     const normStyle = normalizeEquityStyleCategory(equityCategory);
     if (!normStyle) {
-      return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, CICLICO, AUTO.' });
+      return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, CICLICO, AUTO.' });
     }
     if (!isEquity) {
-      return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Ciclico è consentita solo per asset azionari.' });
+      return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Financial Services/Ciclico è consentita solo per asset azionari.' });
     }
     nextEquityCategory = normStyle;
     nextEquityCategorySource = 'MANUAL';
@@ -473,10 +473,10 @@ router.put('/:ticker', (req, res) => {
     } else {
       const normCat = normalizeEquityStyleCategory(rawCat);
       if (!normCat) {
-        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, CICLICO, AUTO.' });
+        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, CICLICO, AUTO.' });
       }
       if (!isEquity) {
-        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Ciclico è consentita solo per asset azionari.' });
+        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Financial Services/Ciclico è consentita solo per asset azionari.' });
       }
       nextEqCat = normCat;
       nextEqSrc = 'MANUAL';
@@ -590,10 +590,10 @@ router.put('/:ticker/classification', (req, res) => {
     } else {
       const normCat = normalizeEquityStyleCategory(rawCat);
       if (!normCat) {
-        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, CICLICO, AUTO.' });
+        return res.status(400).json({ success: false, error: 'Categoria azionaria non valida. Valori ammessi: DIFENSIVO, GROWTH, VALUE, FINANCIAL_SERVICES, CICLICO, AUTO.' });
       }
       if (!isEquity) {
-        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Ciclico è consentita solo per asset azionari.' });
+        return res.status(400).json({ success: false, error: 'La categorizzazione Difensivo/Growth/Value/Financial Services/Ciclico è consentita solo per asset azionari.' });
       }
       nextEqCat = normCat;
       nextEqSrc = 'MANUAL';
