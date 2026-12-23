@@ -281,13 +281,26 @@ async function discoverProviderModels({ provider, apiKey, forceRefresh = false }
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.data)) {
-          // Prioritize curated popular families + top live chat models
           for (const m of data.data) {
             const id = String(m.id || '').trim();
-            if (/^(anthropic\/claude|deepseek\/|google\/gemini|openai\/gpt-[45]|openai\/o|meta-llama\/llama-3\.[34]|qwen\/qwen|mistralai\/mistral|nvidia\/)/i.test(id)) {
-              const suit = evaluateStockAnalysisModelSuitability('openrouter', id);
-              discovered.push({ id, label: m.name || id, source: 'live', matrixWarning: suit.warning || null });
+            if (!id) continue;
+            const mod = String(m?.architecture?.modality || '').toLowerCase();
+            if (/(->image|->audio|image->image|tts|whisper|embedding|moderation)/i.test(mod) || /\/(dall-e|whisper|tts|embedding|flux|stable-diffusion)/i.test(id)) {
+              continue;
             }
+            const promptTokUsd = m?.pricing?.prompt !== undefined && m?.pricing?.prompt !== null ? Number(m.pricing.prompt) : null;
+            const compTokUsd = m?.pricing?.completion !== undefined && m?.pricing?.completion !== null ? Number(m.pricing.completion) : null;
+            const apiDiscount = m?.pricing?.discount !== undefined && m?.pricing?.discount !== null ? Number(m.pricing.discount) : 0;
+            const suit = evaluateStockAnalysisModelSuitability('openrouter', id);
+            discovered.push({
+              id,
+              label: m.name || id,
+              source: 'live',
+              matrixWarning: suit.warning || null,
+              promptPer1M: (promptTokUsd !== null && isFinite(promptTokUsd) && promptTokUsd >= 0) ? Number((promptTokUsd * 1e6).toFixed(4)) : null,
+              completionPer1M: (compTokUsd !== null && isFinite(compTokUsd) && compTokUsd >= 0) ? Number((compTokUsd * 1e6).toFixed(4)) : null,
+              apiDiscountPercent: (isFinite(apiDiscount) && apiDiscount > 0) ? Math.round(apiDiscount > 1 ? apiDiscount : apiDiscount * 100) : 0
+            });
           }
         }
       }
@@ -382,22 +395,132 @@ function isBatchSupportedLlm(provider, modelId) {
   return evaluateBatchModeSupport(provider, modelId).supported;
 }
 
+const PROMPT_ESTIMATED_INPUT_TOKENS = 2800;
+const PROMPT_ESTIMATED_OUTPUT_TOKENS = 4500;
+
+// Known reference OpenRouter prices ($ per 1M tokens) for offline curated entries;
+// when live OpenRouter /api/v1/models is reachable, live API pricing overrides these cleanly.
+const CURATED_OPENROUTER_PRICING_PER_1M = {
+  'google/gemini-3-flash-preview': { promptPer1M: 0.50, completionPer1M: 3.00 },
+  'google/gemini-4-hydrogen': { promptPer1M: 1.50, completionPer1M: 7.50 }
+};
+
+function scoreModelAdequacyForStockAnalysis(provider, modelId) {
+  const cleanId = String(modelId || '').trim().toLowerCase();
+  const baseId = cleanId.endsWith(':batch') ? cleanId.slice(0, -6) : cleanId;
+  const cleanProv = String(provider || '').trim().toLowerCase();
+
+  if (/(flash-lite|\bnano\b|\bgpt-3\.5\b|claude-3-haiku|\b[1-4]b\b)/i.test(baseId)) {
+    return { score: 1, label: '1/5 • Inadeguato', reason: 'Modello mini/nano: errori frequenti su Matrice e Step 0.' };
+  }
+  if (/(\bgpt-4o-mini\b|haiku-3\.5|mistral-7b|mixtral-8x7b|\b[789]b\b|nemotron-3\.5-lightning|lightning)/i.test(baseId)) {
+    return { score: 2, label: '2/5 • Base', reason: 'Modello leggero: rischio imprecisioni aritmetiche su Matrice Bear/Base/Bull.' };
+  }
+  if (/(gemini-4-hydrogen|gemini-2\.5-pro|claude-sonnet-5|claude-3\.7-sonnet|claude-opus|\bgpt-5\b|\bo3\b(?!-mini)|deepseek-r1)/i.test(baseId)) {
+    return { score: 5, label: '5/5 • Ottimale', reason: 'Massima precisione su Step 0 Audit, FY/CY e Matrice di Sensibilità.' };
+  }
+  if (/(gemini-3-flash|gemini-2\.5-flash|gemini-flash-latest|claude-haiku-5|claude-3\.5-sonnet|deepseek-chat|deepseek-v3|\bgpt-4\.1\b(?!-mini)|\bgpt-4o\b(?!-mini)|llama-3\.3-70b|llama-3\.1-405b|qwen-?2\.5-72b|qwen3-235b|mistral-large|nemotron-3-ultra)/i.test(baseId)) {
+    if (baseId.endsWith(':free')) {
+      return { score: 3, label: '3/5 • Discreto (Free)', reason: 'Buona qualità ma soggetto a rate-limit e nessun Batch -50%.' };
+    }
+    return { score: 4, label: '4/5 • Consigliato', reason: 'Ottimo equilibrio costo/precisione per analisi fondamentali e Matrice.' };
+  }
+  if (baseId.endsWith(':free') || /(14b|24b|32b|mini|1\.5-flash|2\.0-flash)/i.test(baseId)) {
+    return { score: 3, label: '3/5 • Discreto', reason: 'Adeguato per sintesi, verificare con attenzione i calcoli della Matrice.' };
+  }
+  if (cleanProv === 'openrouter' || cleanProv === 'gemini' || cleanProv === 'openai' || cleanProv === 'nvidia') {
+    return { score: 3, label: '3/5 • Standard', reason: 'Modello general-purpose non specificamente calibrato sui prompt azionari.' };
+  }
+  return { score: 3, label: '3/5 • Standard', reason: 'Valutazione standard.' };
+}
+
+function enrichModelCatalogEntry(provider, modelItem, livePricingByBaseId = null) {
+  const cleanId = String(modelItem?.id || '').trim();
+  const lowerId = cleanId.toLowerCase();
+  const baseLower = lowerId.endsWith(':batch') ? lowerId.slice(0, -6) : lowerId;
+
+  const batchMeta = evaluateBatchModeSupport(provider, cleanId);
+  const adequacy = scoreModelAdequacyForStockAnalysis(provider, cleanId);
+  const suit = evaluateStockAnalysisModelSuitability(provider, cleanId);
+
+  const liveBase = livePricingByBaseId && livePricingByBaseId.get(baseLower);
+  const curatedBase = CURATED_OPENROUTER_PRICING_PER_1M[baseLower] || null;
+
+  let promptPer1M = (modelItem?.promptPer1M !== undefined && modelItem?.promptPer1M !== null)
+    ? modelItem.promptPer1M
+    : (liveBase?.promptPer1M ?? curatedBase?.promptPer1M ?? null);
+  let completionPer1M = (modelItem?.completionPer1M !== undefined && modelItem?.completionPer1M !== null)
+    ? modelItem.completionPer1M
+    : (liveBase?.completionPer1M ?? curatedBase?.completionPer1M ?? null);
+
+  if (lowerId.endsWith(':free')) {
+    promptPer1M = 0;
+    completionPer1M = 0;
+  }
+
+  const isFree = lowerId.endsWith(':free')
+    || (promptPer1M !== null && completionPer1M !== null && Number(promptPer1M) === 0 && Number(completionPer1M) === 0);
+
+  const apiDiscountPct = Number(modelItem?.apiDiscountPercent || liveBase?.apiDiscountPercent || 0);
+  const isBatch = Boolean(batchMeta.supported);
+  const discountPercent = isFree ? 0 : Math.max(isBatch ? batchMeta.discountPercent : 0, isFinite(apiDiscountPct) ? apiDiscountPct : 0);
+  const isDiscounted = !isFree && discountPercent > 0;
+
+  let estimatedCostUsd = null;
+  let estimatedCostLabel = 'N/D';
+  if (isFree) {
+    estimatedCostUsd = 0;
+    estimatedCostLabel = '$0.00 (FREE)';
+  } else if (promptPer1M !== null && completionPer1M !== null && isFinite(promptPer1M) && isFinite(completionPer1M)) {
+    const rawUsd = (PROMPT_ESTIMATED_INPUT_TOKENS * Number(promptPer1M) + PROMPT_ESTIMATED_OUTPUT_TOKENS * Number(completionPer1M)) / 1_000_000;
+    const effectiveUsd = discountPercent > 0 ? rawUsd * (1 - discountPercent / 100) : rawUsd;
+    estimatedCostUsd = Number(effectiveUsd.toFixed(5));
+    estimatedCostLabel = estimatedCostUsd < 0.01
+      ? `~$${estimatedCostUsd.toFixed(4)}`
+      : `~$${estimatedCostUsd.toFixed(3)}`;
+  }
+
+  return {
+    ...modelItem,
+    matrixWarning: modelItem?.matrixWarning || suit.warning || null,
+    batchSupported: isBatch,
+    batchDiscountPercent: batchMeta.discountPercent,
+    isFree,
+    isBatch,
+    isDiscounted,
+    discountPercent,
+    promptPer1M,
+    completionPer1M,
+    estimatedCostUsd,
+    estimatedCostLabel,
+    adequacyScore: adequacy.score,
+    adequacyLabel: adequacy.label,
+    adequacyReason: adequacy.reason
+  };
+}
+
 /**
- * Builds complete provider + model matrix + active key status + user's max-4 stock LLMs.
+ * Builds complete provider + model matrix + active key status + user's max-10 stock LLMs.
  */
 async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceRefresh = false } = {}) {
   const providers = {};
   await Promise.all(VALID_AI_PROVIDERS.map(async (pid) => {
     const key = resolveProviderApiKey(userId, pid);
-    const models = (await discoverProviderModels({ provider: pid, apiKey: key, forceRefresh })).map(m => {
-      const batchMeta = evaluateBatchModeSupport(pid, m.id);
-      return {
-        ...m,
-        matrixWarning: m.matrixWarning || evaluateStockAnalysisModelSuitability(pid, m.id).warning || null,
-        batchSupported: Boolean(batchMeta.supported),
-        batchDiscountPercent: batchMeta.discountPercent
-      };
-    });
+    const discoveredModels = await discoverProviderModels({ provider: pid, apiKey: key, forceRefresh });
+    const livePricingByBaseId = new Map();
+    if (pid === 'openrouter') {
+      for (const m of discoveredModels) {
+        const lid = String(m.id || '').toLowerCase();
+        if (m.promptPer1M !== undefined && m.promptPer1M !== null) {
+          livePricingByBaseId.set(lid, {
+            promptPer1M: m.promptPer1M,
+            completionPer1M: m.completionPer1M,
+            apiDiscountPercent: m.apiDiscountPercent || 0
+          });
+        }
+      }
+    }
+    const models = discoveredModels.map(m => enrichModelCatalogEntry(pid, m, livePricingByBaseId));
     providers[pid] = {
       id: pid,
       name: PROVIDER_CATALOG[pid].name,
@@ -408,16 +531,25 @@ async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceR
   }));
 
   const stockAnalysisLlms = getConfiguredStockAnalysisLlms(dbInstance, userId).map(item => {
-    const suit = evaluateStockAnalysisModelSuitability(item.provider, item.model);
-    const batchMeta = evaluateBatchModeSupport(item.provider, item.model);
+    const provModels = providers[item.provider]?.models || [];
+    const liveMatch = provModels.find(m => m.id === item.model) || null;
+    const enriched = liveMatch || enrichModelCatalogEntry(item.provider, { id: item.model, label: item.label });
     return {
       ...item,
       providerBadge: getProviderBadge(item.provider),
       hasApiKey: Boolean(resolveProviderApiKey(userId, item.provider)),
-      matrixWarning: suit.warning,
-      batchSupported: Boolean(batchMeta.supported),
-      batchDiscountPercent: batchMeta.discountPercent,
-      batchNote: batchMeta.supported ? batchMeta.modeLabel : null
+      matrixWarning: enriched.matrixWarning,
+      batchSupported: Boolean(enriched.batchSupported),
+      batchDiscountPercent: enriched.batchDiscountPercent,
+      batchNote: enriched.batchSupported ? 'OpenRouter Batch / Flex (-50%)' : null,
+      isFree: Boolean(enriched.isFree),
+      isBatch: Boolean(enriched.isBatch),
+      isDiscounted: Boolean(enriched.isDiscounted),
+      discountPercent: enriched.discountPercent || 0,
+      estimatedCostUsd: enriched.estimatedCostUsd,
+      estimatedCostLabel: enriched.estimatedCostLabel,
+      adequacyScore: enriched.adequacyScore,
+      adequacyLabel: enriched.adequacyLabel
     };
   });
 
@@ -426,7 +558,11 @@ async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceR
     openRouterOptimization: {
       reasoningEffort: 'medium',
       asyncServiceTier: 'flex',
-      minimumMatrixFloor: ['anthropic/claude-haiku-5.5', 'google/gemini-3-flash-preview']
+      minimumMatrixFloor: ['anthropic/claude-haiku-5.5', 'google/gemini-3-flash-preview'],
+      estimatedTokensPerAnalysis: {
+        inputTokens: PROMPT_ESTIMATED_INPUT_TOKENS,
+        outputTokens: PROMPT_ESTIMATED_OUTPUT_TOKENS
+      }
     },
     providers,
     stockAnalysisLlms
@@ -435,6 +571,8 @@ async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceR
 
 module.exports = {
   MAX_STOCK_ANALYSIS_LLMS,
+  PROMPT_ESTIMATED_INPUT_TOKENS,
+  PROMPT_ESTIMATED_OUTPUT_TOKENS,
   VALID_AI_PROVIDERS,
   PROVIDER_CATALOG,
   DEFAULT_STOCK_ANALYSIS_LLMS,
@@ -444,6 +582,8 @@ module.exports = {
   evaluateStockAnalysisModelSuitability,
   evaluateBatchModeSupport,
   isBatchSupportedLlm,
+  scoreModelAdequacyForStockAnalysis,
+  enrichModelCatalogEntry,
   normalizeStockAnalysisLlms,
   resolveProviderApiKey,
   getConfiguredStockAnalysisLlms,

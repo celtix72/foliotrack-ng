@@ -1043,8 +1043,33 @@ Ottimi margini.
     assert.ok(settingsDesk.includes('Max 10') && settingsMob.includes('Max 10'));
     assert.ok(settingsJs.includes('MAX_STOCK_LLM_SLOTS = 10'));
     assert.ok(settingsJs.includes('stock-llm-selected-name'));
+    assert.ok(settingsJs.includes('matchesOpenRouterPattern'));
+    assert.ok(settingsJs.includes('renderModelTagPillsHtml'));
+    assert.ok(settingsJs.includes('stock-llm-pattern-filter'));
+    assert.ok(settingsJs.includes('openrouter-tagged-model-list'));
     assert.ok(settingsJs.includes('loadStockAiModelsConfig'));
     assert.ok(settingsJs.includes('stock_analysis_llms'));
+
+    // 6. Verify OpenRouter metadata enrichment: FREE / BATCH / SCONTO / cost per analysis / 1-5 adequacy score
+    const { enrichModelCatalogEntry, scoreModelAdequacyForStockAnalysis } = require('../src/utils/aiModelsCatalog');
+    const g3Batch = enrichModelCatalogEntry('openrouter', { id: 'google/gemini-3-flash-preview:batch', label: 'Gemini 3 Flash :batch' });
+    assert.equal(g3Batch.isFree, false);
+    assert.equal(g3Batch.isBatch, true);
+    assert.equal(g3Batch.isDiscounted, true);
+    assert.equal(g3Batch.discountPercent, 50);
+    assert.ok(g3Batch.estimatedCostUsd > 0 && g3Batch.estimatedCostLabel.startsWith('~$'));
+    assert.ok(g3Batch.adequacyScore >= 4 && g3Batch.adequacyScore <= 5);
+
+    const freeModel = enrichModelCatalogEntry('openrouter', { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', label: 'Nemotron Free' });
+    assert.equal(freeModel.isFree, true);
+    assert.equal(freeModel.isBatch, false);
+    assert.equal(freeModel.isDiscounted, false);
+    assert.equal(freeModel.estimatedCostUsd, 0);
+    assert.equal(freeModel.estimatedCostLabel, '$0.00 (FREE)');
+    assert.equal(freeModel.adequacyScore, 3);
+
+    assert.equal(scoreModelAdequacyForStockAnalysis('openrouter', 'google/gemini-4-hydrogen:batch').score, 5);
+    assert.equal(scoreModelAdequacyForStockAnalysis('openrouter', 'google/gemini-2.0-flash-lite-001').score, 1);
 
     for (const id of ['watchlistLlmSelect', 'scheduleLlmSelect']) {
       assert.ok(advDesk.includes(id), `ai_advisor.html missing ${id}`);
