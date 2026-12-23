@@ -766,7 +766,7 @@ async function callGeminiGenerate({ apiKey, model, systemText, contents, tempera
         const data = await res.json();
         const replyText = data.candidates?.[0]?.content?.parts?.[0]?.text;
 
-        if (replyText) {
+        if (replyText && String(replyText).trim()) {
           return {
             model: cand.id,
             text: replyText,
@@ -775,13 +775,7 @@ async function callGeminiGenerate({ apiKey, model, systemText, contents, tempera
         }
 
         const finishReason = data.candidates?.[0]?.finishReason;
-        if (finishReason && finishReason !== 'STOP') {
-          return {
-            model: cand.id,
-            text: `La risposta è terminata con stato "${finishReason}". Prova a riformulare la domanda.`,
-            fallbackUsed: cand.id !== requested
-          };
-        }
+        throw new Error(`Google Gemini (${cand.id}) non ha restituito una risposta valida (${finishReason || 'risposta vuota'}).`);
       } catch (err) {
         if (err.message.includes('non è valida')) {
           throw err;
@@ -1288,16 +1282,20 @@ async function callOpenAiCompatibleChat({
   }
 
   const data = await res.json();
+  const replyContent = data.choices?.[0]?.message?.content || '';
+  if (!String(replyContent).trim()) {
+    throw new Error(`${cleanProvider.toUpperCase()}: Il modello ${orOpts.model} non ha restituito alcuna risposta.`);
+  }
   return {
     model: data.model || orOpts.model,
-    text: data.choices?.[0]?.message?.content || '',
+    text: replyContent,
     usage: data.usage || null
   };
 }
 
 /**
  * Executes a single-stock style-specific AI analysis (GROWTH / VALUE / CICLICO / DIFENSIVO)
- * using the configured LLM provider with quantitative heuristic fallback.
+ * using the configured LLM provider. Does NOT fall back to the internal heuristic engine on error.
  */
 async function analyzeWatchlistStockWithAi({
   stockContext,
@@ -1306,7 +1304,7 @@ async function analyzeWatchlistStockWithAi({
   apiKey = null,
   provider = 'gemini',
   customBaseUrl = null,
-  allowHeuristicFallback = true,
+  allowHeuristicFallback = false,
   reasoningEffort = 'medium',
   serviceTier = null,
   isAsyncSchedule = false
@@ -1439,7 +1437,10 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
       serviceTier,
       isAsyncSchedule
     });
-    const replyText = chatRes.text || 'Nessuna risposta ricevuta.';
+    const replyText = chatRes.text || '';
+    if (!String(replyText).trim()) {
+      throw new Error(`${selectedProvider.toUpperCase()}: Risposta vuota ricevuta dal modello ${usedModel}.`);
+    }
     return {
       provider: selectedProvider,
       model: chatRes.model || usedModel,

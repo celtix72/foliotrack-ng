@@ -309,6 +309,28 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.equal(reportData.report.verdict, analyzeData.verdict);
     assert.ok(reportData.report.verdict_summary);
     assert.ok(reportData.report.report_title.includes('MU'));
+
+    // 5. No heuristic fallback when a real LLM (e.g. gemini/openrouter) fails or has no key -> HTTP error & NO table archived
+    const db = getDb();
+    const countBeforeFail = db.prepare("SELECT COUNT(*) as c FROM ai_reports WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'").get().c;
+    const failAnalyzeRes = await fetch(`${baseUrl}/api/ai/watchlist-analyze`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        ticker: 'MU',
+        provider: 'gemini',
+        model: 'gemini-flash-latest',
+        skipLive: true
+      })
+    });
+    assert.ok(failAnalyzeRes.status >= 400, `Expected error HTTP status without heuristic fallback, got ${failAnalyzeRes.status}`);
+    const failAnalyzeData = await failAnalyzeRes.json();
+    assert.equal(failAnalyzeData.success, false);
+    const countAfterFail = db.prepare("SELECT COUNT(*) as c FROM ai_reports WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'").get().c;
+    assert.equal(countAfterFail, countBeforeFail, 'Failed LLM analysis must NOT save fallback report/table into history');
   });
 
   test('normalizeStockRating & extractStockAnalysisVerdict support HOLD, STRONG BUY, BUY, SELL, WATCHLIST, ACCUMULATE', async () => {
@@ -711,6 +733,27 @@ Ottimi margini.
     const dedup1 = createOrQueueStockSchedules({ dbInstance: db, userId: 1, tickers: ['AAPL'], frequency: 'ONCE', model: 'gemini-flash-latest', provider: 'gemini' });
     const dedup2 = createOrQueueStockSchedules({ dbInstance: db, userId: 1, tickers: ['AAPL'], frequency: 'ONCE', model: 'gemini-flash-latest', provider: 'gemini' });
     assert.equal(dedup1[0].id, dedup2[0].id);
+
+    // Fatal LLM error / empty response immediately marks FAILED and removes reserved table from history
+    const { executeScheduleRow, getReservedStockBatchAnalyses } = require('../src/services/aiStockSchedulerService');
+    const reservedBeforeFail = getReservedStockBatchAnalyses(db, 1, { ticker: 'AAPL' });
+    assert.ok(reservedBeforeFail.some(r => r.scheduleId === dedup1[0].id));
+    await executeScheduleRow(dedup1[0], {
+      dbInstance: db,
+      contextBuilderFn: async () => ({
+        ticker: 'AAPL',
+        currency: 'USD',
+        equityCategory: 'GROWTH',
+        equityCategorySource: 'AUTO',
+        priceContext: { currentPrice: 220 }
+      }),
+      analyzerFn: async () => ({ provider: 'gemini', model: 'gemini-flash-latest', message: '   ' })
+    });
+    const afterEmptyRow = db.prepare('SELECT status, last_error FROM ai_stock_schedules WHERE id = ?').get(dedup1[0].id);
+    assert.equal(afterEmptyRow.status, 'FAILED');
+    assert.ok(afterEmptyRow.last_error.includes('non ha restituito'));
+    const reservedAfterFail = getReservedStockBatchAnalyses(db, 1, { ticker: 'AAPL' });
+    assert.equal(reservedAfterFail.some(r => r.scheduleId === dedup1[0].id), false);
 
     // Verify GET schedules exposes batches, and DELETE /completed clears completed ONCE jobs only
     const listAllRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {

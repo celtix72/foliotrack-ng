@@ -1700,10 +1700,12 @@
       const data = await res.json();
       clearInterval(progressTimer);
 
-      if (!res.ok || !data.success || !data.response) {
+      if (!res.ok || !data.success || !data.response || data.provider === 'heuristic' || data.usedFallback) {
         activeLiveStockAnalyses.delete(liveResId);
         renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
-        const errText = data.error || 'Operazione non riuscita.';
+        const errText = (data.provider === 'heuristic' || data.usedFallback)
+          ? 'Fallback su motore interno disabilitato: il modello LLM non ha risposto.'
+          : (data.error || 'Il modello LLM non ha risposto o ha restituito un errore.');
         logAiConsoleSingleLine(lineKey, `${ticker} • Tempo Reale • ${selectedLlm.model} — Esito: ERRORE (${errText})`, 'error');
         if (resolveAiAdvisorSectionMode() !== 'asset') {
           appendModelMessage(`⚠️ **Errore analisi ${escapeHtml(ticker)}:**\n\n${errText}`, { model: 'Errore' });
@@ -1824,6 +1826,7 @@
   let watchlistSchedulePollTimer = null;
   let lastScheduleCompletedSnapshot = '';
   const seenScheduleOutcomeStatus = new Map();
+  const seenBatchOutcomeStatus = new Map();
 
   const SCHEDULE_STATUS_META = {
     PENDING: { icon: '⏳', label: 'In Coda', cls: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border-blue-500/30' },
@@ -1955,21 +1958,42 @@
                 setAiConsoleOutput('', { status: 'done', statusOnly: true, badgeText: s.last_verdict || 'COMPLETATA' });
                 activeConsoleScheduleId = null;
               }
-            } else if (s.status === 'FAILED') {
+            } else if (s.status === 'FAILED' || s.status === 'RETRY_WAIT') {
+              const attemptSuffix = s.status === 'RETRY_WAIT' ? ` (tentativo ${s.attempts || 1}/${s.max_attempts || 3})` : '';
               logAiConsoleSingleLine(
                 `sched-${s.id}`,
-                `${s.ticker} • Batch • ${s.model || '-'} — Esito: ERRORE (${s.last_error || 'Fallita'})`,
+                `${s.ticker} • Batch • ${s.model || '-'} — Esito: ERRORE${attemptSuffix} (${s.last_error || 'LLM non ha risposto'})`,
                 'error'
               );
-              if (Number(activeConsoleScheduleId) === Number(s.id)) {
+              if (s.status === 'FAILED' && Number(activeConsoleScheduleId) === Number(s.id)) {
                 updateConsoleStatusBadge('error', 'ERRORE');
                 activeConsoleScheduleId = null;
               }
             }
           }
         });
+
+        batches.forEach(b => {
+          const prevBatchStatus = seenBatchOutcomeStatus.get(b.id);
+          if (prevBatchStatus && prevBatchStatus !== b.status) {
+            if (b.status === 'COMPLETED') {
+              logAiConsoleSingleLine(
+                `orbatch-${b.id}`,
+                `Batch #${b.id} (${b.request_count || 0} titoli) • ${b.model || '-'} — Esito: COMPLETATA`,
+                'success'
+              );
+            } else if (['FAILED', 'EXPIRED', 'CANCELLED'].includes(b.status)) {
+              logAiConsoleSingleLine(
+                `orbatch-${b.id}`,
+                `Batch #${b.id} (${b.request_count || 0} titoli) • ${b.model || '-'} — Esito: ERRORE (${b.last_error || b.status})`,
+                'error'
+              );
+            }
+          }
+        });
       }
       data.schedules.forEach(s => seenScheduleOutcomeStatus.set(s.id, s.status));
+      batches.forEach(b => seenBatchOutcomeStatus.set(b.id, b.status));
       lastScheduleCompletedSnapshot = completedSig;
 
       const hasActiveQueue = data.schedules.some(s => s.enabled && ['PENDING', 'RUNNING', 'RETRY_WAIT'].includes(s.status))

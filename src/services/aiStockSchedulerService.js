@@ -321,6 +321,9 @@ async function executeScheduleRow(row, {
   try {
     const stockContext = await buildCtx(ticker, row);
     const result = await runAnalysis({ stockContext, userId: row.user_id, schedule: row });
+    if (!result || !result.message || !String(result.message).trim() || result.usedFallback) {
+      throw new Error(result?.errorMessage || `Il modello LLM ${row.model || ''} non ha restituito una risposta valida.`);
+    }
 
     const saved = saveWatchlistStockReport({
       dbInstance,
@@ -376,8 +379,9 @@ async function executeScheduleRow(row, {
     const nextAttempt = (Number(row.attempts) || 0) + 1;
     const maxAttempts = Number(row.max_attempts) || 3;
     const errMsg = String(err?.message || 'Errore sconosciuto motore AI').slice(0, 500);
+    const isFatalConfigError = /(chiave api .* mancante|non è valida|api key|401|402|403|404|model .* not found|nessuna risposta|risposta vuota|non ha restituito)/i.test(errMsg);
 
-    if (nextAttempt < maxAttempts) {
+    if (nextAttempt < maxAttempts && !isFatalConfigError) {
       const backoffMins = RETRY_DELAY_MINUTES[Math.min(nextAttempt - 1, RETRY_DELAY_MINUTES.length - 1)] || 10;
       const retryIso = new Date(Date.now() + backoffMins * 60 * 1000).toISOString();
       dbInstance.prepare(`

@@ -805,8 +805,16 @@ router.post('/watchlist-analyze', async (req, res) => {
       model: chosenLlm.model,
       apiKey: effectiveKey,
       provider: chosenLlm.provider,
-      customBaseUrl
+      customBaseUrl,
+      allowHeuristicFallback: false
     });
+
+    if (!result || !result.message || !String(result.message).trim() || result.usedFallback) {
+      return res.status(502).json({
+        success: false,
+        error: result?.errorMessage || 'Il modello LLM selezionato non ha risposto o ha restituito una risposta vuota.'
+      });
+    }
 
     const saved = saveWatchlistStockReport({
       dbInstance: db,
