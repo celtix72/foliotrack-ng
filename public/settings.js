@@ -2686,12 +2686,29 @@ async function loadSettings() {
 let cachedAiModelsMatrix = null;
 const MAX_STOCK_LLM_SLOTS = 10;
 
-function matchesOpenRouterPattern(modelObj, rawPattern = '', quickTag = 'ALL') {
+function normalizeQuickTagList(quickTagsInput) {
+  if (!quickTagsInput) return [];
+  const arr = Array.isArray(quickTagsInput)
+    ? quickTagsInput
+    : String(quickTagsInput).split(',');
+  return Array.from(new Set(
+    arr.map(t => String(t || '').trim().toUpperCase()).filter(t => t && t !== 'ALL')
+  ));
+}
+
+function getSlotActiveQuickTags(slotEl) {
+  return normalizeQuickTagList(slotEl?.getAttribute('data-or-quick-tags') || '');
+}
+
+function matchesOpenRouterPattern(modelObj, rawPattern = '', quickTags = []) {
   if (!modelObj) return false;
-  if (quickTag === 'FREE' && !modelObj.isFree) return false;
-  if (quickTag === 'BATCH' && !modelObj.isBatch) return false;
-  if (quickTag === 'DISCOUNT' && !modelObj.isDiscounted) return false;
-  if (quickTag === 'TOP' && (Number(modelObj.adequacyScore) || 0) < 4) return false;
+  const activeTags = normalizeQuickTagList(quickTags);
+  for (const tag of activeTags) {
+    if (tag === 'FREE' && !modelObj.isFree) return false;
+    if (tag === 'BATCH' && !modelObj.isBatch) return false;
+    if (tag === 'DISCOUNT' && !modelObj.isDiscounted) return false;
+    if (tag === 'TOP' && (Number(modelObj.adequacyScore) || 0) < 4) return false;
+  }
 
   const pattern = String(rawPattern || '').trim();
   if (!pattern) return true;
@@ -2709,6 +2726,49 @@ function matchesOpenRouterPattern(modelObj, rawPattern = '', quickTag = 'ALL') {
 
   const terms = pattern.toLowerCase().split(/[\s,]+/).filter(Boolean);
   return terms.every(term => haystack.includes(term));
+}
+
+function sortOpenRouterModels(models = [], sortBy = 'DEFAULT') {
+  const list = Array.isArray(models) ? [...models] : [];
+  const mode = String(sortBy || 'DEFAULT').trim().toUpperCase();
+  if (mode === 'DEFAULT') return list;
+
+  const costVal = (m, nullFallback) => {
+    if (m?.isFree) return 0;
+    const v = Number(m?.estimatedCostUsd);
+    return (m?.estimatedCostUsd !== null && m?.estimatedCostUsd !== undefined && isFinite(v)) ? v : nullFallback;
+  };
+
+  return list.sort((a, b) => {
+    if (mode === 'SCORE_DESC') {
+      const sDiff = (Number(b.adequacyScore) || 0) - (Number(a.adequacyScore) || 0);
+      if (sDiff !== 0) return sDiff;
+      const cDiff = costVal(a, 1e9) - costVal(b, 1e9);
+      if (cDiff !== 0) return cDiff;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    }
+    if (mode === 'COST_ASC') {
+      const cDiff = costVal(a, 1e9) - costVal(b, 1e9);
+      if (cDiff !== 0) return cDiff;
+      return (Number(b.adequacyScore) || 0) - (Number(a.adequacyScore) || 0);
+    }
+    if (mode === 'COST_DESC') {
+      const cDiff = costVal(b, -1) - costVal(a, -1);
+      if (cDiff !== 0) return cDiff;
+      return (Number(b.adequacyScore) || 0) - (Number(a.adequacyScore) || 0);
+    }
+    if (mode === 'DISCOUNT_DESC') {
+      const dDiff = (Number(b.discountPercent) || 0) - (Number(a.discountPercent) || 0);
+      if (dDiff !== 0) return dDiff;
+      const sDiff = (Number(b.adequacyScore) || 0) - (Number(a.adequacyScore) || 0);
+      if (sDiff !== 0) return sDiff;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    }
+    if (mode === 'NAME_ASC') {
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    }
+    return 0;
+  });
 }
 
 function getScoreBadgeClass(score) {
@@ -2760,17 +2820,18 @@ function updateStockLlmsCountBadge() {
   badge.textContent = `${activeCount} / ${MAX_STOCK_LLM_SLOTS}`;
 }
 
-function renderOpenRouterTaggedList(slotEl, models, selectedModelId, { pattern = '', quickTag = 'ALL' } = {}) {
+function renderOpenRouterTaggedList(slotEl, models, selectedModelId, { pattern = '', quickTags = [], sortBy = 'DEFAULT' } = {}) {
   const listEl = slotEl?.querySelector('.openrouter-tagged-model-list');
   const countEl = slotEl?.querySelector('.or-filter-count');
-  const filtered = (models || []).filter(m => matchesOpenRouterPattern(m, pattern, quickTag));
+  const filteredRaw = (models || []).filter(m => matchesOpenRouterPattern(m, pattern, quickTags));
+  const filtered = sortOpenRouterModels(filteredRaw, sortBy);
   if (countEl) {
     countEl.textContent = `${filtered.length}/${(models || []).length}`;
   }
   if (!listEl) return filtered;
 
   if (filtered.length === 0) {
-    listEl.innerHTML = '<div class="p-2.5 text-[10px] font-mono text-gray-400 text-center">Nessun modello OpenRouter corrisponde al pattern o filtro selezionato.</div>';
+    listEl.innerHTML = '<div class="p-2.5 text-[10px] font-mono text-gray-400 text-center">Nessun modello OpenRouter corrisponde ai filtri o al pattern selezionati.</div>';
     return filtered;
   }
 
@@ -2808,7 +2869,8 @@ function renderOpenRouterTaggedList(slotEl, models, selectedModelId, { pattern =
         updateStockLlmsCountBadge();
         renderOpenRouterTaggedList(slotEl, models, pickedId, {
           pattern: slotEl.querySelector('.stock-llm-pattern-filter')?.value || '',
-          quickTag: slotEl.getAttribute('data-or-quick-tag') || 'ALL'
+          quickTags: getSlotActiveQuickTags(slotEl),
+          sortBy: slotEl.querySelector('.stock-llm-sort-select')?.value || 'DEFAULT'
         });
       }
     });
@@ -2862,8 +2924,9 @@ function populateSlotModelOptions(slotEl, providerId, selectedModelId = '') {
   let visibleList = fullList;
   if (isOr) {
     const pattern = slotEl.querySelector('.stock-llm-pattern-filter')?.value || '';
-    const quickTag = slotEl.getAttribute('data-or-quick-tag') || 'ALL';
-    visibleList = renderOpenRouterTaggedList(slotEl, fullList, selectedModelId, { pattern, quickTag });
+    const quickTags = getSlotActiveQuickTags(slotEl);
+    const sortBy = slotEl.querySelector('.stock-llm-sort-select')?.value || 'DEFAULT';
+    visibleList = renderOpenRouterTaggedList(slotEl, fullList, selectedModelId, { pattern, quickTags, sortBy });
     if (selectedModelId && fullList.some(m => m.id === selectedModelId) && !visibleList.some(m => m.id === selectedModelId)) {
       const activeObj = fullList.find(m => m.id === selectedModelId);
       if (activeObj) visibleList = [activeObj, ...visibleList];
@@ -2958,7 +3021,7 @@ function renderStockLlmSlots(matrix) {
     const activeProvider = slotCfg?.provider || (isPrimary ? 'gemini' : 'none');
 
     html += `
-      <div class="stock-llm-slot p-3 rounded-xl bg-white dark:bg-[#141416] border border-gray-200/80 dark:border-white/10 space-y-2 transition" data-slot-idx="${i}" data-or-quick-tag="ALL">
+      <div class="stock-llm-slot p-3 rounded-xl bg-white dark:bg-[#141416] border border-gray-200/80 dark:border-white/10 space-y-2 transition" data-slot-idx="${i}" data-or-quick-tags="">
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <div class="flex items-center gap-2 min-w-0 flex-wrap">
             <span class="px-2 py-0.5 rounded bg-gray-100 dark:bg-white/10 text-[10px] font-mono font-bold text-gray-800 dark:text-gray-200 shrink-0">
@@ -2986,16 +3049,25 @@ function renderStockLlmSlots(matrix) {
         </div>
         <div class="stock-llm-selected-tags hidden flex flex-wrap items-center gap-1.5 pt-0.5"></div>
         <div class="openrouter-slot-tools hidden p-2.5 rounded-xl bg-slate-50/80 dark:bg-white/[0.02] border border-gray-200/70 dark:border-white/10 space-y-2">
-          <div class="flex flex-col sm:flex-row sm:items-center gap-2">
-            <input type="search" class="stock-llm-pattern-filter flex-1 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white placeholder-gray-400" placeholder="🔍 Filtra pattern modelli OpenRouter (es. gemini*, *batch, claude, :free)..." />
-            <div class="flex items-center flex-wrap gap-1 text-[9px] font-mono shrink-0">
-              <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-emerald-500/40 bg-emerald-600 text-white font-bold cursor-pointer" data-tag="ALL">Tutti</button>
-              <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer" data-tag="FREE">🆓 FREE</button>
-              <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer" data-tag="BATCH">📦 BATCH</button>
-              <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer" data-tag="DISCOUNT">🏷️ SCONTO</button>
-              <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer" data-tag="TOP">⭐ 4-5/5</button>
-              <span class="or-filter-count px-1.5 text-gray-500 dark:text-gray-400">0/0</span>
-            </div>
+          <div class="flex flex-col lg:flex-row lg:items-center gap-2">
+            <input type="search" class="stock-llm-pattern-filter flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white placeholder-gray-400" placeholder="🔍 Filtra pattern modelli OpenRouter (es. gemini*, *batch, claude, :free)..." />
+            <select class="stock-llm-sort-select px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[10px] font-mono font-semibold text-gray-800 dark:text-gray-200 shrink-0" title="Ordina risultati filtrati">
+              <option value="DEFAULT">↕️ Ordine Predefinito</option>
+              <option value="SCORE_DESC">⭐ Punteggio (5 → 1)</option>
+              <option value="COST_ASC">💰 Costo crescente (Free/Min)</option>
+              <option value="COST_DESC">💰 Costo decrescente</option>
+              <option value="DISCOUNT_DESC">🏷️ Sconto % più alto</option>
+              <option value="NAME_ASC">🔤 Nome (A → Z)</option>
+            </select>
+          </div>
+          <div class="flex items-center flex-wrap gap-1.5 text-[9px] font-mono">
+            <span class="text-gray-400">Filtri (multipli):</span>
+            <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-emerald-500/40 bg-emerald-600 text-white font-bold cursor-pointer" data-tag="ALL">Tutti</button>
+            <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer" data-tag="FREE">🆓 FREE</button>
+            <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer" data-tag="BATCH">📦 BATCH</button>
+            <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer" data-tag="DISCOUNT">🏷️ SCONTO</button>
+            <button type="button" class="or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer" data-tag="TOP">⭐ 4-5/5</button>
+            <span class="or-filter-count ml-auto px-1.5 text-gray-500 dark:text-gray-400">0/0</span>
           </div>
           <div class="openrouter-tagged-model-list max-h-[210px] overflow-y-auto divide-y divide-gray-100 dark:divide-white/5 rounded-lg border border-gray-200/70 dark:border-white/10 bg-white dark:bg-[#111114]"></div>
         </div>
@@ -3012,9 +3084,22 @@ function renderStockLlmSlots(matrix) {
     const modelSel = slotEl.querySelector('.stock-llm-model');
     const clearBtn = slotEl.querySelector('.btn-clear-llm-slot');
     const patternInput = slotEl.querySelector('.stock-llm-pattern-filter');
+    const sortSel = slotEl.querySelector('.stock-llm-sort-select');
     const quickTagBtns = slotEl.querySelectorAll('.or-quick-tag-btn');
 
+    const syncQuickTagButtonStyles = () => {
+      const activeSet = new Set(getSlotActiveQuickTags(slotEl));
+      quickTagBtns.forEach(b => {
+        const tag = b.getAttribute('data-tag') || 'ALL';
+        const isActive = tag === 'ALL' ? activeSet.size === 0 : activeSet.has(tag);
+        b.className = isActive
+          ? 'or-quick-tag-btn px-2 py-1 rounded border border-emerald-500/40 bg-emerald-600 text-white font-bold cursor-pointer'
+          : 'or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer';
+      });
+    };
+
     populateSlotModelOptions(slotEl, provSel?.value || 'none', slotCfg?.model || '');
+    syncQuickTagButtonStyles();
 
     provSel?.addEventListener('change', () => {
       populateSlotModelOptions(slotEl, provSel.value, '');
@@ -3028,7 +3113,8 @@ function renderStockLlmSlots(matrix) {
         const provModels = cachedAiModelsMatrix?.providers?.openrouter?.models || [];
         renderOpenRouterTaggedList(slotEl, provModels, curModel, {
           pattern: patternInput?.value || '',
-          quickTag: slotEl.getAttribute('data-or-quick-tag') || 'ALL'
+          quickTags: getSlotActiveQuickTags(slotEl),
+          sortBy: sortSel?.value || 'DEFAULT'
         });
       }
     });
@@ -3037,16 +3123,24 @@ function renderStockLlmSlots(matrix) {
         populateSlotModelOptions(slotEl, 'openrouter', modelSel?.value || '');
       }
     });
+    sortSel?.addEventListener('change', () => {
+      if (provSel?.value === 'openrouter') {
+        populateSlotModelOptions(slotEl, 'openrouter', modelSel?.value || '');
+      }
+    });
     quickTagBtns.forEach(btn => {
       btn.addEventListener('click', () => {
         const tag = btn.getAttribute('data-tag') || 'ALL';
-        slotEl.setAttribute('data-or-quick-tag', tag);
-        quickTagBtns.forEach(b => {
-          const active = b.getAttribute('data-tag') === tag;
-          b.className = active
-            ? 'or-quick-tag-btn px-2 py-1 rounded border border-emerald-500/40 bg-emerald-600 text-white font-bold cursor-pointer'
-            : 'or-quick-tag-btn px-2 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-gray-700 dark:text-gray-200 cursor-pointer';
-        });
+        const current = new Set(getSlotActiveQuickTags(slotEl));
+        if (tag === 'ALL') {
+          current.clear();
+        } else if (current.has(tag)) {
+          current.delete(tag);
+        } else {
+          current.add(tag);
+        }
+        slotEl.setAttribute('data-or-quick-tags', Array.from(current).join(','));
+        syncQuickTagButtonStyles();
         if (provSel?.value === 'openrouter') {
           populateSlotModelOptions(slotEl, 'openrouter', modelSel?.value || '');
         }

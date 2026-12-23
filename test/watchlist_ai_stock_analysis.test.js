@@ -1071,6 +1071,37 @@ Ottimi margini.
     assert.equal(scoreModelAdequacyForStockAnalysis('openrouter', 'google/gemini-4-hydrogen:batch').score, 5);
     assert.equal(scoreModelAdequacyForStockAnalysis('openrouter', 'google/gemini-2.0-flash-lite-001').score, 1);
 
+    // 7. Verify multi-tag simultaneous filtering & sorting in public/settings.js
+    const vm = require('vm');
+    const settingsSandbox = {
+      window: {},
+      document: { addEventListener: () => {}, getElementById: () => null },
+      console,
+      escapeHtml: (s) => String(s || '')
+    };
+    vm.runInNewContext(settingsJs, settingsSandbox);
+    assert.ok(settingsJs.includes('stock-llm-sort-select'));
+    assert.ok(settingsJs.includes('sortOpenRouterModels'));
+    const sampleModels = [
+      enrichModelCatalogEntry('openrouter', { id: 'google/gemini-3-flash-preview:batch', label: 'G3 Flash Batch' }),
+      enrichModelCatalogEntry('openrouter', { id: 'google/gemini-4-hydrogen:batch', label: 'G4 Hydrogen Batch' }),
+      enrichModelCatalogEntry('openrouter', { id: 'anthropic/claude-sonnet-5.5', label: 'Claude 5.5' }),
+      enrichModelCatalogEntry('openrouter', { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', label: 'Nemotron Free' })
+    ];
+    // Multi-filter BATCH + DISCOUNT + TOP matches the 3 paid batch models (excluding FREE)
+    const batchTop = sampleModels.filter(m => settingsSandbox.matchesOpenRouterPattern(m, '', ['BATCH', 'DISCOUNT', 'TOP']));
+    assert.equal(batchTop.length, 3);
+    assert.equal(batchTop.some(m => m.isFree), false);
+    // Multi-filter with pattern + single/multi tags
+    const geminiBatch = sampleModels.filter(m => settingsSandbox.matchesOpenRouterPattern(m, 'gemini*', ['BATCH', 'TOP']));
+    assert.equal(geminiBatch.length, 2);
+    // Sorting: SCORE_DESC puts score 5 first (gemini-4-hydrogen:batch), COST_ASC puts FREE ($0) first then cheapest batch
+    const byScore = settingsSandbox.sortOpenRouterModels(sampleModels, 'SCORE_DESC');
+    assert.equal(byScore[0].adequacyScore, 5);
+    const byCostAsc = settingsSandbox.sortOpenRouterModels(sampleModels, 'COST_ASC');
+    assert.equal(byCostAsc[0].isFree, true);
+    assert.equal(byCostAsc[1].id, 'google/gemini-3-flash-preview:batch');
+
     for (const id of ['watchlistLlmSelect', 'scheduleLlmSelect']) {
       assert.ok(advDesk.includes(id), `ai_advisor.html missing ${id}`);
       assert.ok(advMob.includes(id), `ai_advisor_mobile.html missing ${id}`);
