@@ -94,27 +94,32 @@
           </select>
           <a href="/settings?tab=ai" class="px-1.5 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[9px] font-mono text-gray-500 shrink-0" title="Configura fino a 4 LLM">⚙️</a>
         </div>
-        <div class="flex items-center gap-1.5">
-          <select id="watchlistStockSelect" class="flex-1 min-w-0 px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white">
-            <option value="">Caricamento watchlist...</option>
-          </select>
-          <button id="btnPreviewWatchlistPrompt" type="button" class="px-2 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[10px] font-mono font-semibold text-gray-700 dark:text-gray-200 shrink-0">
-            📋 Prompt
-          </button>
-        </div>
+        <select id="watchlistStockSelect" class="hidden" aria-hidden="true">
+          <option value="">Caricamento watchlist...</option>
+        </select>
 
-        <!-- Mobile Multi-Select Checklist con Flag -->
+        <!-- Mobile Single Collapsible Multi-Select Checklist con Flag -->
         <div class="rounded-lg border border-gray-200/80 dark:border-white/10 bg-white/80 dark:bg-[#121215] overflow-hidden">
-          <div class="px-2 py-1 bg-gray-50 dark:bg-white/[0.03] border-b border-gray-200/60 dark:border-white/5 flex items-center justify-between gap-1 text-[9px] font-mono">
-            <span id="watchlistSelectedCountBadge" class="font-bold text-violet-700 dark:text-violet-300">0 selezionati</span>
-            <div class="flex items-center gap-2">
+          <div id="watchlistChecklistHeaderBar" class="px-2 py-1.5 bg-gray-50 dark:bg-white/[0.03] border-b border-gray-200/60 dark:border-white/5 flex items-center justify-between gap-1 text-[9px] font-mono flex-wrap">
+            <button id="btnToggleWatchlistChecklist" type="button" class="flex items-center space-x-1.5 text-left font-bold text-gray-800 dark:text-gray-100">
+              <span id="watchlistChecklistChevron" class="inline-block transition-transform duration-150">▾</span>
+              <span>☑️ Titoli</span>
+              <span id="watchlistSelectedCountBadge" class="px-1 py-0.5 rounded bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">0</span>
+              <span id="watchlistFocusedTickerBadge" class="px-1 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">-</span>
+            </button>
+            <div class="flex items-center gap-1.5">
               <button id="btnFlagAllWatchlist" type="button" class="text-violet-600 dark:text-violet-400 font-semibold">📌 WL</button>
               <button id="btnFlagAllStocks" type="button" class="text-emerald-600 dark:text-emerald-400 font-semibold">☑ Tutti</button>
-              <button id="btnClearFlagStocks" type="button" class="text-gray-400">☐ Azzera</button>
+              <button id="btnClearFlagStocks" type="button" class="text-gray-400">☐</button>
+              <button id="btnPreviewWatchlistPrompt" type="button" class="px-1.5 py-0.5 rounded bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[9px] font-semibold text-gray-700 dark:text-gray-200">
+                📋 Prompt
+              </button>
             </div>
           </div>
-          <div id="watchlistStocksChecklistContainer" class="max-h-[140px] overflow-y-auto divide-y divide-gray-100 dark:divide-white/5 p-0.5">
-            <div class="p-1.5 text-[10px] font-mono text-gray-400">Caricamento...</div>
+          <div id="watchlistStocksChecklistBody">
+            <div id="watchlistStocksChecklistContainer" class="max-h-[150px] overflow-y-auto divide-y divide-gray-100 dark:divide-white/5 p-0.5">
+              <div class="p-1.5 text-[10px] font-mono text-gray-400">Caricamento...</div>
+            </div>
           </div>
         </div>
 
@@ -245,6 +250,20 @@
           <span id="chatActivePortfolioLabel">Globale Aggregato</span>
         </div>
       </div>
+      <script>
+        (function () {
+          var p = (window.location.pathname || '').toLowerCase();
+          var q = new URLSearchParams(window.location.search || '');
+          var isAsset = p.indexOf('/ai-advisor-asset') === 0 || p.indexOf('/ai-advisor/asset') === 0 || (q.get('section') || q.get('mode')) === 'asset';
+          if (!isAsset) return;
+          ['portfolioPromptChipsSection', 'portfolioScorecardSection', 'reportPortfolioSelect', 'chatModelSelect', 'btnSaveCustomPrompt', 'btnResetChat', 'chatActivePortfolioLabel', 'aiChatThread', 'portfolioChatInputSection'].forEach(function (id) {
+            var el = document.getElementById(id);
+            if (el) { el.classList.add('hidden'); el.style.display = 'none'; }
+          });
+          var thread = document.getElementById('aiChatThread');
+          if (thread) thread.innerHTML = '';
+        })();
+      </script>
     </div>
 
     <!-- ========================================== -->
@@ -528,7 +547,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_02"></script>
+  <script src="/ai_reports.js?v=20261223_04"></script>
 
   <script>
     async function initMobilePortfolios() {

@@ -109,37 +109,37 @@
               </div>
             </div>
 
-            <!-- Active single ticker prompt bar -->
-            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-              <select id="watchlistStockSelect" class="flex-1 px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" title="Titolo attivo per anteprima prompt">
-                <option value="">Caricamento titoli in watchlist...</option>
-              </select>
-              <button id="btnPreviewWatchlistPrompt" type="button" class="btn-pill px-3 py-1.5 bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 border border-gray-200 dark:border-white/10 text-xs font-mono font-semibold text-gray-700 dark:text-gray-200 transition flex items-center space-x-1 shrink-0 cursor-pointer" title="Visualizza e copia il prompt già predisposto per usarlo anche in altri contesti AI">
-                <span>📋</span>
-                <span>Visualizza Prompt</span>
-              </button>
-            </div>
-            <div class="flex items-center justify-between text-[10px] font-mono text-gray-500 dark:text-gray-400">
-              <span id="watchlistAutoPromptStatus">
-                Prompt preparato automaticamente • Seleziona uno o più titoli con il flag sotto
-              </span>
-            </div>
+            <!-- Hidden synced selector for legacy compatibility; ONLY ONE visible collapsible stock list below -->
+            <select id="watchlistStockSelect" class="hidden" aria-hidden="true">
+              <option value="">Caricamento titoli in watchlist...</option>
+            </select>
 
-            <!-- Multi-Select Checklist con Flag -->
+            <!-- Single Collapsible Multi-Select Checklist con Flag -->
             <div class="rounded-xl border border-gray-200/80 dark:border-white/10 bg-white/80 dark:bg-[#121215] overflow-hidden">
-              <div class="px-3 py-1.5 bg-gray-50/90 dark:bg-white/[0.03] border-b border-gray-200/70 dark:border-white/5 flex items-center justify-between flex-wrap gap-2 text-[10px] font-mono">
-                <div class="flex items-center space-x-2">
-                  <span class="font-bold text-gray-700 dark:text-gray-200">☑️ Lista Titoli (seleziona con flag)</span>
+              <div id="watchlistChecklistHeaderBar" class="px-3 py-2 bg-gray-50/90 dark:bg-white/[0.03] border-b border-gray-200/70 dark:border-white/5 flex items-center justify-between flex-wrap gap-2 text-[10px] font-mono">
+                <button id="btnToggleWatchlistChecklist" type="button" class="flex items-center space-x-2 text-left cursor-pointer group" title="Espandi / comprimi lista selezione titoli">
+                  <span id="watchlistChecklistChevron" class="inline-block transition-transform duration-150 text-gray-500 dark:text-gray-300">▾</span>
+                  <span class="font-bold text-gray-800 dark:text-gray-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400">☑️ Lista Titoli</span>
                   <span id="watchlistSelectedCountBadge" class="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-500/25">0 selezionati</span>
-                </div>
-                <div class="flex items-center space-x-2">
+                  <span id="watchlistFocusedTickerBadge" class="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-500/25">Attivo: -</span>
+                </button>
+                <div class="flex items-center flex-wrap gap-2">
                   <button id="btnFlagAllWatchlist" type="button" class="text-violet-600 dark:text-violet-400 hover:underline font-semibold cursor-pointer">📌 Watchlist</button>
                   <button id="btnFlagAllStocks" type="button" class="text-emerald-600 dark:text-emerald-400 hover:underline font-semibold cursor-pointer">☑ Tutti</button>
                   <button id="btnClearFlagStocks" type="button" class="text-gray-500 dark:text-gray-400 hover:text-rose-500 hover:underline cursor-pointer">☐ Nessuno</button>
+                  <button id="btnPreviewWatchlistPrompt" type="button" class="btn-pill px-2.5 py-1 bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 border border-gray-200 dark:border-white/10 text-[10px] font-mono font-semibold text-gray-700 dark:text-gray-200 transition flex items-center space-x-1 cursor-pointer" title="Visualizza e copia il prompt già predisposto per il titolo attivo">
+                    <span>📋</span>
+                    <span>Visualizza Prompt</span>
+                  </button>
                 </div>
               </div>
-              <div id="watchlistStocksChecklistContainer" class="max-h-[175px] overflow-y-auto divide-y divide-gray-100 dark:divide-white/5 p-1">
-                <div class="p-2 text-[11px] font-mono text-gray-400">Caricamento lista titoli...</div>
+              <div id="watchlistStocksChecklistBody">
+                <div id="watchlistStocksChecklistContainer" class="max-h-[185px] overflow-y-auto divide-y divide-gray-100 dark:divide-white/5 p-1">
+                  <div class="p-2 text-[11px] font-mono text-gray-400">Caricamento lista titoli...</div>
+                </div>
+                <div class="px-3 py-1 bg-gray-50/70 dark:bg-white/[0.02] border-t border-gray-100 dark:border-white/5 text-[10px] font-mono text-gray-500 dark:text-gray-400">
+                  <span id="watchlistAutoPromptStatus">Prompt preparato automaticamente • Spunta uno o più titoli</span>
+                </div>
               </div>
             </div>
 
@@ -299,6 +299,20 @@
               <span id="chatActivePortfolioLabel">Portafoglio: Globale Aggregato</span>
             </div>
           </div>
+          <script>
+            (function () {
+              var p = (window.location.pathname || '').toLowerCase();
+              var q = new URLSearchParams(window.location.search || '');
+              var isAsset = p.indexOf('/ai-advisor-asset') === 0 || p.indexOf('/ai-advisor/asset') === 0 || (q.get('section') || q.get('mode')) === 'asset';
+              if (!isAsset) return;
+              ['portfolioPromptChipsSection', 'portfolioScorecardSection', 'reportPortfolioSelect', 'chatModelSelect', 'btnSaveCustomPrompt', 'btnResetChat', 'chatActivePortfolioLabel', 'aiChatThread', 'portfolioChatInputSection'].forEach(function (id) {
+                var el = document.getElementById(id);
+                if (el) { el.classList.add('hidden'); el.style.display = 'none'; }
+              });
+              var thread = document.getElementById('aiChatThread');
+              if (thread) thread.innerHTML = '';
+            })();
+          </script>
         </div>
       </section>
 
@@ -733,7 +747,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_02"></script>
+  <script src="/ai_reports.js?v=20261223_04"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

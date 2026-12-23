@@ -31,16 +31,27 @@
       'reportPortfolioSelect',
       'chatModelSelect',
       'btnSaveCustomPrompt',
+      'btnResetChat',
       'chatActivePortfolioLabel',
       'aiChatThread',
       'portfolioChatInputSection'
     ];
     const assetOnlyIds = ['assetWatchlistPanelSection', 'batchScheduledAssetsSection', 'stockAnalysesHistorySection'];
     portfolioOnlyIds.forEach(id => {
-      document.getElementById(id)?.classList.toggle('hidden', isAsset);
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle('hidden', isAsset);
+      if (el.style) el.style.display = isAsset ? 'none' : '';
     });
+    if (isAsset) {
+      const threadEl = document.getElementById('aiChatThread');
+      if (threadEl) threadEl.innerHTML = '';
+    }
     assetOnlyIds.forEach(id => {
-      document.getElementById(id)?.classList.toggle('hidden', !isAsset);
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle('hidden', !isAsset);
+      if (el.style) el.style.display = !isAsset ? 'none' : '';
     });
 
     const titleEl = document.getElementById('aiPageMainTitle');
@@ -1014,6 +1025,7 @@
   }
 
   function appendUserMessage(text) {
+    if (resolveAiAdvisorSectionMode() === 'asset') return;
     const thread = document.getElementById('aiChatThread');
     if (!thread) return;
 
@@ -1032,6 +1044,7 @@
   }
 
   function appendModelMessage(text, meta = {}) {
+    if (resolveAiAdvisorSectionMode() === 'asset') return;
     const thread = document.getElementById('aiChatThread');
     if (!thread) return;
 
@@ -1078,6 +1091,7 @@
   }
 
   function showThinkingIndicator(modelLabel = 'AI Advisor') {
+    if (resolveAiAdvisorSectionMode() === 'asset') return;
     const thread = document.getElementById('aiChatThread');
     if (!thread) return;
 
@@ -1139,6 +1153,7 @@
   }
 
   async function sendAiChatPrompt(customPrompt = null) {
+    if (resolveAiAdvisorSectionMode() === 'asset') return;
     if (isAiGenerating) return;
 
     const input = document.getElementById('aiPromptInput');
@@ -1234,6 +1249,7 @@
 
   function resetChatHistory() {
     chatHistory.length = 0;
+    if (resolveAiAdvisorSectionMode() === 'asset') return;
     const thread = document.getElementById('aiChatThread');
     if (thread) {
       thread.innerHTML = `
@@ -1294,10 +1310,18 @@
   }
 
   function updateSelectedWatchlistCountUi() {
-    const count = getSelectedWatchlistTickers().length;
+    const selected = getSelectedWatchlistTickers();
+    const count = selected.length;
     const badge = document.getElementById('watchlistSelectedCountBadge');
     if (badge) {
       badge.textContent = count === 1 ? '1 selezionato' : `${count} selezionati`;
+    }
+    const focused = (document.getElementById('watchlistStockSelect')?.value || '').trim().toUpperCase();
+    const focusedBadge = document.getElementById('watchlistFocusedTickerBadge');
+    if (focusedBadge) {
+      focusedBadge.textContent = selected.length > 0
+        ? (selected.length <= 2 ? `Flag: ${selected.join(', ')}` : `Flag: ${selected[0]} +${selected.length - 1}`)
+        : `Attivo: ${focused || '-'}`;
     }
     const batchBtn = document.getElementById('btnScheduleBatchSelected');
     if (batchBtn) {
@@ -2141,6 +2165,16 @@
       if (dowRow) dowRow.classList.toggle('hidden', v !== 'WEEKLY');
     };
     freqSelect?.addEventListener('change', updateFreqVisibility);
+
+    document.getElementById('btnToggleWatchlistChecklist')?.addEventListener('click', () => {
+      const body = document.getElementById('watchlistStocksChecklistBody');
+      const chev = document.getElementById('watchlistChecklistChevron');
+      if (!body) return;
+      const collapsed = body.classList.toggle('hidden');
+      if (chev) {
+        chev.classList.toggle('-rotate-90', collapsed);
+      }
+    });
 
     document.getElementById('btnFlagAllWatchlist')?.addEventListener('click', () => {
       selectedWatchlistFlags.clear();
@@ -3046,6 +3080,9 @@
   }
 
   async function recallStockAnalysisIntoChat(reportId) {
+    if (resolveAiAdvisorSectionMode() === 'asset') {
+      return openAiReportViewer(reportId);
+    }
     try {
       let report = cachedStockHistoryReports.find(x => String(x.id) === String(reportId));
       if (!report || !report.content) {
@@ -3746,6 +3783,8 @@
     runSimulation,
     runAiAnalysis,
     sendAiChatPrompt,
+    appendModelMessage,
+    appendUserMessage,
     resetChatHistory,
     renderMarkdown,
     loadWatchlistStocksForAi,

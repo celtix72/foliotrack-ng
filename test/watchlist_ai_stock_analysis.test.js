@@ -506,11 +506,17 @@ Ottimi margini.
       'batchStartDateTimeInput',
       'batchIntervalMinutesInput',
       'btnScheduleBatchSelected',
-      'batchScheduledAssetsSection'
+      'batchScheduledAssetsSection',
+      'btnToggleWatchlistChecklist',
+      'watchlistStocksChecklistBody',
+      'watchlistChecklistChevron',
+      'watchlistFocusedTickerBadge'
     ]) {
       assert.ok(deskHtml.includes(id), `Desktop ai_advisor.html missing ${id}`);
       assert.ok(mobHtml.includes(id), `Mobile ai_advisor_mobile.html missing ${id}`);
     }
+    assert.ok(deskHtml.includes('<select id="watchlistStockSelect" class="hidden"'));
+    assert.ok(mobHtml.includes('<select id="watchlistStockSelect" class="hidden"'));
     assert.ok(deskHtml.indexOf('batchScheduledAssetsSection') < deskHtml.indexOf('aiExecutionConsole'), 'Desktop batchScheduledAssetsSection must sit above aiExecutionConsole');
     assert.ok(mobHtml.indexOf('batchScheduledAssetsSection') < mobHtml.indexOf('aiExecutionConsole'), 'Mobile batchScheduledAssetsSection must sit above aiExecutionConsole');
     assert.ok(deskHtml.includes('min="1" max="120"') && mobHtml.includes('min="1" max="120"'));
@@ -807,9 +813,14 @@ Ottimi margini.
       URLSearchParams
     };
     vm.runInNewContext(aiJs, sandbox);
+    nodes.get('aiChatThread').innerHTML = '<div id="chatWelcomeBanner">🔎 Analisi Titoli pronta</div>';
     sandbox.window.AiReportsController.applyAiAdvisorSectionLayout('asset');
     assert.equal(nodes.get('aiChatThread').classList.contains('hidden'), true);
+    assert.equal(nodes.get('aiChatThread').innerHTML, '');
     assert.equal(nodes.get('portfolioChatInputSection').classList.contains('hidden'), true);
+
+    sandbox.window.AiReportsController.appendModelMessage('## Full Report Detail should never render on main page', { model: 'gemini' });
+    assert.equal(nodes.get('aiChatThread').children.length, 0);
 
     sandbox.window.AiReportsController.logAiConsole('Esito AAPL: COMPLETATA • Rating: BUY', 'success');
     sandbox.window.AiReportsController.setAiConsoleOutput('# Full report should stay hidden', { status: 'done', badgeText: 'BUY' });
