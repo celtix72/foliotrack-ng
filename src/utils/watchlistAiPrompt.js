@@ -1032,6 +1032,17 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
   };
 }
 
+const FAIR_VALUE_CELL_RULE = 'Nella colonna Fair Value Stimato della tabella scrivi esclusivamente il singolo valore numerico con valuta (es. $ 149,00), spostando eventuali calcoli o note sotto la tabella.';
+
+const SENSITIVITY_OUTPUT_FORMAT_RULE = 'Mantieni esattamente le 5 colonne (`Scenario`, `Assunzioni Chiave`, `Multiplo Target`, `Fair Value Stimato`, `Scarto vs ...`) e i nomi scenario (`Bear Case`, `Base Case`, `Bull Case`). In `Fair Value Stimato` inserisci esclusivamente il singolo numero con valuta (es. `$ 112,63`, `$ 176,94`, `$ 259,92`), vietando `~`, `≈`, `ca.`, parentesi, intervalli o formule (spostali in `Assunzioni Chiave` o sotto la tabella). Nella colonna `Scarto vs ...` scrivi solo la percentuale con segno esplicito (es. `-30,05%`, `+9,89%`, `+61,42%`): per i valori negativi usa SEMPRE e SOLO il segno meno ASCII standard `-` attaccato alla cifra (es. `-30,05%`), MAI il simbolo Unicode `−`, `–`, `—`, `~`, `≈`, spazi o parentesi.';
+
+/**
+ * Builds the strict formatting guidance placed immediately above every sensitivity matrix table.
+ */
+function buildSensitivityTableFormatNote(sym) {
+  return `*(Formato celle obbligatorio: mantieni esattamente le 5 colonne e i nomi \`Bear Case\`, \`Base Case\`, \`Bull Case\`; in \`Fair Value Stimato\` scrivi solo \`${sym} <valore>\` es. \`${sym} 112,63\` senza \`~\`, \`≈\`, parentesi o formule; in \`Scarto\` usa SEMPRE e SOLO il meno ASCII \`-\` per i negativi es. \`-30,05%\` e \`+\` per i positivi es. \`+9,89%\`, MAI \`−\`, \`–\`, \`~\`, \`≈\` o parentesi.)*`;
+}
+
 function buildGrowthWatchlistPrompt(ctx, base) {
   const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
@@ -1119,13 +1130,14 @@ ${s.annualSeriesTable}
 - **Lettura del Mercato:** Confronto equilibrato tra tesi fondamentale (Bull) e rischi reali prezzati o ignorati dal mercato (Bear), inclusa l'analisi della reazione post-trimestrale (se disponibile).
 
 #### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità Adattiva
-*Dichiara in una riga il metodo adottato (EV/Sales, EV/Gross Profit, P/E o P/FCF) in base alla regola adattiva. Mantieni esattamente le 5 colonne sotto (inserendo eventuali passaggi intermedi EV/Equity Value nelle Assunzioni Chiave e sempre lo scarto % nell'ultima colonna).*
+*Dichiara in una riga il metodo adottato (EV/Sales, EV/Gross Profit, P/E o P/FCF) in base alla regola adattiva, inserendo eventuali passaggi intermedi EV/Equity Value nelle Assunzioni Chiave e sempre lo scarto % nell'ultima colonna.*
+${buildSensitivityTableFormatNote(sym)}
 
 | Scenario | Assunzioni Chiave (Crescita / Margini / Base Calcolo) | Multiplo Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
 | :--- | :--- | :--- | :--- | :--- |
-| **Bear Case (Stress)** | *(es. decelerazione crescita / compressione margini)* | ...x | ${sym} ... | ...% |
+| **Bear Case (Stress)** | *(es. decelerazione crescita / compressione margini)* | ...x | ${sym} ... | -...% |
 | **Base Case** | *(scenario centrale normalizzato)* | ...x | ${sym} ... | ...% |
-| **Bull Case** | *(piena esecuzione / espansione margini)* | ...x | ${sym} ... | ...% |
+| **Bull Case** | *(piena esecuzione / espansione margini)* | ...x | ${sym} ... | +...% |
 
 #### 4. Contesto Tecnico & Operatività Watchlist
 - Posizionamento rispetto alle sole medie mobili statisticamente valide (evitando ingressi all-in in downtrend o su estensioni paraboliche; valuta ingressi a tranche/PAC o attesa di conferma).
@@ -1234,12 +1246,13 @@ ${s.annualSeriesTable}
 
 #### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità Mid-Cycle
 *Specifica il multiplo adottato (P/E mid-cycle, EV/EBITDA o P/FCF) e il metodo di normalizzazione dei margini.*
+${buildSensitivityTableFormatNote(sym)}
 
 | Scenario | Assunzioni Chiave (Ricavi / Margine Normalizzato / EPS o FCF) | Multiplo Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
 | :--- | :--- | :--- | :--- | :--- |
-| **Bear Case (Contrazione)** | *(es. leva operativa inversa / ritorno a margini storici)* | ...x | ${sym} ... | ...% |
+| **Bear Case (Contrazione)** | *(es. leva operativa inversa / ritorno a margini storici)* | ...x | ${sym} ... | -...% |
 | **Base Case (Mid-Cycle)** | *(scenario centrale normalizzato)* | ...x | ${sym} ... | ...% |
-| **Bull Case (Estensione Ciclo)** | *(esecuzione consenso / tenuta margini)* | ...x | ${sym} ... | ...% |
+| **Bull Case (Estensione Ciclo)** | *(esecuzione consenso / tenuta margini)* | ...x | ${sym} ... | +...% |
 
 #### 4. Contesto Tecnico & Disciplina Operativa
 - Valuta autonomamente il regime tecnico rispetto a SMA 50gg e SMA 200gg (se statisticamente valide): se il titolo è sotto entrambe le medie, gestisci il rischio di ingresso prematuro (tranche/PAC o attesa di stabilizzazione/inversione) senza dogmatismi.
@@ -1339,12 +1352,13 @@ ${s.annualSeriesTable}
 
 #### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità
 *Incrocia \`EPS Normalizzato × P/E Target\` con la verifica di coerenza \`P/B Giustificato ≈ (ROE - g) / (Ke - g)\`.*
+${buildSensitivityTableFormatNote(sym)}
 
 | Scenario | Assunzioni Chiave (EPS Normalizzato / ROE Stress / Ciclo Tassi-Credito) | Multiplo Target (P/E e P/B implicito) | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
 | :--- | :--- | :--- | :--- | :--- |
-| **Bear Case (Stress)** | *(es. compressione NII / aumento CoR o Combined Ratio -> ROE ridotto)* | ...x P/E (...x P/B) | ${sym} ... | ...% |
+| **Bear Case (Stress)** | *(es. compressione NII / aumento CoR o Combined Ratio -> ROE ridotto)* | ...x P/E (...x P/B) | ${sym} ... | -...% |
 | **Base Case** | *(ROE normalizzato sostenibile mid-cycle)* | ...x P/E (...x P/B) | ${sym} ... | ...% |
-| **Bull Case** | *(tenuta ROE / crescita commissioni / re-rating multiplo)* | ...x P/E (...x P/B) | ${sym} ... | ...% |
+| **Bull Case** | *(tenuta ROE / crescita commissioni / re-rating multiplo)* | ...x P/E (...x P/B) | ${sym} ... | +...% |
 
 #### 4. Contesto Tecnico & Disciplina d'Ingresso
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg (distinguendo tra normale consolidamento/pullback e downtrend strutturale) e definisci la strategia d'ingresso (tranche/PAC vs attesa supporti/conferme).
@@ -1447,12 +1461,13 @@ ${s.annualSeriesTable}
 
 #### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità
 *Dichiara il metodo adottato (P/E, EV/EBITDA con deduzione PFN, oppure FCF Yield).*
+${buildSensitivityTableFormatNote(sym)}
 
 | Scenario | Assunzioni Chiave (EPS / EBITDA / FCF e Margini Normalizzati) | Multiplo / Yield Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
 | :--- | :--- | :--- | :--- | :--- |
-| **Bear Case (Stress)** | *(es. -20% utili/FCF, compressione margini o costo debito più alto)* | ... | ${sym} ... | ...% |
+| **Bear Case (Stress)** | *(es. -20% utili/FCF, compressione margini o costo debito più alto)* | ... | ${sym} ... | -...% |
 | **Base Case** | *(scenario centrale normalizzato)* | ... | ${sym} ... | ...% |
-| **Bull Case** | *(esecuzione piano / re-rating verso media storica)* | ... | ${sym} ... | ...% |
+| **Bull Case** | *(esecuzione piano / re-rating verso media storica)* | ... | ${sym} ... | +...% |
 
 #### 4. Contesto Tecnico & Disciplina d'Ingresso
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg (distinguendo tra consolidamento/pullback contenuto e downtrend profondo) e definisci la modalità d'ingresso (tranche/PAC vs attesa supporti/inversione).
@@ -1562,12 +1577,13 @@ ${s.annualSeriesTable}
 
 #### 3. Valutazione al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità
 *Specifica il metodo principale (\`P/E storico\` o \`EV/EBITDA\` dedotta PFN) e il controllo di coerenza sul Dividend Yield / DDM.*
+${buildSensitivityTableFormatNote(sym)}
 
 | Scenario | Assunzioni Chiave (EPS / EBITDA Normalizzato, Tassi & Driver Settoriali) | Multiplo / Yield Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
 | :--- | :--- | :--- | :--- | :--- |
-| **Bear Case (Stress)** | *(es. tassi più alti / compressione multiplo bond-proxy, calo volumi o costo debito)* | ... | ${sym} ... | ...% |
+| **Bear Case (Stress)** | *(es. tassi più alti / compressione multiplo bond-proxy, calo volumi o costo debito)* | ... | ${sym} ... | -...% |
 | **Base Case** | *(crescita organica moderata / multiplo in linea con storico)* | ... | ${sym} ... | ...% |
-| **Bull Case** | *(espansione margini / normalizzazione tassi / re-rating)* | ... | ${sym} ... | ...% |
+| **Bull Case** | *(espansione margini / normalizzazione tassi / re-rating)* | ... | ${sym} ... | +...% |
 
 #### 4. Contesto Tecnico, Volatilità & Disciplina d'Ingresso
 - Valuta il posizionamento rispetto a SMA 50gg e SMA 200gg rapportandolo al Beta (${fmtNum(beta, 2)}): sui titoli difensivi a bassa volatilità, uno scarto moderato dalle medie segnala spesso consolidamento o rotazione sui tassi più che un crollo strutturale. Definisci una strategia di accumulo coerente (tranche/PAC su supporti o yield target).
@@ -1671,12 +1687,13 @@ ${s.annualSeriesTable}
 
 #### 3. Valutazione GARP al Prezzo Odierno (${sym} ${fmtNum(pc.currentPrice)}) — Matrice di Sensibilità & IRR Implicito
 *Usa \`EPS Normalizzato × P/E Target\` (o \`FCF/azione × P/FCF Target\`), confrontando il multiplo con \`${peHistLines}\` e indicando il rendimento annuo composto implicito (IRR) nello scenario Base.*
+${buildSensitivityTableFormatNote(sym)}
 
 | Scenario | Assunzioni Chiave (CAGR EPS/FCF Sostenibile & Margine) | Multiplo Target (P/E o P/FCF) | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
 | :--- | :--- | :--- | :--- | :--- |
-| **Bear Case (De-rating)** | *(decelerazione crescita + compressione multiplo sotto media storica)* | ...x | ${sym} ... | ...% |
+| **Bear Case (De-rating)** | *(decelerazione crescita + compressione multiplo sotto media storica)* | ...x | ${sym} ... | -...% |
 | **Base Case (GARP)** | *(compounding sostenibile + multiplo normalizzato)* | ...x | ${sym} ... | ...% |
-| **Bull Case (Premium)** | *(crescita superiore / tenuta multiplo premium)* | ...x | ${sym} ... | ...% |
+| **Bull Case (Premium)** | *(crescita superiore / tenuta multiplo premium)* | ...x | ${sym} ... | +...% |
 
 #### 4. Contesto Tecnico & Disciplina d'Ingresso
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg: sui Quality Compounder i pullback controllati verso o sotto la SMA 200 rappresentano spesso finestre di accumulo a tranche/PAC, purché la tesi fondamentale e i margini restino intatti.
@@ -1799,13 +1816,11 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
     `- Storico Ricavi & Utili Annuali (ultimi anni):\n  | Anno | Ricavi | Utile Netto | Profit Margin |\n  | :--- | :--- | :--- | :--- |\n${revHistLines}`
   ].join('\n');
 
-  const FAIR_VALUE_CELL_RULE = 'Nella colonna Fair Value Stimato della tabella scrivi esclusivamente il singolo valore numerico con valuta (es. $ 149,00), spostando eventuali calcoli o note sotto la tabella.';
-
   const dedicatedBuilder = DEDICATED_STYLE_PROMPT_BUILDERS[cat];
   if (dedicatedBuilder) {
     const dedicatedPrompt = dedicatedBuilder(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines });
     return {
-      prompt: `${dedicatedPrompt}\n\n- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}`,
+      prompt: `${dedicatedPrompt}\n\n- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}\n- **Formato Numeri & Segni Matrice:** ${SENSITIVITY_OUTPUT_FORMAT_RULE}`,
       ticker: ctx.ticker,
       name: ctx.name,
       currency: cur,
@@ -1852,17 +1867,19 @@ ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
 3. **Analisi Fondamentale Specifica (${styleCfg.label}) & Red Flag di Bilancio/Guidance:** Valuta multipli (su EPS/FCF normalizzati vs consenso), evoluzione margini, FCF, variazione del **Debito Totale** e punti di attenzione da verificare su 10-Q / guidance.
 4. **Lettura Storico Pluriennale (FY vs CY) & Ultima Trimestrale:** Analizza l'evoluzione pluriennale chiarendo l'allineamento fiscale FY/CY (incluso il run-rate attuale) e l'andamento del prezzo post-trimestrale (${qp && qp.changeSinceQuarterPct !== null ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'}).
 5. **VALUTAZIONE DEL PREZZO ODIERNO (${sym} ${fmtNum(pc.currentPrice)}) — MATRICE DI SENSIBILITÀ OBBLIGATORIA:**
+   ${buildSensitivityTableFormatNote(sym)}
    - **Tabella Scenari Bear / Base / Bull:**
-     | Scenario | Assunzioni Chiave (EPS Normalizzato / Margini / Crescita) | Multiplo Target | Fair Value Stimato | Scarto vs Prezzo Odierno |
+     | Scenario | Assunzioni Chiave (EPS Normalizzato / Margini / Crescita) | Multiplo Target | Fair Value Stimato | Scarto vs ${sym} ${fmtNum(pc.currentPrice)} |
      | :--- | :--- | :--- | :--- | :--- |
-     | **🐻 Bear Case (Stress)** | *(es. rallentamento capex / compressione margini)* | ...x | ${sym} ... | ...% |
+     | **🐻 Bear Case (Stress)** | *(es. rallentamento capex / compressione margini)* | ...x | ${sym} ... | -...% |
      | **⚖️ Base Case** | *(scenario centrale normalizzato)* | ...x | ${sym} ... | ...% |
-     | **🐂 Bull Case** | *(piena esecuzione stime consenso)* | ...x | ${sym} ... | ...% |
+     | **🐂 Bull Case** | *(piena esecuzione stime consenso)* | ...x | ${sym} ... | +...% |
    - **Giudizio Esplicito sul Prezzo:** **[SOTTOVALUTATO / PREZZO EQUO (FAIR) / SOPRAVVALUTATO]** — Spiega chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} il titolo è sottovalutato *solo* nel Base/Bull oppure anche nello stress test Bear.
    - **Esecuzione Tecnica & Livelli Watchlist:** Commenta il posizionamento rispetto a SMA 50/200gg (eventuale strategia PAC/tranche vs attesa inversione) e la coerenza di Stop Loss, Take Profit e Alert Watchlist.
 6. **Rischi Principali & Verifiche 10-Q/Guidance (3-4 punti concreti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).
 
-- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}`;
+- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}
+- **Formato Numeri & Segni Matrice:** ${SENSITIVITY_OUTPUT_FORMAT_RULE}`;
 
   return {
     prompt,

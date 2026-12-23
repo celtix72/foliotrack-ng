@@ -559,7 +559,7 @@ async function submitWatchlistBatchJob({
     const ctx = await buildCtx(ticker);
     const built = buildWatchlistStockAnalysisPrompt(ctx);
     const customId = `ft_${userId}_${Date.now()}_${ticker}`;
-    const systemText = `Sei "FolioTrack AI Advisor", analista azionario istituzionale senior indipendente e rigorosamente neutrale (privo di bias rialzista). Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA (${built.equityCategory}) rispettando fedelmente disciplina Step 0 e Matrice Bear/Base/Bull.`;
+    const systemText = `Sei "FolioTrack AI Advisor", analista azionario istituzionale senior indipendente e rigorosamente neutrale (privo di bias rialzista). Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA (${built.equityCategory}) rispettando fedelmente disciplina Step 0 e Matrice Bear/Base/Bull. Nella tabella Bear/Base/Bull scrivi in Fair Value Stimato solo il singolo numero con valuta (senza ~, ≈ o note) e negli scarti negativi usa sempre e solo il meno ASCII "-" attaccato alla cifra (es. -30,05%, mai −).`;
     items.push({
       customId,
       ticker,

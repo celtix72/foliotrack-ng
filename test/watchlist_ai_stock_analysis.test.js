@@ -244,8 +244,13 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.ok(vPrompt.includes('circuiti di pagamento, borse e agenzie di rating'));
 
     const fairValueCellRule = 'Nella colonna Fair Value Stimato della tabella scrivi esclusivamente il singolo valore numerico con valuta (es. $ 149,00), spostando eventuali calcoli o note sotto la tabella.';
-    for (const p of [muBuilt.prompt, msftPrompt, ispPrompt, eniPrompt, enelPrompt, vPrompt]) {
+    const fallbackPrompt = buildWatchlistStockAnalysisPrompt({ ...muCtx, equityCategory: 'ALTRO' }).prompt;
+    for (const p of [muBuilt.prompt, msftPrompt, ispPrompt, eniPrompt, enelPrompt, vPrompt, fallbackPrompt]) {
       assert.ok(p.includes(fairValueCellRule), 'Prompt must enforce single-value Fair Value cell rule');
+      assert.ok(p.includes('Formato celle obbligatorio:'), 'Prompt must include inline table cell format note');
+      assert.ok(p.includes('Formato Numeri & Segni Matrice:'), 'Prompt must include strict numeric/sign rule');
+      assert.ok(p.includes('segno meno ASCII standard `-`') && p.includes('`-30,05%`'), 'Prompt must mandate ASCII minus sign for negative deltas');
+      assert.ok(p.includes('senza `~`, `≈`') || p.includes('vietando `~`, `≈`'), 'Prompt must forbid tilde/approx chars in Fair Value & Scarto cells');
     }
   });
 
