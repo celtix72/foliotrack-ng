@@ -26,6 +26,14 @@ const {
   getReservedStockBatchAnalyses
 } = require('../services/aiStockSchedulerService');
 const {
+  fetchOpenRouterAccountSummary,
+  recordOpenRouterTransaction,
+  verifyAndRefreshTransaction,
+  verifyPendingTransactions,
+  formatTransactionRowForClient,
+  getOpenRouterUsageStats
+} = require('../services/openrouterMonitorService');
+const {
   MAX_STOCK_ANALYSIS_LLMS,
   normalizeStockAnalysisLlms,
   getConfiguredStockAnalysisLlms,
@@ -373,16 +381,45 @@ router.get('/reports', (req, res) => {
       WHERE user_id = ? AND verdict IS NOT NULL AND TRIM(verdict) <> ''
     `).all(req.user.id);
 
+    const reportIds = rows.map(r => r.id).filter(Boolean);
+    const txByReportId = new Map();
+    if (reportIds.length > 0) {
+      try {
+        const txRows = db.prepare(`
+          SELECT * FROM openrouter_transactions
+          WHERE user_id = ? AND report_id IS NOT NULL
+          ORDER BY id DESC
+        `).all(req.user.id);
+        for (const tx of txRows) {
+          if (tx.report_id && !txByReportId.has(tx.report_id)) {
+            txByReportId.set(tx.report_id, formatTransactionRowForClient(tx));
+          }
+        }
+      } catch {}
+    }
+
+    const extractOpenrouterUsageFromMeta = (r) => {
+      const txRow = txByReportId.get(r.id) || null;
+      let metaUsage = null;
+      try {
+        const parsedMeta = r.metadata ? JSON.parse(r.metadata) : null;
+        if (parsedMeta && parsedMeta.openrouterUsage) metaUsage = parsedMeta.openrouterUsage;
+      } catch {}
+      return txRow || metaUsage || null;
+    };
+
     const enrichedRows = rows.map(r => {
+      const openrouterUsage = extractOpenrouterUsageFromMeta(r);
       if (r.report_type !== 'WATCHLIST_STOCK_ANALYSIS') {
-        return { ...r, sensitivityMatrix: null };
+        return { ...r, sensitivityMatrix: null, openrouterUsage };
       }
       const explicit = r.content ? extractExplicitSection5Verdict(r.content) : null;
       return {
         ...r,
         verdict: explicit?.verdict || r.verdict,
         verdict_summary: r.verdict_summary || explicit?.verdictSummary || '',
-        sensitivityMatrix: extractStockSensitivityMatrix(r.content)
+        sensitivityMatrix: extractStockSensitivityMatrix(r.content),
+        openrouterUsage
       };
     });
 
@@ -430,6 +467,18 @@ router.get('/reports/:id', (req, res) => {
         if (!row.verdict_summary && explicit.verdictSummary) row.verdict_summary = explicit.verdictSummary;
       }
     }
+    let openrouterUsage = null;
+    try {
+      const txRow = db.prepare('SELECT * FROM openrouter_transactions WHERE report_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1').get(row.id, req.user.id);
+      if (txRow) openrouterUsage = formatTransactionRowForClient(txRow);
+    } catch {}
+    if (!openrouterUsage && row.metadata) {
+      try {
+        const parsedMeta = JSON.parse(row.metadata);
+        if (parsedMeta?.openrouterUsage) openrouterUsage = parsedMeta.openrouterUsage;
+      } catch {}
+    }
+    row.openrouterUsage = openrouterUsage;
     return res.json({ success: true, report: row });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
@@ -572,6 +621,21 @@ router.post('/chat', async (req, res) => {
       prompt: prompt.trim(),
       content: result.message
     });
+
+    if (String(result.provider || '').toLowerCase() === 'openrouter') {
+      try {
+        recordOpenRouterTransaction({
+          dbInstance: db,
+          userId: req.user.id,
+          reportId: savedId,
+          ticker: stockTicker,
+          operationType: reportType === 'REPORT_SETTIMANALE' ? 'WEEKLY_REPORT' : 'PORTFOLIO_CHAT',
+          requestedModel: model || result.model || 'openrouter',
+          telemetry: result.telemetry || { model: result.model },
+          status: 'COMPLETED'
+        });
+      } catch {}
+    }
 
     return res.json({
       success: true,
@@ -809,15 +873,34 @@ router.post('/watchlist-analyze', async (req, res) => {
 
     const effectiveKey = resolveApiKey(chosenLlm.provider, req.body?.apiKey, req.user.id);
 
-    const result = await analyzeWatchlistStockWithAi({
-      stockContext,
-      customPrompt,
-      model: chosenLlm.model,
-      apiKey: effectiveKey,
-      provider: chosenLlm.provider,
-      customBaseUrl,
-      allowHeuristicFallback: false
-    });
+    let result;
+    try {
+      result = await analyzeWatchlistStockWithAi({
+        stockContext,
+        customPrompt,
+        model: chosenLlm.model,
+        apiKey: effectiveKey,
+        provider: chosenLlm.provider,
+        customBaseUrl,
+        allowHeuristicFallback: false
+      });
+    } catch (aiErr) {
+      if (chosenLlm.provider === 'openrouter') {
+        try {
+          recordOpenRouterTransaction({
+            dbInstance: db,
+            userId: req.user.id,
+            ticker: cleanTicker,
+            operationType: 'STOCK_ANALYSIS',
+            requestedModel: chosenLlm.model,
+            telemetry: aiErr.openrouterTelemetry || {},
+            status: 'FAILED',
+            errorMessage: aiErr.message
+          });
+        } catch {}
+      }
+      throw aiErr;
+    }
 
     if (!result || !result.message || !String(result.message).trim() || result.usedFallback) {
       return res.status(502).json({
@@ -831,7 +914,11 @@ router.post('/watchlist-analyze', async (req, res) => {
       userId: req.user.id,
       ticker: cleanTicker,
       result,
-      stockContext
+      stockContext,
+      openrouterContext: {
+        operationType: 'STOCK_ANALYSIS',
+        requestedModel: chosenLlm.model
+      }
     });
 
     return res.json({
@@ -849,6 +936,7 @@ router.post('/watchlist-analyze', async (req, res) => {
       selectedProvider: chosenLlm.provider,
       selectedModel: chosenLlm.model,
       usedFallback: Boolean(result.usedFallback),
+      openrouterUsage: saved.openrouterUsage || null,
       reportId: saved.reportId
     });
   } catch (err) {
@@ -1230,6 +1318,69 @@ router.delete('/watchlist-schedules/:id', (req, res) => {
     return res.json({ success: true, message: 'Schedulazione eliminata.' });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * GET /api/ai/openrouter/monitor
+ * Returns live OpenRouter account/key balances, discount verification counters, and transaction ledger.
+ */
+router.get('/openrouter/monitor', async (req, res) => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const ticker = req.query.ticker || null;
+    const limit = req.query.limit || 40;
+    const apiKey = resolveApiKey('openrouter', null, req.user.id);
+
+    const account = await fetchOpenRouterAccountSummary({ apiKey, forceRefresh });
+    const usage = getOpenRouterUsageStats({ dbInstance: db, userId: req.user.id, ticker, limit });
+
+    return res.json({
+      success: true,
+      account,
+      summary: usage.summary,
+      transactions: usage.transactions
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/openrouter/transactions/:id/verify
+ * Verifies exact OpenRouter billing/provider/discount data for a single transaction via /api/v1/generation.
+ */
+router.post('/openrouter/transactions/:id/verify', async (req, res) => {
+  try {
+    const apiKey = resolveApiKey('openrouter', null, req.user.id);
+    const out = await verifyAndRefreshTransaction({
+      dbInstance: db,
+      userId: req.user.id,
+      transactionId: Number(req.params.id),
+      apiKey
+    });
+    return res.json({ success: true, ...out });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/openrouter/verify-pending
+ * Queries OpenRouter /api/v1/generation for all recent transactions awaiting authoritative cost verification.
+ */
+router.post('/openrouter/verify-pending', async (req, res) => {
+  try {
+    const apiKey = resolveApiKey('openrouter', null, req.user.id);
+    const out = await verifyPendingTransactions({
+      dbInstance: db,
+      userId: req.user.id,
+      apiKey,
+      limit: Number(req.body?.limit || 15)
+    });
+    return res.json({ success: true, ...out });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
   }
 });
 

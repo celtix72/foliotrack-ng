@@ -1615,4 +1615,260 @@ Ottimi margini.
       setSetting(1, 'stock_analysis_llms', JSON.stringify([{ provider: 'gemini', model: 'gemini-flash-latest', label: 'Google Gemini Flash Latest' }]), false);
     }
   });
+
+  test('OpenRouter cost & discount monitor tracks Flex vs Standard fallback, Batch -50%, account credits, and /generation verification', async () => {
+    const db = getDb();
+    const {
+      classifyOpenRouterDiscount,
+      estimateStandardCostForModel,
+      fetchOpenRouterAccountSummary,
+      recordOpenRouterTransaction,
+      verifyAndRefreshTransaction,
+      getOpenRouterUsageStats
+    } = require('../src/services/openrouterMonitorService');
+    const { saveWatchlistStockReport } = require('../src/services/aiStockSchedulerService');
+    const { setSetting } = require('../src/db');
+
+    // 1. Discount classification: Flex served vs silent fallback to Standard vs Batch -50%
+    const stdEst = estimateStandardCostForModel({
+      model: 'google/gemini-3-flash-preview',
+      promptTokens: 3000,
+      completionTokens: 4000
+    });
+    assert.ok(stdEst > 0.01 && stdEst < 0.02); // (3000*0.5 + 4000*3.0)/1e6 = 0.0135
+
+    const flexConfirmed = classifyOpenRouterDiscount({
+      requestedModel: 'google/gemini-3-flash-preview:batch',
+      servedModel: 'google/gemini-3-flash-preview',
+      requestedTier: 'flex',
+      servedTier: 'flex',
+      serviceTierFallback: false,
+      operationType: 'STOCK_ANALYSIS',
+      costUsd: 0.00675,
+      standardEstimatedCostUsd: stdEst
+    });
+    assert.equal(flexConfirmed.isDiscounted, true);
+    assert.equal(flexConfirmed.servedTier, 'flex');
+    assert.equal(flexConfirmed.savingsPct, 50);
+
+    const silentFallback = classifyOpenRouterDiscount({
+      requestedModel: 'google/gemini-3-flash-preview:batch',
+      servedModel: 'google/gemini-3-flash-preview',
+      requestedTier: 'flex',
+      servedTier: 'default',
+      serviceTierFallback: true,
+      operationType: 'STOCK_ANALYSIS',
+      costUsd: 0.0135,
+      standardEstimatedCostUsd: stdEst
+    });
+    assert.equal(silentFallback.isDiscounted, false);
+    assert.equal(silentFallback.servedTier, 'standard');
+    assert.ok(silentFallback.discountNote.includes('Tariffa Standard'));
+
+    // 2. saveWatchlistStockReport persists OpenRouter cost & discount telemetry in both ai_reports & openrouter_transactions
+    const savedDiscounted = saveWatchlistStockReport({
+      dbInstance: db,
+      userId: 1,
+      ticker: 'MU',
+      result: {
+        provider: 'openrouter',
+        model: 'google/gemini-3-flash-preview',
+        requestedModel: 'google/gemini-3-flash-preview:batch',
+        equityCategory: 'CICLICO',
+        equityCategorySource: 'AUTO',
+        styleLabel: 'Ciclico',
+        prompt: 'p',
+        message: '#### 5. Verdetto Finale\n- **Rating Operativo:** **BUY** — Sottovalutato mid-cycle.',
+        telemetry: {
+          generationId: 'gen-flex-verify-001',
+          model: 'google/gemini-3-flash-preview',
+          requestedModel: 'google/gemini-3-flash-preview:batch',
+          upstreamProvider: 'Google AI Studio',
+          requestedServiceTier: 'flex',
+          servedServiceTier: 'flex',
+          serviceTierFallback: false,
+          latencyMs: 2450,
+          usage: {
+            prompt_tokens: 3000,
+            completion_tokens: 4000,
+            total_tokens: 7000,
+            cost: 0.00675,
+            completion_tokens_details: { reasoning_tokens: 800 }
+          }
+        }
+      },
+      stockContext: { equityCategory: 'CICLICO', currency: 'USD', priceContext: { currentPrice: 100 } },
+      openrouterContext: { operationType: 'STOCK_ANALYSIS', requestedModel: 'google/gemini-3-flash-preview:batch' }
+    });
+    assert.ok(savedDiscounted.openrouterUsage);
+    assert.equal(savedDiscounted.openrouterUsage.isDiscounted, true);
+    assert.equal(savedDiscounted.openrouterUsage.costUsd, 0.00675);
+
+    // Record a silent-fallback standard transaction (unverified initially with missing cost, then verified via /generation)
+    const fallbackTx = recordOpenRouterTransaction({
+      dbInstance: db,
+      userId: 1,
+      ticker: 'MSFT',
+      operationType: 'STOCK_ANALYSIS',
+      requestedModel: 'google/gemini-4-hydrogen:batch',
+      telemetry: {
+        generationId: 'gen-std-fallback-002',
+        model: 'google/gemini-4-hydrogen',
+        requestedServiceTier: 'flex',
+        servedServiceTier: 'default',
+        serviceTierFallback: true,
+        usage: { prompt_tokens: 2000, completion_tokens: 3000, total_tokens: 5000 }
+      }
+    });
+    assert.equal(fallbackTx.summary.status, 'PENDING_VERIFICATION');
+    assert.equal(fallbackTx.summary.isDiscounted, false);
+
+    // Mock OpenRouter endpoints for account credits + /generation verification + API monitor route
+    setSetting(1, 'openrouter_api_key', 'sk-or-test-monitor-key-9999', true);
+    const origFetch = global.fetch;
+    global.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.startsWith('https://openrouter.ai/api/v1/key')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              label: 'FolioTrack Prod Key',
+              is_free_tier: false,
+              usage: 14.52,
+              usage_daily: 0.0425,
+              usage_weekly: 0.35,
+              usage_monthly: 1.85,
+              limit: 25.0,
+              limit_remaining: 10.48,
+              limit_reset: 'monthly'
+            }
+          })
+        };
+      }
+      if (u.startsWith('https://openrouter.ai/api/v1/credits')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: { total_credits: 50.0, total_usage: 14.52 }
+          })
+        };
+      }
+      if (u.includes('openrouter.ai/api/v1/generation?id=gen-std-fallback-002')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              id: 'gen-std-fallback-002',
+              model: 'google/gemini-4-hydrogen',
+              provider_name: 'Google Vertex',
+              total_cost: 0.0255,
+              native_tokens_prompt: 2000,
+              native_tokens_completion: 3000,
+              native_tokens_reasoning: 600
+            }
+          })
+        };
+      }
+      return origFetch(url, opts);
+    };
+
+    try {
+      const acctSummary = await fetchOpenRouterAccountSummary({ apiKey: 'sk-or-test-monitor-key-9999', forceRefresh: true });
+      assert.equal(acctSummary.reachable, true);
+      assert.equal(acctSummary.keyInfo.usageDailyUsd, 0.0425);
+      assert.equal(acctSummary.creditsInfo.creditsRemainingUsd, 35.48);
+
+      // Verify transaction against mocked /api/v1/generation
+      const verRes = await origFetch(`${baseUrl}/api/ai/openrouter/transactions/${fallbackTx.transaction.id}/verify`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      assert.equal(verRes.status, 200);
+      const verData = await verRes.json();
+      assert.equal(verData.updated, true);
+      assert.equal(verData.transaction.costUsd, 0.0255);
+      assert.equal(verData.transaction.upstreamProvider, 'Google Vertex');
+      assert.equal(verData.transaction.isDiscounted, false);
+
+      // Query monitor endpoint
+      const monRes = await origFetch(`${baseUrl}/api/ai/openrouter/monitor?refresh=1`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      assert.equal(monRes.status, 200);
+      const monData = await monRes.json();
+      assert.equal(monData.success, true);
+      assert.ok(monData.summary.discountedCount >= 1);
+      assert.ok(monData.summary.standardCount >= 1);
+      assert.ok(monData.summary.totalCostUsd >= 0.032);
+      assert.ok(monData.transactions.some(t => t.generationId === 'gen-flex-verify-001' && t.isDiscounted === true));
+      assert.ok(monData.transactions.some(t => t.generationId === 'gen-std-fallback-002' && t.isDiscounted === false));
+
+      // Verify report detail endpoint includes openrouterUsage
+      const singleRepRes = await origFetch(`${baseUrl}/api/ai/reports/${savedDiscounted.reportId}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const singleRepData = await singleRepRes.json();
+      assert.ok(singleRepData.report.openrouterUsage);
+      assert.equal(singleRepData.report.openrouterUsage.costUsd, 0.00675);
+      assert.equal(singleRepData.report.openrouterUsage.isDiscounted, true);
+
+      // Verify Desktop & Mobile HTML include monitor section and viewer telemetry container
+      const deskHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor.html'), 'utf8');
+      const mobHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor_mobile.html'), 'utf8');
+      for (const html of [deskHtml, mobHtml]) {
+        assert.ok(html.includes('id="openrouterMonitorSection"'));
+        assert.ok(html.includes('id="openrouterTransactionsContainer"'));
+        assert.ok(html.includes('id="viewerOpenRouterTelemetryBox"'));
+      }
+
+      // Verify frontend compact card renders OpenRouter cost/discount badge and monitor table
+      const vm = require('vm');
+      const aiJs = fs.readFileSync(path.join(__dirname, '../public/ai_reports.js'), 'utf8');
+      const listEl = { innerHTML: '', querySelectorAll: () => [] };
+      const countEl = { textContent: '' };
+      const gridEl = { innerHTML: '' };
+      const txEl = { innerHTML: '', querySelectorAll: () => [] };
+      const remBadge = { textContent: '' };
+      const todayBadge = { textContent: '' };
+      const ratioBadge = { textContent: '', className: '' };
+      const savBadge = { textContent: '' };
+      const sandbox = {
+        window: {},
+        document: {
+          addEventListener: () => {},
+          getElementById: (id) => {
+            if (id === 'stockAnalysesHistoryList') return listEl;
+            if (id === 'stockAnalysesHistoryCount') return countEl;
+            if (id === 'openrouterAccountCardsGrid') return gridEl;
+            if (id === 'openrouterTransactionsContainer') return txEl;
+            if (id === 'orMonRemainingBadge') return remBadge;
+            if (id === 'orMonTodayBadge') return todayBadge;
+            if (id === 'orMonDiscountRatioBadge') return ratioBadge;
+            if (id === 'orMonSavingsBadge') return savBadge;
+            return null;
+          }
+        },
+        console,
+        escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+        URLSearchParams
+      };
+      vm.runInNewContext(aiJs, sandbox);
+      sandbox.window.AiReportsController.renderOpenRouterMonitor(monData);
+      assert.ok(remBadge.textContent.includes('$35.48'));
+      assert.ok(todayBadge.textContent.includes('$0.0425'));
+      assert.ok(txEl.innerHTML.includes('Google AI Studio'));
+      assert.ok(txEl.innerHTML.includes('Google Vertex'));
+      const badgeHtml = sandbox.window.AiReportsController.getCompactOpenRouterCostBadge(singleRepData.report.openrouterUsage);
+      assert.ok(badgeHtml.includes('$0.0067') && badgeHtml.includes('-50%'));
+      const statsCheck = getOpenRouterUsageStats({ dbInstance: db, userId: 1 });
+      assert.ok(statsCheck.summary.totalCount >= 2);
+    } finally {
+      global.fetch = origFetch;
+      setSetting(1, 'openrouter_api_key', '', true);
+    }
+  });
 });

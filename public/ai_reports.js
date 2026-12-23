@@ -36,7 +36,7 @@
       'aiChatThread',
       'portfolioChatInputSection'
     ];
-    const assetOnlyIds = ['assetWatchlistPanelSection', 'batchScheduledAssetsSection', 'stockAnalysesHistorySection'];
+    const assetOnlyIds = ['assetWatchlistPanelSection', 'batchScheduledAssetsSection', 'openrouterMonitorSection', 'stockAnalysesHistorySection'];
     portfolioOnlyIds.forEach(id => {
       const el = document.getElementById(id);
       if (!el) return;
@@ -652,6 +652,9 @@
       ].join('\n');
       logAiConsole(`Scorecard completata con ${a.provider || provider}`, 'success');
       setAiConsoleOutput(summaryLines, { status: 'done', badgeText: 'COMPLETATA' });
+      if (typeof loadOpenRouterMonitor === 'function') {
+        loadOpenRouterMonitor({ refresh: false });
+      }
       loadSavedReportsCount();
       if (typeof refreshActiveReportsList === 'function') {
         refreshActiveReportsList();
@@ -1228,6 +1231,9 @@
       chatHistory.push({ role: 'model', content: data.response });
 
       // Auto-refresh reports archive and counter
+      if (typeof loadOpenRouterMonitor === 'function') {
+        loadOpenRouterMonitor({ refresh: false });
+      }
       loadSavedReportsCount();
       if (typeof refreshActiveReportsList === 'function') {
         refreshActiveReportsList();
@@ -1715,9 +1721,17 @@
 
       updateLiveReservationProgress(liveResId, 100, 'Analisi completata — salvataggio...');
       const usedModel = data.model || selectedLlm.model;
+      const orUsage = data.openrouterUsage;
+      let costSuffix = '';
+      if (orUsage) {
+        const cStr = formatUsdCost(orUsage.costUsd);
+        const tierFlag = orUsage.isDiscounted ? `✅ ${orUsage.servedTier || 'Sconto'}` : '⚠️ Standard';
+        const tokStr = orUsage.totalTokens ? ` • ${Number(orUsage.totalTokens).toLocaleString('it-IT')} tok` : '';
+        costSuffix = ` • 💰 ${cStr} (${tierFlag}${tokStr})`;
+      }
       logAiConsoleSingleLine(
         lineKey,
-        `${ticker} • Tempo Reale • ${usedModel} — Esito: ${data.verdict || 'COMPLETATA'}`,
+        `${ticker} • Tempo Reale • ${usedModel} — Esito: ${data.verdict || 'COMPLETATA'}${costSuffix}`,
         'success'
       );
 
@@ -1806,6 +1820,9 @@
         title: `🖥️ Console Esito Analisi AI • ${targetTickers.join(', ')} (${selectedLlm.model})`
       });
 
+      if (typeof loadOpenRouterMonitor === 'function') {
+        loadOpenRouterMonitor({ refresh: false });
+      }
       loadSavedReportsCount();
       if (typeof loadStockAnalysesHistory === 'function') {
         loadStockAnalysesHistory();
@@ -1943,7 +1960,10 @@
 
       if (lastScheduleCompletedSnapshot && lastScheduleCompletedSnapshot !== completedSig) {
         if (typeof loadStockAnalysesHistory === 'function') loadStockAnalysesHistory();
-        loadSavedReportsCount();
+        if (typeof loadOpenRouterMonitor === 'function') {
+        loadOpenRouterMonitor({ refresh: false });
+      }
+      loadSavedReportsCount();
 
         data.schedules.forEach(s => {
           const prevStatus = seenScheduleOutcomeStatus.get(s.id);
@@ -2791,10 +2811,35 @@
     `;
   }
 
+  function formatUsdCost(val) {
+    if (val === null || val === undefined || val === '' || isNaN(Number(val))) return 'N/D';
+    const n = Number(val);
+    if (n === 0) return '$0.00';
+    if (Math.abs(n) < 1) return `$${n.toFixed(4)}`;
+    return `$${n.toFixed(2)}`;
+  }
+
+  function getCompactOpenRouterCostBadge(usage) {
+    if (!usage) return '';
+    const costStr = formatUsdCost(usage.costUsd);
+    if (usage.servedTier === 'free' || (usage.costUsd === 0 && String(usage.requestedModel || '').toLowerCase().endsWith(':free'))) {
+      return `<span class="px-1 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 text-[8px] font-bold leading-none shrink-0" title="${escapeHtml(usage.discountNote || 'Modello Free')}">FREE</span>`;
+    }
+    const cls = usage.isDiscounted
+      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+      : 'bg-amber-500/15 text-amber-800 dark:text-amber-300';
+    const tag = usage.isDiscounted
+      ? (usage.estimatedSavingsPct ? `-${usage.estimatedSavingsPct}%` : (usage.servedTier === 'batch' ? 'BATCH' : 'FLEX'))
+      : 'STD';
+    const lbl = costStr !== 'N/D' ? `${costStr} · ${tag}` : tag;
+    return `<span class="px-1 py-0.5 rounded ${cls} text-[8px] font-bold leading-none shrink-0 whitespace-nowrap" title="${escapeHtml(usage.discountNote || 'Costo OpenRouter')}">${escapeHtml(lbl)}</span>`;
+  }
+
   function renderCompletedStockTableCard(r) {
     const shortDt = formatCompactStockDate(r.created_at);
     const fullDt = formatReportDate(r.created_at);
     const shortLlm = formatCompactLlmName(r.model);
+    const costBadgeHtml = getCompactOpenRouterCostBadge(r.openrouterUsage);
     const matrix = (r.sensitivityMatrix && Array.isArray(r.sensitivityMatrix.rows) && r.sensitivityMatrix.rows.length > 0)
       ? r.sensitivityMatrix
       : extractStockSensitivityScenarios(r.content);
@@ -2817,8 +2862,11 @@
               <button type="button" class="btn-delete-stock-analysis p-0.5 rounded hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-500 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">🗑️</button>
             </div>
           </div>
-          <div class="text-[9px] text-violet-700 dark:text-violet-300 font-bold truncate" title="${escapeHtml(r.model || '-')}">
-            🤖 ${escapeHtml(shortLlm)}
+          <div class="flex items-center justify-between gap-1">
+            <div class="text-[9px] text-violet-700 dark:text-violet-300 font-bold truncate" title="${escapeHtml(r.model || '-')}">
+              🤖 ${escapeHtml(shortLlm)}
+            </div>
+            ${costBadgeHtml}
           </div>
         </div>
         ${matrixHtml}
@@ -3499,6 +3547,292 @@
     });
   }
 
+  function renderViewerOpenRouterTelemetry(report) {
+    const box = document.getElementById('viewerOpenRouterTelemetryBox');
+    if (!box) return;
+
+    const u = report?.openrouterUsage;
+    if (!u && String(report?.provider || '').toLowerCase() !== 'openrouter') {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+
+    if (!u) {
+      box.classList.remove('hidden');
+      box.innerHTML = `<div class="text-gray-500 dark:text-gray-400">🌐 Analisi OpenRouter legacy — dettagli telemetria/costi non presenti per questo report storico.</div>`;
+      return;
+    }
+
+    const tierBadge = u.isDiscounted
+      ? `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold">✅ Sconto Applicato (${escapeHtml(u.servedTier || 'discounted')})</span>`
+      : `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-bold">⚠️ Tariffa Standard (${escapeHtml(u.servedTier || 'standard')})</span>`;
+
+    const realCost = formatUsdCost(u.costUsd);
+    const stdCost = formatUsdCost(u.standardEstimatedCostUsd);
+    const savCost = (u.estimatedSavingsUsd !== null && u.estimatedSavingsUsd !== undefined && Number(u.estimatedSavingsUsd) > 0)
+      ? `-${formatUsdCost(u.estimatedSavingsUsd)}${u.estimatedSavingsPct ? ` (-${u.estimatedSavingsPct}%)` : ''}`
+      : '—';
+
+    const txId = u.id || u.transactionId || null;
+    const tokSummary = [
+      u.promptTokens !== null && u.promptTokens !== undefined ? `In: ${Number(u.promptTokens).toLocaleString('it-IT')}` : null,
+      u.completionTokens !== null && u.completionTokens !== undefined ? `Out: ${Number(u.completionTokens).toLocaleString('it-IT')}` : null,
+      u.reasoningTokens !== null && u.reasoningTokens !== undefined ? `Reas: ${Number(u.reasoningTokens).toLocaleString('it-IT')}` : null,
+      u.totalTokens !== null && u.totalTokens !== undefined ? `Tot: ${Number(u.totalTokens).toLocaleString('it-IT')}` : null
+    ].filter(Boolean).join(' • ') || 'N/D';
+
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center flex-wrap gap-1.5">
+          <span class="font-bold text-indigo-800 dark:text-indigo-200">🌐 Costo &amp; Verifica Sconto OpenRouter</span>
+          ${tierBadge}
+        </div>
+        ${txId && u.generationId ? `<button id="btnVerifyViewerOpenRouterTx" type="button" data-tx-id="${escapeHtml(String(txId))}" class="px-2 py-0.5 rounded bg-white dark:bg-white/10 hover:bg-indigo-100 dark:hover:bg-indigo-950/60 border border-indigo-500/30 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 cursor-pointer">🔄 Verifica su OpenRouter</button>` : ''}
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[10px]">
+        <div><span class="text-gray-400">Costo Addebitato:</span> <strong class="text-gray-900 dark:text-white">${escapeHtml(realCost)}</strong></div>
+        <div><span class="text-gray-400">Stima Listino Std:</span> <strong>${escapeHtml(stdCost)}</strong></div>
+        <div><span class="text-gray-400">Risparmio Stimato:</span> <strong class="text-emerald-600 dark:text-emerald-400">${escapeHtml(savCost)}</strong></div>
+        <div><span class="text-gray-400">Upstream Provider:</span> <strong>${escapeHtml(u.upstreamProvider || 'Auto')}</strong></div>
+      </div>
+      <div class="text-[10px] text-gray-600 dark:text-gray-300 flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <span>Modello: <code>${escapeHtml(u.requestedModel || '-')}</code> → <code>${escapeHtml(u.servedModel || '-')}</code> • Token: ${escapeHtml(tokSummary)}</span>
+        ${u.generationId ? `<span class="text-gray-400">ID: <code>${escapeHtml(u.generationId)}</code></span>` : ''}
+      </div>
+      ${u.discountNote ? `<div class="text-[10px] text-indigo-700 dark:text-indigo-300">${escapeHtml(u.discountNote)}</div>` : ''}
+    `;
+
+    document.getElementById('btnVerifyViewerOpenRouterTx')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '⏳ Verifica...';
+      try {
+        await verifyOpenRouterTransaction(txId);
+        if (currentViewedReport?.id) await openAiReportViewer(currentViewedReport.id);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function formatOpenRouterDiscountBadge(tx) {
+    if (String(tx.status || '').toUpperCase() === 'FAILED') {
+      return `<span class="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/30 font-bold" title="${escapeHtml(tx.errorMessage || 'Errore')}">❌ ERRORE</span>`;
+    }
+    if (tx.servedTier === 'free' || (tx.costUsd === 0 && String(tx.requestedModel || '').toLowerCase().endsWith(':free'))) {
+      return `<span class="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 font-bold" title="${escapeHtml(tx.discountNote || '')}">🆓 FREE</span>`;
+    }
+    if (tx.isDiscounted) {
+      const lbl = tx.servedTier === 'batch' ? '📦 Batch -50%' : `✅ ${tx.servedTier || 'Sconto'}`;
+      return `<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold" title="${escapeHtml(tx.discountNote || '')}">${escapeHtml(lbl)}</span>`;
+    }
+    return `<span class="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 font-bold" title="${escapeHtml(tx.discountNote || '')}">⚠️ Standard</span>`;
+  }
+
+  function renderOpenRouterMonitor(data) {
+    if (!data || !data.success) return;
+    const acct = data.account || {};
+    const keyInfo = acct.keyInfo || {};
+    const credInfo = acct.creditsInfo || {};
+    const summary = data.summary || {};
+    const txs = Array.isArray(data.transactions) ? data.transactions : [];
+
+    const remVal = credInfo.creditsRemainingUsd ?? keyInfo.limitRemainingUsd ?? null;
+    const remBadge = document.getElementById('orMonRemainingBadge');
+    const todayBadge = document.getElementById('orMonTodayBadge');
+    const ratioBadge = document.getElementById('orMonDiscountRatioBadge');
+    const savBadge = document.getElementById('orMonSavingsBadge');
+
+    if (remBadge) {
+      remBadge.textContent = acct.configured === false
+        ? 'Chiave non config.'
+        : (remVal !== null ? `Residuo: ${formatUsdCost(remVal)}` : (keyInfo.limitUsd === null && keyInfo.usageTotalUsd !== undefined ? `Usato Key: ${formatUsdCost(keyInfo.usageTotalUsd)}` : 'Credito: N/D'));
+    }
+    if (todayBadge) {
+      const dayVal = keyInfo.usageDailyUsd !== null && keyInfo.usageDailyUsd !== undefined ? keyInfo.usageDailyUsd : summary.todayCostUsd;
+      todayBadge.textContent = `Oggi: ${formatUsdCost(dayVal)}`;
+    }
+    if (ratioBadge) {
+      const disc = Number(summary.discountedCount || 0);
+      const std = Number(summary.standardCount || 0);
+      ratioBadge.textContent = `Scontate: ${disc} • Std: ${std}`;
+      ratioBadge.className = std > 0 && disc === 0
+        ? 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-100/90 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-500/30'
+        : 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-100/80 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border border-emerald-500/25';
+    }
+    if (savBadge) {
+      savBadge.textContent = `Risparmio: ${formatUsdCost(summary.totalSavingsUsd || 0)}`;
+    }
+
+    const gridEl = document.getElementById('openrouterAccountCardsGrid');
+    if (gridEl) {
+      const acctCards = [
+        {
+          lbl: 'Saldo / Limite Chiave',
+          val: credInfo.creditsRemainingUsd !== undefined && credInfo.creditsRemainingUsd !== null
+            ? formatUsdCost(credInfo.creditsRemainingUsd)
+            : (keyInfo.limitRemainingUsd !== undefined && keyInfo.limitRemainingUsd !== null ? formatUsdCost(keyInfo.limitRemainingUsd) : 'Illimitato / N/D'),
+          sub: credInfo.totalCreditsUsd !== undefined && credInfo.totalCreditsUsd !== null
+            ? `Acquistati ${formatUsdCost(credInfo.totalCreditsUsd)}`
+            : (keyInfo.label || (acct.configured ? 'OpenRouter Key attiva' : 'Nessuna chiave'))
+        },
+        {
+          lbl: 'Spesa Account OpenRouter',
+          val: keyInfo.usageMonthlyUsd !== undefined && keyInfo.usageMonthlyUsd !== null
+            ? `${formatUsdCost(keyInfo.usageMonthlyUsd)} / mese`
+            : formatUsdCost(summary.totalCostUsd),
+          sub: `Oggi: ${formatUsdCost(keyInfo.usageDailyUsd ?? summary.todayCostUsd)} • Tot: ${formatUsdCost(keyInfo.usageTotalUsd ?? summary.totalCostUsd)}`
+        },
+        {
+          lbl: 'Elaborazioni Tracciate',
+          val: `${summary.completedCount || 0} OK${summary.failedCount ? ` • ${summary.failedCount} err` : ''}`,
+          sub: `✅ ${summary.discountedCount || 0} scontate • ⚠️ ${summary.standardCount || 0} standard`
+        },
+        {
+          lbl: 'Token & Risparmio Sconti',
+          val: `${Number(summary.totalTokens || 0).toLocaleString('it-IT')} tok`,
+          sub: `Risparmio stimato: ${formatUsdCost(summary.totalSavingsUsd || 0)} (Reas: ${Number(summary.totalReasoningTokens || 0).toLocaleString('it-IT')})`
+        }
+      ];
+      gridEl.innerHTML = acctCards.map(c => `
+        <div class="p-2.5 rounded-xl bg-white/95 dark:bg-[#141416] border border-gray-200/70 dark:border-white/10 space-y-0.5">
+          <div class="text-[9px] text-gray-400 uppercase">${escapeHtml(c.lbl)}</div>
+          <div class="text-xs font-bold text-gray-900 dark:text-white truncate">${escapeHtml(c.val)}</div>
+          <div class="text-[9px] text-gray-500 dark:text-gray-400 truncate">${escapeHtml(c.sub)}</div>
+        </div>
+      `).join('');
+    }
+
+    const txContainer = document.getElementById('openrouterTransactionsContainer');
+    if (txContainer) {
+      if (txs.length === 0) {
+        txContainer.innerHTML = `<div class="p-3 text-[11px] font-mono text-gray-400">Nessuna transazione OpenRouter registrata finora. Esegui un'analisi con un modello OpenRouter per monitorare costo, provider e sconto effettivo.</div>`;
+      } else {
+        txContainer.innerHTML = `
+          <table class="w-full text-left border-collapse text-[10px] font-mono">
+            <thead class="bg-gray-50 dark:bg-white/[0.04] text-gray-500 dark:text-gray-400 sticky top-0 border-b border-gray-200/70 dark:border-white/10">
+              <tr>
+                <th class="px-2.5 py-1.5">Data/Ora</th>
+                <th class="px-2.5 py-1.5">Asset / Tipo</th>
+                <th class="px-2.5 py-1.5">Modello &amp; Provider</th>
+                <th class="px-2.5 py-1.5">Sconto / Tier</th>
+                <th class="px-2.5 py-1.5 text-right">Token</th>
+                <th class="px-2.5 py-1.5 text-right">Costo (vs Std)</th>
+                <th class="px-2.5 py-1.5 text-right">Azioni</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100 dark:divide-white/5">
+              ${txs.map(tx => {
+                const tok = tx.totalTokens !== null ? `${Number(tx.totalTokens).toLocaleString('it-IT')}` : '-';
+                const costStr = formatUsdCost(tx.costUsd);
+                const stdStr = tx.standardEstimatedCostUsd !== null ? `vs ${formatUsdCost(tx.standardEstimatedCostUsd)}` : '';
+                const savStr = (tx.estimatedSavingsUsd && tx.estimatedSavingsUsd > 0) ? `(-${formatUsdCost(tx.estimatedSavingsUsd)})` : '';
+                const opLabel = tx.operationType === 'STOCK_BATCH' ? 'Batch' : (tx.operationType === 'STOCK_SCHEDULE' ? 'Coda' : 'Live');
+                return `
+                  <tr class="hover:bg-gray-50/80 dark:hover:bg-white/[0.02]">
+                    <td class="px-2.5 py-1.5 whitespace-nowrap text-gray-500 dark:text-gray-400">${escapeHtml(formatCompactStockDate(tx.createdAt))}</td>
+                    <td class="px-2.5 py-1.5 whitespace-nowrap font-bold text-gray-900 dark:text-white">${escapeHtml(tx.ticker || '-')} <span class="font-normal text-gray-400">(${escapeHtml(opLabel)})</span></td>
+                    <td class="px-2.5 py-1.5 max-w-[190px]">
+                      <div class="truncate text-gray-900 dark:text-gray-100 font-semibold" title="${escapeHtml(`${tx.requestedModel} -> ${tx.servedModel}`)}">${escapeHtml(formatCompactLlmName(tx.servedModel || tx.requestedModel))}</div>
+                      <div class="text-[9px] text-gray-400 truncate">${escapeHtml(tx.upstreamProvider || 'Auto')}${tx.generationId ? ` • ${escapeHtml(tx.generationId.slice(0, 12))}` : ''}</div>
+                    </td>
+                    <td class="px-2.5 py-1.5">
+                      ${formatOpenRouterDiscountBadge(tx)}
+                      ${tx.discountNote ? `<div class="text-[9px] text-gray-500 dark:text-gray-400 truncate max-w-[180px]" title="${escapeHtml(tx.discountNote)}">${escapeHtml(tx.discountNote)}</div>` : ''}
+                    </td>
+                    <td class="px-2.5 py-1.5 text-right whitespace-nowrap text-gray-700 dark:text-gray-300" title="Prompt: ${tx.promptTokens ?? '-'} / Output: ${tx.completionTokens ?? '-'} / Reasoning: ${tx.reasoningTokens ?? '-'}">${escapeHtml(tok)}</td>
+                    <td class="px-2.5 py-1.5 text-right whitespace-nowrap">
+                      <div class="font-bold text-gray-900 dark:text-white">${escapeHtml(costStr)}</div>
+                      ${stdStr ? `<div class="text-[9px] text-emerald-600 dark:text-emerald-400">${escapeHtml(`${stdStr} ${savStr}`.trim())}</div>` : ''}
+                    </td>
+                    <td class="px-2.5 py-1.5 text-right whitespace-nowrap space-x-1">
+                      ${tx.generationId ? `<button type="button" class="btn-verify-or-tx px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25 cursor-pointer" data-tx-id="${tx.id}" title="Verifica su OpenRouter">🔄</button>` : ''}
+                      ${tx.reportId ? `<button type="button" class="btn-open-or-report px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 hover:bg-gray-200 text-gray-700 dark:text-gray-200 cursor-pointer" data-report-id="${tx.reportId}" title="Apri report">👁️</button>` : ''}
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        `;
+
+        txContainer.querySelectorAll('.btn-verify-or-tx').forEach(btn => {
+          btn.addEventListener('click', () => verifyOpenRouterTransaction(btn.getAttribute('data-tx-id')));
+        });
+        txContainer.querySelectorAll('.btn-open-or-report').forEach(btn => {
+          btn.addEventListener('click', () => openAiReportViewer(btn.getAttribute('data-report-id')));
+        });
+      }
+    }
+  }
+
+  async function loadOpenRouterMonitor({ refresh = false } = {}) {
+    if (!document.getElementById('openrouterMonitorSection')) return null;
+    try {
+      const res = await fetch(`/api/ai/openrouter/monitor${refresh ? '?refresh=1' : ''}`);
+      const data = await res.json();
+      if (data.success) {
+        renderOpenRouterMonitor(data);
+      }
+      return data;
+    } catch (err) {
+      console.warn('[OpenRouter Monitor] Errore caricamento:', err);
+      return null;
+    }
+  }
+
+  async function verifyOpenRouterTransaction(txId) {
+    if (!txId) return null;
+    try {
+      const res = await fetch(`/api/ai/openrouter/transactions/${txId}/verify`, { method: 'POST' });
+      const data = await res.json();
+      await loadOpenRouterMonitor({ refresh: true });
+      await loadStockAnalysesHistory();
+      return data;
+    } catch (err) {
+      console.warn('[OpenRouter Monitor] Errore verifica transazione:', err);
+      return null;
+    }
+  }
+
+  async function verifyPendingOpenRouterTransactions() {
+    const btn = document.getElementById('btnVerifyPendingOpenRouter');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Verifica...';
+    }
+    try {
+      const res = await fetch('/api/ai/openrouter/verify-pending', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: 15 })
+      });
+      await res.json();
+      await loadOpenRouterMonitor({ refresh: true });
+      await loadStockAnalysesHistory();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🔍 Verifica Costi';
+      }
+    }
+  }
+
+  function initOpenRouterMonitorHandlers() {
+    const toggleBtn = document.getElementById('btnToggleOpenRouterMonitor');
+    const bodyEl = document.getElementById('openrouterMonitorBody');
+    const chevEl = document.getElementById('openrouterMonitorChevron');
+    toggleBtn?.addEventListener('click', () => {
+      if (!bodyEl) return;
+      const nowHidden = bodyEl.classList.toggle('hidden');
+      if (chevEl) chevEl.textContent = nowHidden ? '▸' : '▾';
+    });
+    document.getElementById('btnRefreshOpenRouterMonitor')?.addEventListener('click', () => loadOpenRouterMonitor({ refresh: true }));
+    document.getElementById('btnVerifyPendingOpenRouter')?.addEventListener('click', verifyPendingOpenRouterTransactions);
+  }
+
   async function openAiReportViewer(reportId) {
     try {
       const res = await fetch(`/api/ai/reports/${reportId}`);
@@ -3532,6 +3866,7 @@
       if (portEl) portEl.textContent = r.portfolio_name || 'Tutti i portafogli';
       if (typeEl) typeEl.innerHTML = getReportTypeBadge(r.report_type, r.report_title);
       if (verdictEl) verdictEl.innerHTML = getVerdictBadge(r.verdict);
+      renderViewerOpenRouterTelemetry(r);
       if (promptEl) promptEl.textContent = r.prompt || '';
       if (contentEl) contentEl.innerHTML = renderMarkdown(r.content || '');
 
@@ -3839,6 +4174,8 @@
     loadSavedReportsCount();
     initStockHistoryHandlers();
     loadStockAnalysesHistory();
+    initOpenRouterMonitorHandlers();
+    loadOpenRouterMonitor({ refresh: false });
 
     // Check Gemini API Status
     await checkGeminiStatus();
@@ -3921,6 +4258,12 @@
     recallStockAnalysisIntoChat,
     fetchAiReports,
     loadSavedReportsCount,
+    formatUsdCost,
+    getCompactOpenRouterCostBadge,
+    loadOpenRouterMonitor,
+    renderOpenRouterMonitor,
+    verifyOpenRouterTransaction,
+    verifyPendingOpenRouterTransactions,
     renderAiReportsTable,
     openAiReportViewer,
     deleteAiReport,

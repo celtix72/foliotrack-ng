@@ -452,6 +452,43 @@ function createSchema(database) {
 
     CREATE INDEX IF NOT EXISTS idx_ai_batch_jobs_user_status ON ai_batch_jobs(user_id, status);
 
+    CREATE TABLE IF NOT EXISTS openrouter_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      report_id INTEGER DEFAULT NULL,
+      batch_job_id INTEGER DEFAULT NULL,
+      generation_id TEXT DEFAULT NULL,
+      ticker TEXT DEFAULT NULL,
+      operation_type TEXT NOT NULL DEFAULT 'STOCK_ANALYSIS',
+      requested_model TEXT NOT NULL,
+      served_model TEXT DEFAULT NULL,
+      upstream_provider TEXT DEFAULT NULL,
+      requested_tier TEXT DEFAULT NULL,
+      served_tier TEXT DEFAULT NULL,
+      is_discounted INTEGER NOT NULL DEFAULT 0,
+      discount_note TEXT DEFAULT NULL,
+      prompt_tokens INTEGER DEFAULT NULL,
+      completion_tokens INTEGER DEFAULT NULL,
+      reasoning_tokens INTEGER DEFAULT NULL,
+      cached_tokens INTEGER DEFAULT NULL,
+      total_tokens INTEGER DEFAULT NULL,
+      cost_usd REAL DEFAULT NULL,
+      upstream_inference_cost REAL DEFAULT NULL,
+      standard_estimated_cost_usd REAL DEFAULT NULL,
+      estimated_savings_usd REAL DEFAULT NULL,
+      estimated_savings_pct REAL DEFAULT NULL,
+      status TEXT NOT NULL DEFAULT 'COMPLETED',
+      latency_ms INTEGER DEFAULT NULL,
+      raw_usage_json TEXT DEFAULT NULL,
+      error_message TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_or_tx_user_created ON openrouter_transactions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_or_tx_report ON openrouter_transactions(report_id);
+    CREATE INDEX IF NOT EXISTS idx_or_tx_ticker ON openrouter_transactions(user_id, ticker);
+
     CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_user_ack ON dashboard_alerts(user_id, is_acknowledged, event_date);
     CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_ticker ON dashboard_alerts(ticker);
 

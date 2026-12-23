@@ -8,6 +8,7 @@ const { getDb } = require('../db');
 const yahooFinance = require('./yahooFinance');
 const marketService = require('./marketService');
 const { DEFAULT_STOCK_ANALYSIS_MODEL, analyzeWatchlistStockWithAi, buildOpenRouterRequestOptions } = require('./aiService');
+const { buildOpenRouterSummary, recordOpenRouterTransaction } = require('./openrouterMonitorService');
 const {
   resolveProviderApiKey,
   getConfiguredStockAnalysisLlms,
@@ -92,11 +93,31 @@ function computeNextRunIso({
  * Shared report archival helper so manual and scheduled watchlist analyses
  * persist identical structured metadata (ticker, equity_category, verdict, verdict_summary).
  */
-function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result, stockContext }) {
+function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result, stockContext, openrouterContext = {} }) {
   const cleanTicker = String(ticker || '').trim().toUpperCase();
   const parsedVerdict = extractStockAnalysisVerdict(result?.message || '', stockContext);
   const cleanVerdict = normalizeStockRating(parsedVerdict.verdict) || parsedVerdict.verdict;
   const cleanSummary = parsedVerdict.verdictSummary;
+
+  const isOpenRouter = String(result?.provider || '').trim().toLowerCase() === 'openrouter';
+  const reqModel = openrouterContext.requestedModel || result?.requestedModel || result?.model || STOCK_ANALYSIS_MODEL;
+  const mergedTelemetry = isOpenRouter
+    ? {
+        ...(result?.telemetry || {}),
+        model: result?.telemetry?.model || result?.model || reqModel,
+        requestedModel: reqModel,
+        requestedServiceTier: openrouterContext.requestedTier || result?.telemetry?.requestedServiceTier || null
+      }
+    : null;
+
+  const openrouterSummaryPre = isOpenRouter
+    ? buildOpenRouterSummary({
+        requestedModel: reqModel,
+        telemetry: mergedTelemetry || {},
+        operationType: openrouterContext.operationType || 'STOCK_ANALYSIS'
+      })
+    : null;
+
   const metadata = {
     ticker: cleanTicker,
     equityCategory: result.equityCategory,
@@ -104,7 +125,8 @@ function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result
     currentPrice: stockContext?.priceContext?.currentPrice || null,
     currency: stockContext?.currency || 'USD',
     verdict: cleanVerdict,
-    verdictSummary: cleanSummary
+    verdictSummary: cleanSummary,
+    ...(openrouterSummaryPre ? { openrouterUsage: openrouterSummaryPre } : {})
   };
 
   const stmt = dbInstance.prepare(`
@@ -131,11 +153,34 @@ function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result
     JSON.stringify(metadata)
   );
 
+  let finalOpenrouterUsage = openrouterSummaryPre;
+  if (isOpenRouter) {
+    try {
+      const txRes = recordOpenRouterTransaction({
+        dbInstance,
+        userId,
+        reportId: info.lastInsertRowid,
+        batchJobId: openrouterContext.batchJobId || null,
+        ticker: cleanTicker,
+        operationType: openrouterContext.operationType || 'STOCK_ANALYSIS',
+        requestedModel: reqModel,
+        telemetry: mergedTelemetry || {},
+        status: 'COMPLETED'
+      });
+      finalOpenrouterUsage = txRes.summary;
+      metadata.openrouterUsage = finalOpenrouterUsage;
+      dbInstance.prepare('UPDATE ai_reports SET metadata = ? WHERE id = ?').run(JSON.stringify(metadata), info.lastInsertRowid);
+    } catch (txErr) {
+      console.warn('[OpenRouter Monitor] Errore registrazione transazione report:', txErr.message);
+    }
+  }
+
   return {
     reportId: info.lastInsertRowid,
     verdict: cleanVerdict,
     verdictSummary: cleanSummary,
-    metadata
+    metadata,
+    openrouterUsage: finalOpenrouterUsage
   };
 }
 
@@ -330,7 +375,12 @@ async function executeScheduleRow(row, {
       userId: row.user_id,
       ticker,
       result,
-      stockContext
+      stockContext,
+      openrouterContext: {
+        operationType: 'STOCK_SCHEDULE',
+        requestedModel: row.model || result.requestedModel || result.model,
+        requestedTier: 'flex'
+      }
     });
 
     const freq = String(row.frequency || 'ONCE').toUpperCase();
@@ -376,6 +426,23 @@ async function executeScheduleRow(row, {
       verdict: saved.verdict
     };
   } catch (err) {
+    if (String(row.provider || '').trim().toLowerCase() === 'openrouter') {
+      try {
+        recordOpenRouterTransaction({
+          dbInstance,
+          userId: row.user_id,
+          ticker,
+          operationType: 'STOCK_SCHEDULE',
+          requestedModel: row.model || 'openrouter',
+          telemetry: {
+            ...(err.openrouterTelemetry || {}),
+            requestedServiceTier: err.openrouterTelemetry?.requestedServiceTier || 'flex'
+          },
+          status: 'FAILED',
+          errorMessage: err.message
+        });
+      } catch {}
+    }
     const nextAttempt = (Number(row.attempts) || 0) + 1;
     const maxAttempts = Number(row.max_attempts) || 3;
     const errMsg = String(err?.message || 'Errore sconosciuto motore AI').slice(0, 500);
@@ -722,7 +789,17 @@ async function pollPendingBatchJobs({
             ticker: item.ticker,
             result: {
               provider: job.provider,
-              model: job.model,
+              model: body?.model || job.model,
+              requestedModel: job.model,
+              telemetry: {
+                generationId: body?.id || null,
+                model: body?.model || job.model,
+                requestedModel: job.model,
+                upstreamProvider: body?.provider || null,
+                requestedServiceTier: 'batch',
+                servedServiceTier: body?.service_tier || 'batch',
+                usage: body?.usage || null
+              },
               equityCategory: item.equityCategory,
               equityCategorySource: item.equityCategorySource,
               styleLabel: item.styleLabel,
@@ -734,6 +811,12 @@ async function pollPendingBatchJobs({
               equityCategorySource: item.equityCategorySource,
               currency: item.currency || 'USD',
               priceContext: { currentPrice: item.currentPrice || null }
+            },
+            openrouterContext: {
+              operationType: 'STOCK_BATCH',
+              batchJobId: job.id,
+              requestedModel: job.model,
+              requestedTier: 'batch'
             }
           });
           item.status = 'COMPLETED';

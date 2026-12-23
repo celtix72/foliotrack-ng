@@ -268,6 +268,32 @@
     </div>
 
     <!-- ========================================== -->
+    <!-- SECTION 1A-TER: MOBILE OPENROUTER MONITOR  -->
+    <!-- ========================================== -->
+    <div id="openrouterMonitorSection" data-ai-section="asset" class="signature-card p-3 space-y-2 border border-indigo-500/25">
+      <div class="flex items-center justify-between gap-1.5">
+        <button id="btnToggleOpenRouterMonitor" type="button" class="flex items-center space-x-1.5 text-left min-w-0">
+          <span id="openrouterMonitorChevron" class="text-[10px] text-gray-500">▸</span>
+          <span class="font-bold text-[11px] uppercase tracking-wider text-gray-700 dark:text-gray-200 truncate">🌐 Costi &amp; Sconti OpenRouter</span>
+        </button>
+        <div class="flex items-center space-x-1 shrink-0 text-[9px] font-mono">
+          <button id="btnVerifyPendingOpenRouter" type="button" class="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25">🔍 Verifica</button>
+          <button id="btnRefreshOpenRouterMonitor" type="button" class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-gray-700 dark:text-gray-200">🔄</button>
+        </div>
+      </div>
+      <div class="flex flex-wrap gap-1 text-[9px] font-mono">
+        <span id="orMonRemainingBadge" class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-gray-200">Credito: -</span>
+        <span id="orMonTodayBadge" class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 text-gray-700 dark:text-gray-200">Oggi: -</span>
+        <span id="orMonDiscountRatioBadge" class="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 font-bold">Scontate: 0 • Std: 0</span>
+        <span id="orMonSavingsBadge" class="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300">Risparmio: -</span>
+      </div>
+      <div id="openrouterMonitorBody" class="hidden pt-2 border-t border-gray-200/60 dark:border-white/10 space-y-2">
+        <div id="openrouterAccountCardsGrid" class="grid grid-cols-2 gap-1.5 text-[10px] font-mono"></div>
+        <div id="openrouterTransactionsContainer" class="max-h-[240px] overflow-y-auto rounded-lg border border-gray-200/70 dark:border-white/10 bg-white/80 dark:bg-[#121215]"></div>
+      </div>
+    </div>
+
+    <!-- ========================================== -->
     <!-- SECTION 1B: STORICO ANALISI TITOLI         -->
     <!-- ========================================== -->
     <div id="stockAnalysesHistorySection" class="signature-card p-3 space-y-2.5">
@@ -443,6 +469,9 @@
 
     <!-- Body -->
     <div class="flex-1 overflow-y-auto p-3 space-y-3">
+      <div id="viewerOpenRouterTelemetryBox" class="hidden rounded-lg border border-indigo-500/25 bg-indigo-50/50 dark:bg-indigo-950/20 p-2.5 text-[10px] font-mono space-y-1">
+      </div>
+
       <div class="p-2 rounded-lg bg-gray-50 dark:bg-white/[0.03] border border-gray-200/60 dark:border-white/5 text-[10px] font-mono flex items-center justify-between">
         <span class="text-gray-400">🤖 <span id="viewerReportModel">-</span></span>
         <span class="text-gray-400">💼 <span id="viewerReportPortfolio">-</span></span>
@@ -548,7 +577,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_08"></script>
+  <script src="/ai_reports.js?v=20261223_09"></script>
 
   <script>
     async function initMobilePortfolios() {

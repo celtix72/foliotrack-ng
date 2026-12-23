@@ -6,6 +6,7 @@
 
 const { db, getSetting } = require('../db');
 const { isLiquidityAssetType, normalizeAssetType, isManualAssetType, isMonetaryEtf } = require('../utils/constants');
+const { fetchOpenRouterGenerationDetails } = require('./openrouterMonitorService');
 const {
   buildWatchlistStockAnalysisPrompt,
   generateHeuristicWatchlistStockAssessment
@@ -881,6 +882,7 @@ Devi restituire ESCLUSIVAMENTE un oggetto JSON valido (senza blocchi di codice m
   try {
     let rawText = '';
     let usedModel = model;
+    let portfolioTelemetry = null;
 
     if (selectedProvider === 'gemini') {
       const res = await callGeminiGenerate({
@@ -938,6 +940,7 @@ Devi restituire ESCLUSIVAMENTE un oggetto JSON valido (senza blocchi di codice m
       });
       usedModel = chatRes.model;
       rawText = chatRes.text;
+      if (selectedProvider === 'openrouter') portfolioTelemetry = chatRes;
     }
 
     const cleanJson = rawText.replace(/```json/g, '').replace(/```/g, '').trim();
@@ -946,6 +949,7 @@ Devi restituire ESCLUSIVAMENTE un oggetto JSON valido (senza blocchi di codice m
     return {
       provider: selectedProvider,
       model: usedModel,
+      ...(portfolioTelemetry ? { telemetry: portfolioTelemetry } : {}),
       ...parsed
     };
   } catch (err) {
@@ -1143,7 +1147,8 @@ LINEE GUIDA PER LE RISPOSTE:
     return {
       provider: selectedProvider,
       model: chatRes.model || usedModel,
-      message: chatRes.text || 'Nessuna risposta ricevuta.'
+      message: chatRes.text || 'Nessuna risposta ricevuta.',
+      telemetry: selectedProvider === 'openrouter' ? chatRes : null
     };
   } catch (err) {
     console.warn(`[AI Advisor] Chiamata ${selectedProvider} fallita:`, err.message);
@@ -1240,6 +1245,8 @@ async function callOpenAiCompatibleChat({
     body: JSON.stringify(bodyObj)
   });
 
+  const startedAt = Date.now();
+  let serviceTierFallback = false;
   let res = await sendReq(payload);
 
   // Graceful fallback cascade if OpenRouter/upstream rejects optional cost/format fields or 402 credit cap
@@ -1257,6 +1264,7 @@ async function callOpenAiCompatibleChat({
       }
     }
     if (!res.ok && payload.service_tier && [400, 404, 422, 429, 503].includes(res.status)) {
+      serviceTierFallback = true;
       delete payload.service_tier;
       res = await sendReq(payload);
     }
@@ -1278,7 +1286,15 @@ async function callOpenAiCompatibleChat({
       if (j.error?.message) parsedErrMsg = j.error.message;
       else if (j.message) parsedErrMsg = j.message;
     } catch (_) {}
-    throw new Error(`${cleanProvider.toUpperCase()} (${res.status}): ${parsedErrMsg}`);
+    const errObj = new Error(`${cleanProvider.toUpperCase()} (${res.status}): ${parsedErrMsg}`);
+    errObj.openrouterTelemetry = cleanProvider === 'openrouter' ? {
+      requestedModel: model,
+      normalizedModel: orOpts.model,
+      requestedServiceTier: orOpts.serviceTier || null,
+      serviceTierFallback,
+      latencyMs: Date.now() - startedAt
+    } : null;
+    throw errObj;
   }
 
   const data = await res.json();
@@ -1286,10 +1302,53 @@ async function callOpenAiCompatibleChat({
   if (!String(replyContent).trim()) {
     throw new Error(`${cleanProvider.toUpperCase()}: Il modello ${orOpts.model} non ha restituito alcuna risposta.`);
   }
+
+  let generationId = data.id || null;
+  let servedModel = data.model || orOpts.model;
+  let upstreamProvider = data.provider || null;
+  let servedServiceTier = data.service_tier || (serviceTierFallback ? 'default' : null);
+  let usageObj = data.usage || null;
+
+  // Best-effort quick generation cost enrichment when OpenRouter didn't include inline cost (skipped in tests)
+  if (cleanProvider === 'openrouter' && generationId && (usageObj?.cost === undefined || usageObj?.cost === null) && process.env.NODE_ENV !== 'test') {
+    const genDetails = await fetchOpenRouterGenerationDetails({ apiKey, generationId }).catch(() => null);
+    if (genDetails) {
+      if (genDetails.servedModel) servedModel = genDetails.servedModel;
+      if (genDetails.upstreamProvider) upstreamProvider = genDetails.upstreamProvider;
+      if (genDetails.servedTier) servedServiceTier = genDetails.servedTier;
+      usageObj = {
+        ...(usageObj || {}),
+        prompt_tokens: usageObj?.prompt_tokens ?? genDetails.promptTokens,
+        completion_tokens: usageObj?.completion_tokens ?? genDetails.completionTokens,
+        cost: genDetails.totalCostUsd ?? usageObj?.cost ?? null,
+        cost_details: {
+          ...(usageObj?.cost_details || {}),
+          upstream_inference_cost: genDetails.upstreamInferenceCost ?? usageObj?.cost_details?.upstream_inference_cost ?? null
+        },
+        completion_tokens_details: {
+          ...(usageObj?.completion_tokens_details || {}),
+          reasoning_tokens: usageObj?.completion_tokens_details?.reasoning_tokens ?? genDetails.reasoningTokens ?? null
+        },
+        prompt_tokens_details: {
+          ...(usageObj?.prompt_tokens_details || {}),
+          cached_tokens: usageObj?.prompt_tokens_details?.cached_tokens ?? genDetails.cachedTokens ?? null
+        }
+      };
+    }
+  }
+
   return {
-    model: data.model || orOpts.model,
+    model: servedModel,
+    requestedModel: model,
+    normalizedModel: orOpts.model,
+    generationId,
+    upstreamProvider,
+    requestedServiceTier: orOpts.serviceTier || null,
+    servedServiceTier,
+    serviceTierFallback,
+    latencyMs: Date.now() - startedAt,
     text: replyContent,
-    usage: data.usage || null
+    usage: usageObj
   };
 }
 
@@ -1444,6 +1503,8 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
     return {
       provider: selectedProvider,
       model: chatRes.model || usedModel,
+      requestedModel: usedModel,
+      telemetry: selectedProvider === 'openrouter' ? chatRes : null,
       prompt: finalPrompt,
       message: replyText,
       usedFallback: false,

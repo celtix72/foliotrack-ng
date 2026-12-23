@@ -204,6 +204,7 @@ function getConfiguredStockAnalysisLlms(dbInstance = getDb(), userId = 1) {
 }
 
 const providerModelsLiveCache = new Map();
+const livePricingCacheByBaseId = new Map();
 
 /**
  * Merges static catalog models with live models discovered from provider APIs when keys exist.
@@ -292,14 +293,20 @@ async function discoverProviderModels({ provider, apiKey, forceRefresh = false }
             const compTokUsd = m?.pricing?.completion !== undefined && m?.pricing?.completion !== null ? Number(m.pricing.completion) : null;
             const apiDiscount = m?.pricing?.discount !== undefined && m?.pricing?.discount !== null ? Number(m.pricing.discount) : 0;
             const suit = evaluateStockAnalysisModelSuitability('openrouter', id);
+            const promptPer1M = (promptTokUsd !== null && isFinite(promptTokUsd) && promptTokUsd >= 0) ? Number((promptTokUsd * 1e6).toFixed(4)) : null;
+            const completionPer1M = (compTokUsd !== null && isFinite(compTokUsd) && compTokUsd >= 0) ? Number((compTokUsd * 1e6).toFixed(4)) : null;
+            const apiDiscountPercent = (isFinite(apiDiscount) && apiDiscount > 0) ? Math.round(apiDiscount > 1 ? apiDiscount : apiDiscount * 100) : 0;
+            if (promptPer1M !== null && completionPer1M !== null) {
+              livePricingCacheByBaseId.set(id.toLowerCase(), { promptPer1M, completionPer1M, apiDiscountPercent });
+            }
             discovered.push({
               id,
               label: m.name || id,
               source: 'live',
               matrixWarning: suit.warning || null,
-              promptPer1M: (promptTokUsd !== null && isFinite(promptTokUsd) && promptTokUsd >= 0) ? Number((promptTokUsd * 1e6).toFixed(4)) : null,
-              completionPer1M: (compTokUsd !== null && isFinite(compTokUsd) && compTokUsd >= 0) ? Number((compTokUsd * 1e6).toFixed(4)) : null,
-              apiDiscountPercent: (isFinite(apiDiscount) && apiDiscount > 0) ? Math.round(apiDiscount > 1 ? apiDiscount : apiDiscount * 100) : 0
+              promptPer1M,
+              completionPer1M,
+              apiDiscountPercent
             });
           }
         }
@@ -402,8 +409,31 @@ const PROMPT_ESTIMATED_OUTPUT_TOKENS = 4500;
 // when live OpenRouter /api/v1/models is reachable, live API pricing overrides these cleanly.
 const CURATED_OPENROUTER_PRICING_PER_1M = {
   'google/gemini-3-flash-preview': { promptPer1M: 0.50, completionPer1M: 3.00 },
-  'google/gemini-4-hydrogen': { promptPer1M: 1.50, completionPer1M: 7.50 }
+  'google/gemini-4-hydrogen': { promptPer1M: 1.50, completionPer1M: 7.50 },
+  'anthropic/claude-sonnet-5.5': { promptPer1M: 3.00, completionPer1M: 15.00 },
+  'anthropic/claude-haiku-5.5': { promptPer1M: 0.80, completionPer1M: 4.00 },
+  'anthropic/claude-3.7-sonnet': { promptPer1M: 3.00, completionPer1M: 15.00 },
+  'anthropic/claude-3.5-sonnet': { promptPer1M: 3.00, completionPer1M: 15.00 },
+  'google/gemini-2.5-pro-preview': { promptPer1M: 1.25, completionPer1M: 10.00 },
+  'deepseek/deepseek-chat': { promptPer1M: 0.27, completionPer1M: 1.10 },
+  'deepseek/deepseek-r1': { promptPer1M: 0.55, completionPer1M: 2.19 }
 };
+
+/**
+ * Looks up standard non-discounted OpenRouter pricing ($/1M tokens) for a model slug.
+ */
+function lookupStandardOpenRouterPricing(modelId) {
+  const clean = String(modelId || '').trim().toLowerCase();
+  if (!clean) return null;
+  const base = clean.endsWith(':batch') ? clean.slice(0, -6) : clean;
+  const baseNoFloor = base.replace(/:(floor|nitro|free)$/i, '');
+  if (clean.endsWith(':free')) return { promptPer1M: 0, completionPer1M: 0, source: 'free' };
+  const live = livePricingCacheByBaseId.get(base) || livePricingCacheByBaseId.get(baseNoFloor);
+  if (live) return { ...live, source: 'live' };
+  const curated = CURATED_OPENROUTER_PRICING_PER_1M[base] || CURATED_OPENROUTER_PRICING_PER_1M[baseNoFloor];
+  if (curated) return { ...curated, source: 'curated' };
+  return null;
+}
 
 function scoreModelAdequacyForStockAnalysis(provider, modelId) {
   const cleanId = String(modelId || '').trim().toLowerCase();
@@ -588,5 +618,6 @@ module.exports = {
   resolveProviderApiKey,
   getConfiguredStockAnalysisLlms,
   discoverProviderModels,
+  lookupStandardOpenRouterPricing,
   getAvailableAiModelsMatrix
 };
