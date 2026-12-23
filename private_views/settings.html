@@ -1086,17 +1086,17 @@
             </div>
           </div>
 
-          <!-- Configurazione Max 4 LLM Selezionabili per Analisi Titoli -->
+          <!-- Configurazione Max 10 LLM Selezionabili per Analisi Titoli -->
           <div id="stockLlmsConfigCard" class="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-emerald-50/60 to-slate-50 dark:from-emerald-950/15 dark:to-black/20 border border-emerald-500/20 space-y-4">
             <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-gray-200/70 dark:border-white/5 pb-3">
               <div>
                 <div class="flex items-center space-x-2">
                   <span class="text-base">🎯</span>
-                  <h4 class="text-xs sm:text-sm font-bold text-gray-900 dark:text-white uppercase tracking-wider">LLM Selezionabili per Analisi Titoli (Max 4)</h4>
-                  <span id="stockLlmsCountBadge" class="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">1 / 4</span>
+                  <h4 class="text-xs sm:text-sm font-bold text-gray-900 dark:text-white uppercase tracking-wider">LLM Selezionabili per Analisi Titoli (Max 10)</h4>
+                  <span id="stockLlmsCountBadge" class="px-2 py-0.5 text-[10px] font-mono font-bold rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">1 / 10</span>
                 </div>
                 <p class="text-[11px] font-mono text-gray-500 dark:text-gray-400 mt-0.5">
-                  Scegli fino a 4 modelli specifici tra tutti quelli previsti e disponibili dai provider configurati: saranno proposti su AI Advisor e Scheduler Titoli.
+                  Scegli fino a 10 modelli specifici tra tutti quelli previsti dai provider configurati: ogni riga mostra per esteso il nome del modello selezionato.
                 </p>
               </div>
               <button type="button" id="btnRefreshAvailableAiModels" class="btn-pill px-3 py-1.5 bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 border border-gray-200 dark:border-white/10 text-[11px] font-mono text-gray-700 dark:text-gray-200 transition shrink-0 cursor-pointer">
@@ -1104,8 +1104,8 @@
               </button>
             </div>
 
-            <div id="stockLlmsSlotsContainer" class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <!-- Populated dynamically with 4 configurable slots by settings.js -->
+            <div id="stockLlmsSlotsContainer" class="grid grid-cols-1 gap-2.5">
+              <!-- Populated dynamically with 10 readable full-width slots by settings.js -->
             </div>
           </div>
 
@@ -2132,7 +2132,7 @@
 
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/push_client.js"></script>
-  <script src="/settings.js?v=20261223_01"></script>
+  <script src="/settings.js?v=20261223_02"></script>
   <script src="/header_indices.js"></script>
 </body>
 </html>

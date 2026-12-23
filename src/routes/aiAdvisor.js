@@ -763,7 +763,7 @@ function resolveSelectedStockLlm(userId, requestedProvider = null, requestedMode
     return { provider: matched.provider, model: matched.model };
   }
 
-  const err = new Error('Il modello selezionato non rientra tra gli LLM configurati per le analisi titoli (max 4) su Impostazioni > AI & API Keys.');
+  const err = new Error('Il modello selezionato non rientra tra gli LLM configurati per le analisi titoli (max 10) su Impostazioni > AI & API Keys.');
   err.statusCode = 400;
   throw err;
 }

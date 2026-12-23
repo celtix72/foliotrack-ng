@@ -927,7 +927,7 @@ Ottimi margini.
     assert.equal(sandbox.window.AiReportsController.isBatchSupportedClientLlm({ provider: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' }), false);
   });
 
-  test('Max 4 Stock Analysis LLMs configuration (AI & API Keys), /api/ai/models, validation & UI exposure', async () => {
+  test('Max 10 Stock Analysis LLMs configuration (AI & API Keys), /api/ai/models, validation & readable UI exposure', async () => {
     // 1. GET /api/ai/models exposes all 4 providers and default stockAnalysisLlms
     const modelsRes = await fetch(`${baseUrl}/api/ai/models`, {
       headers: { Authorization: `Bearer ${authToken}` }
@@ -935,7 +935,7 @@ Ottimi margini.
     assert.equal(modelsRes.status, 200);
     const modelsData = await modelsRes.json();
     assert.equal(modelsData.success, true);
-    assert.equal(modelsData.maxStockLlms, 4);
+    assert.equal(modelsData.maxStockLlms, 10);
     for (const p of ['gemini', 'nvidia', 'openai', 'openrouter']) {
       assert.ok(modelsData.providers[p], `Missing provider ${p}`);
       assert.ok(Array.isArray(modelsData.providers[p].models) && modelsData.providers[p].models.length >= 4);
@@ -943,34 +943,40 @@ Ottimi margini.
     assert.ok(Array.isArray(modelsData.stockAnalysisLlms) && modelsData.stockAnalysisLlms.length === 1);
     assert.equal(modelsData.stockAnalysisLlms[0].model, 'gemini-flash-latest');
 
-    // 2. Rejects > 4 LLMs on PUT /api/ai/stock-llms and PUT /api/settings
-    const tooMany = [
+    // 2. Rejects > 10 LLMs on PUT /api/ai/stock-llms and PUT /api/settings
+    const elevenLlms = [
       { provider: 'gemini', model: 'gemini-flash-latest' },
       { provider: 'gemini', model: 'gemini-2.5-pro' },
+      { provider: 'gemini', model: 'gemini-2.5-flash' },
       { provider: 'openai', model: 'gpt-4o' },
+      { provider: 'openai', model: 'gpt-4.1' },
       { provider: 'nvidia', model: 'nvidia/nemotron-3-ultra-550b-a55b' },
-      { provider: 'openrouter', model: 'anthropic/claude-3.5-sonnet' }
+      { provider: 'openrouter', model: 'google/gemini-3-flash-preview:batch' },
+      { provider: 'openrouter', model: 'google/gemini-4-hydrogen:batch' },
+      { provider: 'openrouter', model: 'anthropic/claude-sonnet-5.5:batch' },
+      { provider: 'openrouter', model: 'deepseek/deepseek-chat' },
+      { provider: 'openrouter', model: 'qwen/qwen-2.5-72b-instruct' }
     ];
     const rejectPut = await fetch(`${baseUrl}/api/ai/stock-llms`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-      body: JSON.stringify({ llms: tooMany })
+      body: JSON.stringify({ llms: elevenLlms })
     });
     assert.equal(rejectPut.status, 400);
 
     const rejectSettings = await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-      body: JSON.stringify({ stock_analysis_llms: tooMany })
+      body: JSON.stringify({ stock_analysis_llms: elevenLlms })
     });
     assert.equal(rejectSettings.status, 400);
 
-    // 3. Accepts exactly 4 LLMs across multiple providers via /api/settings
-    const fourLlms = tooMany.slice(0, 4);
+    // 3. Accepts 10 LLMs across multiple providers via /api/settings
+    const tenLlms = elevenLlms.slice(0, 10);
     const saveSettings = await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-      body: JSON.stringify({ stock_analysis_llms: JSON.stringify(fourLlms) })
+      body: JSON.stringify({ stock_analysis_llms: JSON.stringify(tenLlms) })
     });
     assert.equal(saveSettings.status, 200);
 
@@ -978,11 +984,12 @@ Ottimi margini.
       headers: { Authorization: `Bearer ${authToken}` }
     });
     const modelsAfterData = await modelsAfterRes.json();
-    assert.equal(modelsAfterData.stockAnalysisLlms.length, 4);
-    assert.equal(modelsAfterData.stockAnalysisLlms[2].provider, 'openai');
-    assert.equal(modelsAfterData.stockAnalysisLlms[2].model, 'gpt-4o');
+    assert.equal(modelsAfterData.stockAnalysisLlms.length, 10);
+    assert.equal(modelsAfterData.stockAnalysisLlms[3].provider, 'openai');
+    assert.equal(modelsAfterData.stockAnalysisLlms[3].model, 'gpt-4o');
+    assert.equal(modelsAfterData.stockAnalysisLlms[6].model, 'google/gemini-3-flash-preview:batch');
 
-    // 4. Scheduling with one of the 4 configured LLMs stores provider + model; unconfigured LLM is rejected (400)
+    // 4. Scheduling with one of the 10 configured LLMs stores provider + model; unconfigured LLM is rejected (400)
     const schedAllowed = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
@@ -1021,7 +1028,7 @@ Ottimi margini.
     });
     assert.equal(schedDisallowed.status, 400);
 
-    // 5. Verify Settings & AI Advisor Desktop/Mobile UI controls exist
+    // 5. Verify Settings & AI Advisor Desktop/Mobile UI controls exist (Max 10 + full-width readable selected model layout)
     const settingsDesk = fs.readFileSync(path.join(__dirname, '../private_views/settings.html'), 'utf8');
     const settingsMob = fs.readFileSync(path.join(__dirname, '../private_views/settings_mobile.html'), 'utf8');
     const settingsJs = fs.readFileSync(path.join(__dirname, '../public/settings.js'), 'utf8');
@@ -1033,6 +1040,9 @@ Ottimi margini.
       assert.ok(settingsDesk.includes(id), `settings.html missing ${id}`);
       assert.ok(settingsMob.includes(id), `settings_mobile.html missing ${id}`);
     }
+    assert.ok(settingsDesk.includes('Max 10') && settingsMob.includes('Max 10'));
+    assert.ok(settingsJs.includes('MAX_STOCK_LLM_SLOTS = 10'));
+    assert.ok(settingsJs.includes('stock-llm-selected-name'));
     assert.ok(settingsJs.includes('loadStockAiModelsConfig'));
     assert.ok(settingsJs.includes('stock_analysis_llms'));
 
@@ -1040,6 +1050,7 @@ Ottimi margini.
       assert.ok(advDesk.includes(id), `ai_advisor.html missing ${id}`);
       assert.ok(advMob.includes(id), `ai_advisor_mobile.html missing ${id}`);
     }
+    assert.ok(advDesk.includes('max 10'));
     assert.ok(aiJs.includes('loadConfiguredStockLlms'));
     assert.ok(aiJs.includes('/api/ai/models'));
   });

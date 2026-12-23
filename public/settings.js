@@ -2684,28 +2684,40 @@ async function loadSettings() {
 }
 
 let cachedAiModelsMatrix = null;
+const MAX_STOCK_LLM_SLOTS = 10;
 
 function updateStockLlmsCountBadge() {
   const badge = document.getElementById('stockLlmsCountBadge');
   if (!badge) return;
   const activeCount = collectStockLlmSlotsFromUi().length;
-  badge.textContent = `${activeCount} / 4`;
+  badge.textContent = `${activeCount} / ${MAX_STOCK_LLM_SLOTS}`;
 }
 
 function populateSlotModelOptions(slotEl, providerId, selectedModelId = '') {
   const modelSel = slotEl?.querySelector('.stock-llm-model');
   const keyBadge = slotEl?.querySelector('.stock-llm-key-status');
+  const selectedNameEl = slotEl?.querySelector('.stock-llm-selected-name');
   if (!modelSel) return;
 
   if (!providerId || providerId === 'none') {
-    modelSel.innerHTML = '<option value="">— Disattivo —</option>';
+    modelSel.innerHTML = '<option value="">— Seleziona provider per attivare questo slot —</option>';
     modelSel.disabled = true;
+    slotEl.classList.remove('border-emerald-500/35', 'shadow-xs');
+    slotEl.classList.add('opacity-75');
     if (keyBadge) {
       keyBadge.textContent = 'Non attivo';
       keyBadge.className = 'stock-llm-key-status text-[10px] font-mono text-gray-400';
     }
+    if (selectedNameEl) {
+      selectedNameEl.textContent = 'Slot disattivo';
+      selectedNameEl.className = 'stock-llm-selected-name text-[11px] font-mono text-gray-400 italic';
+    }
+    updateSlotOptimizationHint(slotEl);
     return;
   }
+
+  slotEl.classList.remove('opacity-75');
+  slotEl.classList.add('border-emerald-500/35', 'shadow-xs');
 
   const provData = cachedAiModelsMatrix?.providers?.[providerId];
   const models = Array.isArray(provData?.models) ? provData.models : [];
@@ -2719,7 +2731,8 @@ function populateSlotModelOptions(slotEl, providerId, selectedModelId = '') {
   modelSel.innerHTML = list.map(m => {
     const srcTag = m.source === 'live' ? ' ★' : '';
     const batchTag = m.batchSupported ? ' [Batch -50%]' : '';
-    return `<option value="${escapeHtml(m.id)}">${escapeHtml((m.label || m.id) + batchTag + srcTag)}</option>`;
+    const displayLabel = m.label && m.label !== m.id ? `${m.id} — ${m.label}` : m.id;
+    return `<option value="${escapeHtml(m.id)}">${escapeHtml(displayLabel + batchTag + srcTag)}</option>`;
   }).join('');
 
   if (selectedModelId && list.some(m => m.id === selectedModelId)) {
@@ -2740,9 +2753,19 @@ function populateSlotModelOptions(slotEl, providerId, selectedModelId = '') {
 
 function updateSlotOptimizationHint(slotEl) {
   const hintEl = slotEl?.querySelector('.stock-llm-opt-hint');
+  const selectedNameEl = slotEl?.querySelector('.stock-llm-selected-name');
+  const prov = String(slotEl?.querySelector('.stock-llm-provider')?.value || '').trim().toLowerCase();
+  const model = String(slotEl?.querySelector('.stock-llm-model')?.value || '').trim();
+  if (selectedNameEl) {
+    if (!prov || prov === 'none' || !model) {
+      selectedNameEl.textContent = 'Slot disattivo';
+      selectedNameEl.className = 'stock-llm-selected-name text-[11px] font-mono text-gray-400 italic';
+    } else {
+      selectedNameEl.textContent = model;
+      selectedNameEl.className = 'stock-llm-selected-name text-xs font-mono font-bold text-blue-700 dark:text-blue-300 break-all';
+    }
+  }
   if (!hintEl) return;
-  const prov = String(slotEl.querySelector('.stock-llm-provider')?.value || '').trim().toLowerCase();
-  const model = String(slotEl.querySelector('.stock-llm-model')?.value || '').trim();
   if (!prov || prov === 'none' || !model) {
     hintEl.className = 'stock-llm-opt-hint hidden';
     hintEl.textContent = '';
@@ -2780,21 +2803,27 @@ function renderStockLlmSlots(matrix) {
   const providerOrder = ['gemini', 'nvidia', 'openai', 'openrouter'];
 
   let html = '';
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < MAX_STOCK_LLM_SLOTS; i++) {
     const slotCfg = configured[i] || null;
     const isPrimary = i === 0;
     const activeProvider = slotCfg?.provider || (isPrimary ? 'gemini' : 'none');
 
     html += `
-      <div class="stock-llm-slot p-3 rounded-xl bg-white dark:bg-[#141416] border border-gray-200/80 dark:border-white/10 space-y-2" data-slot-idx="${i}">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[11px] font-mono font-bold text-gray-800 dark:text-gray-200">
-            ${isPrimary ? 'LLM #1 (Predefinito)' : `LLM #${i + 1}`}
-          </span>
-          <span class="stock-llm-key-status text-[10px] font-mono text-gray-400">-</span>
+      <div class="stock-llm-slot p-3 rounded-xl bg-white dark:bg-[#141416] border border-gray-200/80 dark:border-white/10 space-y-2 transition" data-slot-idx="${i}">
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <div class="flex items-center gap-2 min-w-0 flex-wrap">
+            <span class="px-2 py-0.5 rounded bg-gray-100 dark:bg-white/10 text-[10px] font-mono font-bold text-gray-800 dark:text-gray-200 shrink-0">
+              ${isPrimary ? 'LLM #1 • Predefinito' : `LLM #${i + 1}`}
+            </span>
+            <span class="stock-llm-selected-name text-xs font-mono font-bold text-blue-700 dark:text-blue-300 break-all"></span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span class="stock-llm-key-status text-[10px] font-mono text-gray-400">-</span>
+            ${!isPrimary ? '<button type="button" class="btn-clear-llm-slot px-1.5 py-0.5 rounded text-[10px] font-mono text-gray-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer" title="Disattiva questo slot">✕</button>' : ''}
+          </div>
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-5 gap-2">
-          <select class="stock-llm-provider sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#1c1c20] text-[11px] font-mono text-gray-900 dark:text-white">
+        <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
+          <select class="stock-llm-provider sm:col-span-4 px-3 py-2 rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-[#1c1c20] text-xs font-mono text-gray-900 dark:text-white">
             <option value="none" ${activeProvider === 'none' ? 'selected' : ''}>— Disattivo —</option>
             ${providerOrder.map(pid => {
               const p = providers[pid];
@@ -2803,7 +2832,7 @@ function renderStockLlmSlots(matrix) {
               return `<option value="${pid}" ${activeProvider === pid ? 'selected' : ''}>${escapeHtml(p.name + mark)}</option>`;
             }).join('')}
           </select>
-          <select class="stock-llm-model sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#1c1c20] text-[11px] font-mono text-gray-900 dark:text-white">
+          <select class="stock-llm-model sm:col-span-8 w-full px-3 py-2 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#1c1c20] text-xs font-mono font-medium text-gray-900 dark:text-white">
           </select>
         </div>
         <p class="stock-llm-opt-hint hidden"></p>
@@ -2817,6 +2846,7 @@ function renderStockLlmSlots(matrix) {
     const slotCfg = configured[idx] || null;
     const provSel = slotEl.querySelector('.stock-llm-provider');
     const modelSel = slotEl.querySelector('.stock-llm-model');
+    const clearBtn = slotEl.querySelector('.btn-clear-llm-slot');
 
     populateSlotModelOptions(slotEl, provSel?.value || 'none', slotCfg?.model || '');
 
@@ -2826,6 +2856,11 @@ function renderStockLlmSlots(matrix) {
     });
     modelSel?.addEventListener('change', () => {
       updateSlotOptimizationHint(slotEl);
+      updateStockLlmsCountBadge();
+    });
+    clearBtn?.addEventListener('click', () => {
+      if (provSel) provSel.value = 'none';
+      populateSlotModelOptions(slotEl, 'none', '');
       updateStockLlmsCountBadge();
     });
   });
@@ -2851,7 +2886,7 @@ function collectStockLlmSlotsFromUi() {
     slots.push({ provider, model, label });
   });
 
-  return slots.slice(0, 4);
+  return slots.slice(0, MAX_STOCK_LLM_SLOTS);
 }
 
 async function loadStockAiModelsConfig(forceRefresh = false) {

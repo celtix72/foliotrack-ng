@@ -89,10 +89,10 @@
           <span id="watchlistStockStyleBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border shrink-0"></span>
         </div>
         <div class="flex items-center gap-1.5">
-          <select id="watchlistLlmSelect" class="flex-1 min-w-0 px-2 py-1 rounded-lg border border-blue-500/30 bg-white dark:bg-[#141416] text-[10px] font-mono font-semibold text-blue-800 dark:text-blue-300">
+          <select id="watchlistLlmSelect" class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-blue-500/30 bg-white dark:bg-[#141416] text-[11px] font-mono font-semibold text-blue-800 dark:text-blue-300">
             <option value="gemini::gemini-flash-latest" data-provider="gemini" data-model="gemini-flash-latest">✦ gemini-flash-latest</option>
           </select>
-          <a href="/settings?tab=ai" class="px-1.5 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[9px] font-mono text-gray-500 shrink-0" title="Configura fino a 4 LLM">⚙️</a>
+          <a href="/settings?tab=ai" class="px-1.5 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[9px] font-mono text-gray-500 shrink-0" title="Configura fino a 10 LLM">⚙️</a>
         </div>
         <select id="watchlistStockSelect" class="hidden" aria-hidden="true">
           <option value="">Caricamento watchlist...</option>
@@ -548,7 +548,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_06"></script>
+  <script src="/ai_reports.js?v=20261223_07"></script>
 
   <script>
     async function initMobilePortfolios() {

@@ -4,7 +4,7 @@
 
 const { getDb, getSetting } = require('../db');
 
-const MAX_STOCK_ANALYSIS_LLMS = 4;
+const MAX_STOCK_ANALYSIS_LLMS = 10;
 const VALID_AI_PROVIDERS = ['gemini', 'nvidia', 'openai', 'openrouter'];
 
 const PROVIDER_CATALOG = {

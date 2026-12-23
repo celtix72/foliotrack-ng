@@ -1533,14 +1533,14 @@
       const res = await fetch('/api/ai/models');
       const data = await res.json();
       if (data.success && Array.isArray(data.stockAnalysisLlms) && data.stockAnalysisLlms.length > 0) {
-        configuredStockLlms = data.stockAnalysisLlms.slice(0, 4);
+        configuredStockLlms = data.stockAnalysisLlms.slice(0, 10);
       }
     } catch (err) {
       console.warn('[AI Watchlist] Errore caricamento LLM configurati:', err);
     }
 
     const savedVal = localStorage.getItem('foliotrack_stock_analysis_llm');
-    const optsHtml = configuredStockLlms.slice(0, 4).map(item => {
+    const optsHtml = configuredStockLlms.slice(0, 10).map(item => {
       const val = `${item.provider}::${item.model}`;
       const badge = item.providerBadge || item.provider.toUpperCase();
       const isBatch = isBatchSupportedClientLlm(item);

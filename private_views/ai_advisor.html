@@ -100,11 +100,11 @@
                 <span id="watchlistStockStyleBadge" class="hidden px-2 py-0.5 rounded text-[10px] font-mono font-bold border"></span>
               </div>
               <div class="flex items-center space-x-2 flex-wrap gap-y-1">
-                <select id="watchlistLlmSelect" class="px-2.5 py-1 rounded-lg border border-blue-500/30 bg-white dark:bg-[#141416] text-[11px] font-mono font-semibold text-blue-800 dark:text-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-500" title="Seleziona uno dei max 4 LLM configurati in Impostazioni > AI & API Keys">
+                <select id="watchlistLlmSelect" class="w-full sm:w-auto sm:min-w-[320px] sm:max-w-[520px] px-3 py-1.5 rounded-lg border border-blue-500/30 bg-white dark:bg-[#141416] text-xs font-mono font-semibold text-blue-800 dark:text-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-500" title="Seleziona uno dei max 10 LLM configurati in Impostazioni > AI & API Keys">
                   <option value="gemini::gemini-flash-latest" data-provider="gemini" data-model="gemini-flash-latest">✦ gemini-flash-latest</option>
                 </select>
-                <a href="/settings#ai" class="text-[10px] font-mono text-gray-500 hover:text-emerald-600 dark:hover:text-emerald-400 underline" title="Configura fino a 4 LLM per le analisi titoli">
-                  ⚙️ Configura (max 4)
+                <a href="/settings#ai" class="text-[10px] font-mono text-gray-500 hover:text-emerald-600 dark:hover:text-emerald-400 underline" title="Configura fino a 10 LLM per le analisi titoli">
+                  ⚙️ Configura (max 10)
                 </a>
               </div>
             </div>
@@ -682,7 +682,7 @@
       </div>
       <div class="p-5 space-y-3.5 text-xs">
         <div class="p-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-500/20 text-[11px] font-mono text-blue-800 dark:text-blue-200">
-          ⚡ Le esecuzioni schedulate usano l'LLM scelto tra quelli configurati su <strong>AI &amp; API Keys</strong> (max 4), con coda temporizzata (20s tra titoli) e fino a 3 tentativi automatici.
+          ⚡ Le esecuzioni schedulate usano l'LLM scelto tra quelli configurati su <strong>AI &amp; API Keys</strong> (max 10), con coda temporizzata (20s tra titoli) e fino a 3 tentativi automatici.
         </div>
         <div>
           <label class="block font-mono text-[11px] text-gray-500 mb-1">Modello LLM Analisi</label>
@@ -747,7 +747,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_06"></script>
+  <script src="/ai_reports.js?v=20261223_07"></script>
   <script src="/pdf_report.js"></script>
 
   <script>
