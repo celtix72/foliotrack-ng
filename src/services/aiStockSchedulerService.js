@@ -11,7 +11,8 @@ const { DEFAULT_STOCK_ANALYSIS_MODEL, analyzeWatchlistStockWithAi, buildOpenRout
 const {
   resolveProviderApiKey,
   getConfiguredStockAnalysisLlms,
-  inferProviderForModel
+  inferProviderForModel,
+  evaluateBatchModeSupport
 } = require('../utils/aiModelsCatalog');
 const {
   STOCK_RATINGS,
@@ -524,9 +525,14 @@ async function submitWatchlistBatchJob({
   const fallbackSlot = configured[0] || { provider: 'gemini', model: STOCK_ANALYSIS_MODEL };
   const resolvedModelRaw = String(model || fallbackSlot.model || STOCK_ANALYSIS_MODEL).trim();
   const resolvedProvider = String(provider || fallbackSlot.provider || inferProviderForModel(resolvedModelRaw, 'gemini')).trim().toLowerCase();
-  const orOpts = resolvedProvider === 'openrouter'
-    ? buildOpenRouterRequestOptions({ model: resolvedModelRaw, reasoningEffort: 'medium', isAsyncSchedule: true })
-    : { model: resolvedModelRaw, reasoning: null };
+  const batchCheck = evaluateBatchModeSupport(resolvedProvider, resolvedModelRaw);
+  if (!batchCheck.supported) {
+    const err = new Error(batchCheck.reason);
+    err.statusCode = 400;
+    err.code = 'BATCH_LLM_REQUIRED';
+    throw err;
+  }
+  const orOpts = buildOpenRouterRequestOptions({ model: resolvedModelRaw, reasoningEffort: 'medium', isAsyncSchedule: true });
   const cleanModel = orOpts.model;
   const resolvedKey = resolveProviderApiKey(userId, resolvedProvider, apiKey);
   if (!resolvedKey) {

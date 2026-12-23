@@ -30,7 +30,8 @@ const {
   normalizeStockAnalysisLlms,
   getConfiguredStockAnalysisLlms,
   getAvailableAiModelsMatrix,
-  inferProviderForModel
+  inferProviderForModel,
+  evaluateBatchModeSupport
 } = require('../utils/aiModelsCatalog');
 const yahooFinance = require('../services/yahooFinance');
 const marketService = require('../services/marketService');
@@ -947,6 +948,18 @@ router.post('/watchlist-schedules', async (req, res) => {
     const execModeUpper = String(executionMode || '').toUpperCase();
     const isTimedBatch = execModeUpper === 'TIMED_BATCH' || Boolean(parsedStartAt) || validatedIntervalMinutes !== null;
     const wantOpenRouterBatch = !isTimedBatch && (Boolean(useBatch) || execModeUpper === 'BATCH');
+    const isAnyBatchMode = isTimedBatch || wantOpenRouterBatch;
+
+    if (isAnyBatchMode) {
+      const batchCheck = evaluateBatchModeSupport(chosenLlm.provider, chosenLlm.model);
+      if (!batchCheck.supported) {
+        return res.status(400).json({
+          success: false,
+          code: 'BATCH_LLM_REQUIRED',
+          error: batchCheck.reason
+        });
+      }
+    }
 
     if (wantOpenRouterBatch) {
       const batchOutcome = await submitWatchlistBatchJob({

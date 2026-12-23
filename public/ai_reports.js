@@ -1463,6 +1463,40 @@
   const preparedWatchlistPrompts = new Map();
   let configuredStockLlms = [{ provider: 'gemini', model: DEDICATED_STOCK_MODEL, label: 'Google Gemini Flash Latest' }];
 
+  function isBatchSupportedClientLlm(llm) {
+    if (!llm) return false;
+    if (llm.batchSupported === true) return true;
+    const prov = String(llm.provider || '').trim().toLowerCase();
+    const model = String(llm.model || '').trim().toLowerCase();
+    if (prov !== 'openrouter' || !model || model.endsWith(':free')) return false;
+    return model.endsWith(':batch') || /^(google\/gemini-|anthropic\/claude-|openai\/(gpt-[45]|o[134]))/i.test(model);
+  }
+
+  function getBatchUnsupportedWarningText(llm) {
+    const modelName = llm?.model || 'selezionato';
+    return `Il modello "${modelName}" non supporta la modalità Batch (-50% sconto). Seleziona un LLM specifico OpenRouter Batch/Flex (es. google/gemini-3-flash-preview:batch, google/gemini-4-hydrogen:batch o anthropic/claude-sonnet-5.5:batch) per eseguire analisi Batch.`;
+  }
+
+  function updateBatchLlmSupportUi(emphasizeWarning = false) {
+    const alertEl = document.getElementById('batchLlmSupportAlert');
+    const llm = getSelectedStockLlm(false);
+    const supported = isBatchSupportedClientLlm(llm);
+    if (!alertEl) return supported;
+
+    alertEl.classList.remove('hidden');
+    if (supported) {
+      alertEl.className = 'px-2.5 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-200 text-[10px] font-mono leading-snug';
+      alertEl.innerHTML = `✅ <strong>Batch -50% attivo:</strong> ${escapeHtml(llm.model)} (${escapeHtml(llm.provider.toUpperCase())} Batch / Flex)`;
+    } else {
+      const borderCls = emphasizeWarning
+        ? 'border-rose-500/70 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 ring-2 ring-rose-500/30'
+        : 'border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200';
+      alertEl.className = `px-2.5 py-1.5 rounded-lg border ${borderCls} text-[10px] font-mono leading-snug`;
+      alertEl.innerHTML = `⚠️ <strong>Modello non abilitato al Batch -50%:</strong> ${escapeHtml(llm.model)} non prevede sconto Batch. Seleziona un LLM Batch/Flex (es. <code>google/gemini-3-flash-preview:batch</code>, <code>google/gemini-4-hydrogen:batch</code>) da <a href="/settings#ai" class="underline font-bold">Impostazioni &gt; AI &amp; API Keys</a> oppure usa <strong>Esegui Subito (Tempo Reale)</strong>.`;
+    }
+    return supported;
+  }
+
   function getSelectedStockLlm(preferScheduleModal = false) {
     const sel = preferScheduleModal
       ? (document.getElementById('scheduleLlmSelect') || document.getElementById('watchlistLlmSelect'))
@@ -1474,11 +1508,20 @@
       if (provider && model) {
         const opt = sel?.selectedOptions?.[0];
         const label = opt?.textContent?.trim() || model;
-        return { provider, model, label };
+        const matched = configuredStockLlms.find(x => x.provider === provider && x.model === model);
+        const batchSupported = matched
+          ? Boolean(matched.batchSupported)
+          : opt?.getAttribute?.('data-batch-supported') === '1';
+        return { provider, model, label, batchSupported };
       }
     }
-    const first = configuredStockLlms[0] || { provider: 'gemini', model: DEDICATED_STOCK_MODEL, label: DEDICATED_STOCK_MODEL };
-    return { provider: first.provider, model: first.model, label: first.label || first.model };
+    const first = configuredStockLlms[0] || { provider: 'gemini', model: DEDICATED_STOCK_MODEL, label: DEDICATED_STOCK_MODEL, batchSupported: false };
+    return {
+      provider: first.provider,
+      model: first.model,
+      label: first.label || first.model,
+      batchSupported: Boolean(first.batchSupported)
+    };
   }
 
   async function loadConfiguredStockLlms() {
@@ -1500,8 +1543,10 @@
     const optsHtml = configuredStockLlms.slice(0, 4).map(item => {
       const val = `${item.provider}::${item.model}`;
       const badge = item.providerBadge || item.provider.toUpperCase();
+      const isBatch = isBatchSupportedClientLlm(item);
+      const batchTag = isBatch ? ' [Batch -50%]' : '';
       const keyWarn = item.hasApiKey === false ? ' [Manca Chiave]' : '';
-      return `<option value="${escapeHtml(val)}" data-provider="${escapeHtml(item.provider)}" data-model="${escapeHtml(item.model)}">${escapeHtml(`${badge} • ${item.model}${keyWarn}`)}</option>`;
+      return `<option value="${escapeHtml(val)}" data-provider="${escapeHtml(item.provider)}" data-model="${escapeHtml(item.model)}" data-batch-supported="${isBatch ? '1' : '0'}">${escapeHtml(`${badge} • ${item.model}${batchTag}${keyWarn}`)}</option>`;
     }).join('');
 
     [mainSel, schedSel].forEach(sel => {
@@ -1512,6 +1557,7 @@
       }
     });
 
+    updateBatchLlmSupportUi(false);
     return configuredStockLlms;
   }
 
@@ -1970,6 +2016,17 @@
     }
 
     const selectedLlm = getSelectedStockLlm(false);
+    if (!isBatchSupportedClientLlm(selectedLlm)) {
+      const warnMsg = getBatchUnsupportedWarningText(selectedLlm);
+      updateBatchLlmSupportUi(true);
+      openAiConsole({ title: `🖥️ Console Esito Analisi AI`, status: 'error', badgeText: 'LLM NON BATCH', clearLogs: false });
+      logAiConsoleSingleLine(`batch-llm-warn-${Date.now()}`, warnMsg, 'error');
+      showPromptFeedback(warnMsg, true);
+      if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+        window.alert(warnMsg);
+      }
+      return null;
+    }
 
     try {
       const res = await fetch('/api/ai/watchlist-schedules', {
@@ -2019,6 +2076,18 @@
     const effDow = dayOfWeek !== null ? dayOfWeek : document.getElementById('scheduleDowSelect')?.value;
     const effBatch = useBatch !== null ? Boolean(useBatch) : Boolean(document.getElementById('scheduleBatchModeCheckbox')?.checked);
     const selectedLlm = getSelectedStockLlm(scope === null);
+
+    if (effBatch && !isBatchSupportedClientLlm(selectedLlm)) {
+      const warnMsg = getBatchUnsupportedWarningText(selectedLlm);
+      updateBatchLlmSupportUi(true);
+      openAiConsole({ title: `🖥️ Console Esito Analisi AI`, status: 'error', badgeText: 'LLM NON BATCH', clearLogs: false });
+      logAiConsoleSingleLine(`batch-llm-warn-${Date.now()}`, warnMsg, 'error');
+      showPromptFeedback(warnMsg, true);
+      if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+        window.alert(warnMsg);
+      }
+      return;
+    }
 
     if (effScope === 'SINGLE' && !ticker) {
       showPromptFeedback('Seleziona un titolo azionario dalla lista.', true);
@@ -2236,7 +2305,7 @@
     schedModal?.addEventListener('click', (e) => { if (e.target === schedModal) schedModal.classList.add('hidden'); });
     document.getElementById('btnSubmitStockSchedule')?.addEventListener('click', () => submitWatchlistSchedule());
     document.getElementById('btnScheduleAllWatchlistQuick')?.addEventListener('click', () => {
-      submitWatchlistSchedule({ scope: 'ALL_WATCHLIST', frequency: 'ONCE' });
+      submitWatchlistSchedule({ scope: 'ALL_WATCHLIST', frequency: 'ONCE', useBatch: true });
     });
     document.getElementById('btnProcessDueSchedulesNow')?.addEventListener('click', processDueSchedulesNow);
     document.getElementById('btnClearCompletedSchedules')?.addEventListener('click', clearCompletedSchedules);
@@ -3752,6 +3821,7 @@
       localStorage.setItem('foliotrack_stock_analysis_llm', e.target.value);
       const schedSel = document.getElementById('scheduleLlmSelect');
       if (schedSel && e.target.value) schedSel.value = e.target.value;
+      updateBatchLlmSupportUi(false);
     });
     document.getElementById('watchlistStockSelect')?.addEventListener('change', (e) => {
       updateWatchlistStyleBadgeForTicker(e.target.value);
@@ -3793,6 +3863,8 @@
     submitSelectedBatchSchedule,
     loadConfiguredStockLlms,
     getSelectedStockLlm,
+    isBatchSupportedClientLlm,
+    updateBatchLlmSupportUi,
     prepareWatchlistStockPrompt,
     openWatchlistPromptPreviewModal,
     runWatchlistStockAnalysis,

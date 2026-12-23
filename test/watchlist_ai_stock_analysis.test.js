@@ -510,7 +510,8 @@ Ottimi margini.
       'btnToggleWatchlistChecklist',
       'watchlistStocksChecklistBody',
       'watchlistChecklistChevron',
-      'watchlistFocusedTickerBadge'
+      'watchlistFocusedTickerBadge',
+      'batchLlmSupportAlert'
     ]) {
       assert.ok(deskHtml.includes(id), `Desktop ai_advisor.html missing ${id}`);
       assert.ok(mobHtml.includes(id), `Mobile ai_advisor_mobile.html missing ${id}`);
@@ -727,47 +728,89 @@ Ottimi margini.
     assert.equal(clearDoneData.success, true);
     assert.ok(clearDoneData.deletedSchedules >= 1);
 
-    // Verify Timed Batch Scheduling across multiple tickers with explicit startAt & intervalMinutes (1..120)
-    const invalidIntervalRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+    // Verify Batch mode strictly rejects non-Batch LLMs (gemini-flash-latest) with BATCH_LLM_REQUIRED (400)
+    const nonBatchRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
       body: JSON.stringify({
-        tickers: ['MU', 'AAPL'],
+        tickers: ['NVDA', 'AMD'],
+        provider: 'gemini',
+        model: 'gemini-flash-latest',
         frequency: 'ONCE',
         startAt: new Date(Date.now() + 3600_000).toISOString(),
-        intervalMinutes: 121,
+        intervalMinutes: 10,
         executionMode: 'TIMED_BATCH'
       })
     });
-    assert.equal(invalidIntervalRes.status, 400);
+    assert.equal(nonBatchRes.status, 400);
+    const nonBatchData = await nonBatchRes.json();
+    assert.equal(nonBatchData.code, 'BATCH_LLM_REQUIRED');
 
-    const futureStartIso = new Date(Date.now() + 3600_000).toISOString();
-    const timedBatchRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-      body: JSON.stringify({
-        tickers: ['NVDA', 'AMD', 'AVGO'],
-        frequency: 'ONCE',
-        startAt: futureStartIso,
-        intervalMinutes: 15,
-        executionMode: 'TIMED_BATCH'
-      })
-    });
-    assert.equal(timedBatchRes.status, 201);
-    const timedBatchData = await timedBatchRes.json();
-    assert.equal(timedBatchData.success, true);
-    assert.equal(timedBatchData.executionMode, 'TIMED_BATCH');
-    assert.equal(timedBatchData.intervalMinutes, 15);
-    assert.equal(timedBatchData.schedules.length, 3);
-    const diff01 = new Date(timedBatchData.schedules[1].next_run_at).getTime() - new Date(timedBatchData.schedules[0].next_run_at).getTime();
-    const diff12 = new Date(timedBatchData.schedules[2].next_run_at).getTime() - new Date(timedBatchData.schedules[1].next_run_at).getTime();
-    assert.equal(diff01, 15 * 60 * 1000);
-    assert.equal(diff12, 15 * 60 * 1000);
-    for (const s of timedBatchData.schedules) {
-      await fetch(`${baseUrl}/api/ai/watchlist-schedules/${s.id}`, {
-        method: 'DELETE',
+    // Configure a Batch -50% OpenRouter LLM (:batch) and restore afterward
+    const { setSetting } = require('../src/db');
+    setSetting(1, 'stock_analysis_llms', JSON.stringify([
+      { provider: 'gemini', model: 'gemini-flash-latest', label: 'Google Gemini Flash Latest' },
+      { provider: 'openrouter', model: 'google/gemini-3-flash-preview:batch', label: 'Gemini 3 Flash :batch (-50%)' }
+    ]), false);
+
+    try {
+      const modelsBatchRes = await fetch(`${baseUrl}/api/ai/models`, {
         headers: { Authorization: `Bearer ${authToken}` }
       });
+      const modelsBatchData = await modelsBatchRes.json();
+      assert.equal(modelsBatchData.stockAnalysisLlms[0].batchSupported, false);
+      assert.equal(modelsBatchData.stockAnalysisLlms[1].batchSupported, true);
+      assert.equal(modelsBatchData.stockAnalysisLlms[1].batchDiscountPercent, 50);
+
+      // Verify Timed Batch Scheduling across multiple tickers with explicit startAt & intervalMinutes (1..120)
+      const invalidIntervalRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          tickers: ['MU', 'AAPL'],
+          provider: 'openrouter',
+          model: 'google/gemini-3-flash-preview:batch',
+          frequency: 'ONCE',
+          startAt: new Date(Date.now() + 3600_000).toISOString(),
+          intervalMinutes: 121,
+          executionMode: 'TIMED_BATCH'
+        })
+      });
+      assert.equal(invalidIntervalRes.status, 400);
+
+      const futureStartIso = new Date(Date.now() + 3600_000).toISOString();
+      const timedBatchRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({
+          tickers: ['NVDA', 'AMD', 'AVGO'],
+          provider: 'openrouter',
+          model: 'google/gemini-3-flash-preview:batch',
+          frequency: 'ONCE',
+          startAt: futureStartIso,
+          intervalMinutes: 15,
+          executionMode: 'TIMED_BATCH'
+        })
+      });
+      assert.equal(timedBatchRes.status, 201);
+      const timedBatchData = await timedBatchRes.json();
+      assert.equal(timedBatchData.success, true);
+      assert.equal(timedBatchData.executionMode, 'TIMED_BATCH');
+      assert.equal(timedBatchData.intervalMinutes, 15);
+      assert.equal(timedBatchData.model, 'google/gemini-3-flash-preview:batch');
+      assert.equal(timedBatchData.schedules.length, 3);
+      const diff01 = new Date(timedBatchData.schedules[1].next_run_at).getTime() - new Date(timedBatchData.schedules[0].next_run_at).getTime();
+      const diff12 = new Date(timedBatchData.schedules[2].next_run_at).getTime() - new Date(timedBatchData.schedules[1].next_run_at).getTime();
+      assert.equal(diff01, 15 * 60 * 1000);
+      assert.equal(diff12, 15 * 60 * 1000);
+      for (const s of timedBatchData.schedules) {
+        await fetch(`${baseUrl}/api/ai/watchlist-schedules/${s.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${authToken}` }
+        });
+      }
+    } finally {
+      setSetting(1, 'stock_analysis_llms', JSON.stringify([{ provider: 'gemini', model: 'gemini-flash-latest', label: 'Google Gemini Flash Latest' }]), false);
     }
 
     // Verify Asset mode hides Gemini chat section (aiChatThread + portfolioChatInputSection) and console stays status-only
@@ -834,6 +877,11 @@ Ottimi margini.
     const nvdaRows = nodes.get('aiConsoleLogLines').children.filter(c => c.dataset?.consoleKey === 'live-NVDA');
     assert.equal(nvdaRows.length, 1);
     assert.ok(nvdaRows[0].textContent.includes('Esito: BUY'));
+
+    assert.equal(sandbox.window.AiReportsController.isBatchSupportedClientLlm({ provider: 'gemini', model: 'gemini-flash-latest' }), false);
+    assert.equal(sandbox.window.AiReportsController.isBatchSupportedClientLlm({ provider: 'openrouter', model: 'google/gemini-3-flash-preview:batch' }), true);
+    assert.equal(sandbox.window.AiReportsController.isBatchSupportedClientLlm({ provider: 'openrouter', model: 'google/gemini-4-hydrogen' }), true);
+    assert.equal(sandbox.window.AiReportsController.isBatchSupportedClientLlm({ provider: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' }), false);
   });
 
   test('Max 4 Stock Analysis LLMs configuration (AI & API Keys), /api/ai/models, validation & UI exposure', async () => {

@@ -2718,7 +2718,8 @@ function populateSlotModelOptions(slotEl, providerId, selectedModelId = '') {
 
   modelSel.innerHTML = list.map(m => {
     const srcTag = m.source === 'live' ? ' ★' : '';
-    return `<option value="${escapeHtml(m.id)}">${escapeHtml((m.label || m.id) + srcTag)}</option>`;
+    const batchTag = m.batchSupported ? ' [Batch -50%]' : '';
+    return `<option value="${escapeHtml(m.id)}">${escapeHtml((m.label || m.id) + batchTag + srcTag)}</option>`;
   }).join('');
 
   if (selectedModelId && list.some(m => m.id === selectedModelId)) {
@@ -2758,12 +2759,15 @@ function updateSlotOptimizationHint(slotEl) {
   if (warningText) {
     hintEl.className = 'stock-llm-opt-hint text-[10px] font-mono text-amber-600 dark:text-amber-400 leading-snug';
     hintEl.textContent = warningText;
-  } else if (prov === 'openrouter') {
+  } else if (meta?.batchSupported || (prov === 'openrouter' && !/:free$/i.test(model) && (/:batch$/i.test(model) || /^(google\/gemini-|anthropic\/claude-|openai\/(gpt-[45]|o[134]))/i.test(model)))) {
     hintEl.className = 'stock-llm-opt-hint text-[10px] font-mono text-emerald-600 dark:text-emerald-400 leading-snug';
-    hintEl.textContent = '⚡ OpenRouter ottimizzato: reasoning.effort="medium" (-40/50% token) + service_tier="flex" su analisi schedulate.';
+    hintEl.textContent = '📦 Abilitato Modalità Batch / Flex (-50% costo OpenRouter) + reasoning.effort="medium".';
+  } else if (prov === 'openrouter') {
+    hintEl.className = 'stock-llm-opt-hint text-[10px] font-mono text-slate-500 dark:text-slate-400 leading-snug';
+    hintEl.textContent = '⚡ Solo Tempo Reale (OpenRouter non applica sconto Batch -50% su questo modello).';
   } else {
-    hintEl.className = 'stock-llm-opt-hint hidden';
-    hintEl.textContent = '';
+    hintEl.className = 'stock-llm-opt-hint text-[10px] font-mono text-slate-500 dark:text-slate-400 leading-snug';
+    hintEl.textContent = '⚡ Solo Tempo Reale (no sconto Batch -50%; per Batch -50% scegli OpenRouter :batch / Gemini 3 Flash / Gemini 4 Hydrogen).';
   }
 }
 

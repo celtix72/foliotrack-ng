@@ -52,13 +52,16 @@ const PROVIDER_CATALOG = {
     name: 'OpenRouter Gateway',
     badge: '🌐 OpenRouter',
     models: [
-      { id: 'google/gemini-3-flash-preview', label: 'Gemini 3 Flash Preview (Consigliato Budget/Flex • Matrice OK)' },
+      { id: 'google/gemini-3-flash-preview:batch', label: 'Gemini 3 Flash Preview :batch (Modalità Batch -50% • Consigliato)' },
+      { id: 'google/gemini-4-hydrogen:batch', label: 'Gemini 4 Hydrogen :batch (Modalità Batch -50% • Reasoning Medium)' },
+      { id: 'anthropic/claude-sonnet-5.5:batch', label: 'Claude Sonnet 5.5 :batch (Modalità Batch -50%)' },
+      { id: 'google/gemini-3-flash-preview', label: 'Gemini 3 Flash Preview (Consigliato Budget/Flex -50% • Matrice OK)' },
       { id: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Reasoning Medium / Flex -50%)' },
-      { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5 (Reasoning Medium)' },
-      { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5 (Soglia Minima Matrice)' },
-      { id: 'google/gemini-2.5-pro-preview', label: 'Gemini 2.5 Pro Preview (OpenRouter)' },
-      { id: 'anthropic/claude-3.7-sonnet', label: 'Claude 3.7 Sonnet (OpenRouter)' },
-      { id: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet (OpenRouter)' },
+      { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5 (Reasoning Medium / Batch -50%)' },
+      { id: 'anthropic/claude-haiku-5.5', label: 'Claude Haiku 5.5 (Soglia Minima Matrice • Batch -50%)' },
+      { id: 'google/gemini-2.5-pro-preview', label: 'Gemini 2.5 Pro Preview (OpenRouter • Batch -50%)' },
+      { id: 'anthropic/claude-3.7-sonnet', label: 'Claude 3.7 Sonnet (OpenRouter • Batch -50%)' },
+      { id: 'anthropic/claude-3.5-sonnet', label: 'Claude 3.5 Sonnet (OpenRouter • Batch -50%)' },
       { id: 'deepseek/deepseek-chat', label: 'DeepSeek V3 (OpenRouter)' },
       { id: 'deepseek/deepseek-r1', label: 'DeepSeek R1 Reasoning (OpenRouter)' },
       { id: 'nvidia/nemotron-3-ultra-550b-a55b', label: 'NVIDIA Nemotron Ultra (OpenRouter)' },
@@ -326,16 +329,75 @@ function evaluateStockAnalysisModelSuitability(provider, modelId) {
 }
 
 /**
+ * Evaluates whether a provider + model combination genuinely supports Batch / Flex mode
+ * with the -50% cost discount (OpenRouter `:batch` / `service_tier: "flex"` / `/api/v1/batches`).
+ */
+function evaluateBatchModeSupport(provider, modelId) {
+  const cleanProv = String(provider || '').trim().toLowerCase();
+  const cleanId = String(modelId || '').trim();
+  const lowerId = cleanId.toLowerCase();
+
+  if (cleanProv !== 'openrouter') {
+    return {
+      supported: false,
+      discountPercent: 0,
+      normalizedModel: cleanId,
+      effectiveServiceTier: null,
+      reason: `Il modello "${cleanId || '-'}" (${cleanProv ? cleanProv.toUpperCase() : 'N/D'}) non supporta la modalità Batch con sconto -50%. Seleziona un LLM OpenRouter compatibile Batch/Flex (es. google/gemini-3-flash-preview:batch, google/gemini-4-hydrogen:batch o anthropic/claude-sonnet-5.5:batch).`
+    };
+  }
+
+  if (!cleanId || lowerId.endsWith(':free')) {
+    return {
+      supported: false,
+      discountPercent: 0,
+      normalizedModel: cleanId,
+      effectiveServiceTier: null,
+      reason: `Il modello "${cleanId || '-'}" non supporta la tariffa Batch/Flex -50% (i modelli :free non sono Batch). Seleziona un LLM OpenRouter compatibile (es. google/gemini-3-flash-preview:batch o google/gemini-4-hydrogen:batch).`
+    };
+  }
+
+  const isExplicitBatch = lowerId.endsWith(':batch');
+  const isBatchEligibleFamily = /^(google\/gemini-|anthropic\/claude-|openai\/(gpt-[45]|o[134]))/i.test(lowerId);
+  if (!isExplicitBatch && !isBatchEligibleFamily) {
+    return {
+      supported: false,
+      discountPercent: 0,
+      normalizedModel: cleanId,
+      effectiveServiceTier: null,
+      reason: `Il modello "${cleanId}" non è previsto per la modalità Batch con sconto 50%. Seleziona un LLM compatibile Batch/Flex (es. google/gemini-3-flash-preview:batch, google/gemini-4-hydrogen:batch o anthropic/claude-sonnet-5.5).`
+    };
+  }
+
+  return {
+    supported: true,
+    discountPercent: 50,
+    normalizedModel: isExplicitBatch ? cleanId.slice(0, -6) : cleanId,
+    effectiveServiceTier: 'flex',
+    modeLabel: 'OpenRouter Batch / Flex (-50%)'
+  };
+}
+
+function isBatchSupportedLlm(provider, modelId) {
+  return evaluateBatchModeSupport(provider, modelId).supported;
+}
+
+/**
  * Builds complete provider + model matrix + active key status + user's max-4 stock LLMs.
  */
 async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceRefresh = false } = {}) {
   const providers = {};
   await Promise.all(VALID_AI_PROVIDERS.map(async (pid) => {
     const key = resolveProviderApiKey(userId, pid);
-    const models = (await discoverProviderModels({ provider: pid, apiKey: key, forceRefresh })).map(m => ({
-      ...m,
-      matrixWarning: m.matrixWarning || evaluateStockAnalysisModelSuitability(pid, m.id).warning || null
-    }));
+    const models = (await discoverProviderModels({ provider: pid, apiKey: key, forceRefresh })).map(m => {
+      const batchMeta = evaluateBatchModeSupport(pid, m.id);
+      return {
+        ...m,
+        matrixWarning: m.matrixWarning || evaluateStockAnalysisModelSuitability(pid, m.id).warning || null,
+        batchSupported: Boolean(batchMeta.supported),
+        batchDiscountPercent: batchMeta.discountPercent
+      };
+    });
     providers[pid] = {
       id: pid,
       name: PROVIDER_CATALOG[pid].name,
@@ -347,11 +409,15 @@ async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceR
 
   const stockAnalysisLlms = getConfiguredStockAnalysisLlms(dbInstance, userId).map(item => {
     const suit = evaluateStockAnalysisModelSuitability(item.provider, item.model);
+    const batchMeta = evaluateBatchModeSupport(item.provider, item.model);
     return {
       ...item,
       providerBadge: getProviderBadge(item.provider),
       hasApiKey: Boolean(resolveProviderApiKey(userId, item.provider)),
-      matrixWarning: suit.warning
+      matrixWarning: suit.warning,
+      batchSupported: Boolean(batchMeta.supported),
+      batchDiscountPercent: batchMeta.discountPercent,
+      batchNote: batchMeta.supported ? batchMeta.modeLabel : null
     };
   });
 
@@ -376,6 +442,8 @@ module.exports = {
   getProviderBadge,
   findModelLabel,
   evaluateStockAnalysisModelSuitability,
+  evaluateBatchModeSupport,
+  isBatchSupportedLlm,
   normalizeStockAnalysisLlms,
   resolveProviderApiKey,
   getConfiguredStockAnalysisLlms,
