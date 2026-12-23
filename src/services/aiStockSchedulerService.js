@@ -364,6 +364,45 @@ async function executeScheduleRow(row, {
   `).run(row.id);
 
   try {
+    const schedModelLower = String(row.model || '').toLowerCase();
+    const schedProviderLower = String(row.provider || '').toLowerCase();
+    const batchMetaForSchedule = schedProviderLower === 'openrouter'
+      ? evaluateBatchModeSupport(schedProviderLower, row.model || '')
+      : null;
+
+    // For Anthropic `:batch` models in scheduled queues where sync Flex is NOT discounted,
+    // submit asynchronously via OpenRouter /api/v1/batches instead of paying 100% Standard tier.
+    if (
+      !analyzerFn &&
+      batchMetaForSchedule?.supported &&
+      !batchMetaForSchedule.supportsSyncFlex &&
+      schedModelLower.endsWith(':batch') &&
+      String(row.frequency || 'ONCE').toUpperCase() === 'ONCE'
+    ) {
+      const batchOut = await submitWatchlistBatchJob({
+        dbInstance,
+        userId: row.user_id,
+        tickers: [ticker],
+        provider: schedProviderLower,
+        model: row.model,
+        contextBuilderFn
+      });
+      if (batchOut?.batchJob?.id) {
+        dbInstance.prepare(`
+          UPDATE ai_stock_schedules
+          SET batch_job_id = ?, status = 'COMPLETED', last_run_at = datetime('now', 'localtime'), last_error = NULL, updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(batchOut.batchJob.id, row.id);
+        return {
+          success: true,
+          scheduleId: row.id,
+          ticker,
+          batchJobId: batchOut.batchJob.id,
+          verdict: null
+        };
+      }
+    }
+
     const stockContext = await buildCtx(ticker, row);
     const result = await runAnalysis({ stockContext, userId: row.user_id, schedule: row });
     if (!result || !result.message || !String(result.message).trim() || result.usedFallback) {
@@ -665,7 +704,7 @@ async function submitWatchlistBatchJob({
           'X-Title': 'FolioTrack NG'
         },
         body: JSON.stringify({
-          endpoint: '/api/v1/chat/completions',
+          endpoint: '/v1/chat/completions',
           model: cleanModel,
           completion_window: '24h',
           requests: orRequests
@@ -689,8 +728,24 @@ async function submitWatchlistBatchJob({
             count: items.length
           };
         }
+      } else {
+        const errBody = await batchRes.text().catch(() => '');
+        let parsedMsg = errBody;
+        try {
+          const j = JSON.parse(errBody);
+          parsedMsg = j?.error?.message || j?.message || errBody;
+        } catch {}
+        const batchErr = new Error(`OpenRouter Batch API (${batchRes.status}): ${parsedMsg || 'Richiesta Batch rifiutata'}`);
+        batchErr.statusCode = batchRes.status >= 400 && batchRes.status < 500 ? 400 : 502;
+        if (resolvedModelRaw.toLowerCase().endsWith(':batch') || !batchCheck.supportsSyncFlex) {
+          throw batchErr;
+        }
+        console.warn('[AI Batch] OpenRouter /batches non-OK, fallback a coda flex:', batchErr.message);
       }
     } catch (err) {
+      if (err.statusCode === 400 || err.statusCode === 502 || resolvedModelRaw.toLowerCase().endsWith(':batch') || !batchCheck.supportsSyncFlex) {
+        throw err;
+      }
       console.warn('[AI Batch] OpenRouter /batches unavailable, falling back to async flex queue:', err.message);
     }
   }
@@ -838,12 +893,15 @@ async function pollPendingBatchJobs({
           SET status = ?, last_error = ?, updated_at = datetime('now', 'localtime')
           WHERE id = ?
         `).run(rawStatus, String(errMsg).slice(0, 500), job.id);
-      } else if (VALID_BATCH_ACTIVE_STATUSES.includes(rawStatus) && rawStatus !== job.status) {
-        dbInstance.prepare(`
-          UPDATE ai_batch_jobs
-          SET status = ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(rawStatus, job.id);
+      } else if ([...VALID_BATCH_ACTIVE_STATUSES, 'FINALIZING'].includes(rawStatus)) {
+        const mappedStatus = rawStatus === 'FINALIZING' ? 'IN_PROGRESS' : rawStatus;
+        if (mappedStatus !== job.status) {
+          dbInstance.prepare(`
+            UPDATE ai_batch_jobs
+            SET status = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(mappedStatus, job.id);
+        }
       }
     } catch (err) {
       console.warn(`[AI Batch Poll] Errore polling batch #${job.id}:`, err.message);

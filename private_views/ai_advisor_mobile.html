@@ -139,6 +139,10 @@
             </div>
           </div>
           <input id="batchStartDateTimeInput" type="datetime-local" class="w-full px-2 py-1 rounded border border-violet-500/30 bg-white dark:bg-[#141416] text-[10px] font-mono text-gray-900 dark:text-white" />
+          <label class="flex items-center space-x-1.5 text-[9px] font-mono text-violet-900 dark:text-violet-200 cursor-pointer select-none">
+            <input id="chkUseOpenRouterBatchApi" type="checkbox" checked class="rounded border-violet-400 text-violet-600" />
+            <span>📦 OpenRouter Batch API (-50% su /v1/batches)</span>
+          </label>
           <div class="grid grid-cols-2 gap-1.5 pt-0.5">
             <button id="btnScheduleBatchSelected" type="button" class="px-2 py-1.5 rounded-lg bg-violet-600 text-white text-[10px] font-semibold truncate">
               🗓️ Schedula Batch
@@ -586,7 +590,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_10"></script>
+  <script src="/ai_reports.js?v=20261223_11"></script>
 
   <script>
     async function initMobilePortfolios() {

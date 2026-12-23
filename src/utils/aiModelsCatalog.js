@@ -378,23 +378,30 @@ function evaluateBatchModeSupport(provider, modelId) {
   }
 
   const isExplicitBatch = lowerId.endsWith(':batch');
-  const isBatchEligibleFamily = /^(google\/gemini-|anthropic\/claude-|openai\/(gpt-[45]|o[134]))/i.test(lowerId);
+  const isBatchEligibleFamily = /^(google\/gemini-|anthropic\/claude-|openai\/(gpt-[456]|o[134]))/i.test(lowerId);
   if (!isExplicitBatch && !isBatchEligibleFamily) {
     return {
       supported: false,
+      supportsSyncFlex: false,
       discountPercent: 0,
       normalizedModel: cleanId,
       effectiveServiceTier: null,
-      reason: `Il modello "${cleanId}" non è previsto per la modalità Batch con sconto 50%. Seleziona un LLM compatibile Batch/Flex (es. google/gemini-3-flash-preview:batch, google/gemini-4-hydrogen:batch o anthropic/claude-sonnet-5.5).`
+      reason: `Il modello "${cleanId}" non è previsto per la modalità Batch con sconto 50%. Seleziona un LLM compatibile Batch/Flex (es. google/gemini-3-flash-preview:batch, google/gemini-4-hydrogen:batch o anthropic/claude-sonnet-5.6:batch).`
     };
   }
 
+  // Anthropic models on OpenRouter do NOT have a synchronous `flex` tier on /chat/completions:
+  // their -50% discount ONLY applies via OpenRouter asynchronous Batch API (/api/v1/batches).
+  const isAnthropic = /^anthropic\//i.test(lowerId);
+  const supportsSyncFlex = !isAnthropic;
+
   return {
     supported: true,
+    supportsSyncFlex,
     discountPercent: 50,
     normalizedModel: isExplicitBatch ? cleanId.slice(0, -6) : cleanId,
-    effectiveServiceTier: 'flex',
-    modeLabel: 'OpenRouter Batch / Flex (-50%)'
+    effectiveServiceTier: supportsSyncFlex ? 'flex' : null,
+    modeLabel: supportsSyncFlex ? 'OpenRouter Batch / Flex (-50%)' : 'Solo OpenRouter Batch API (-50%)'
   };
 }
 
@@ -410,10 +417,16 @@ const PROMPT_ESTIMATED_OUTPUT_TOKENS = 4500;
 const CURATED_OPENROUTER_PRICING_PER_1M = {
   'google/gemini-3-flash-preview': { promptPer1M: 0.50, completionPer1M: 3.00 },
   'google/gemini-4-hydrogen': { promptPer1M: 1.50, completionPer1M: 7.50 },
+  'google/gemini-helium': { promptPer1M: 1.50, completionPer1M: 7.50 },
+  'google/gemini-4-carbon': { promptPer1M: 4.00, completionPer1M: 20.00 },
+  'anthropic/claude-sonnet-5.6': { promptPer1M: 2.00, completionPer1M: 10.00 },
+  'anthropic/claude-opus-5.6': { promptPer1M: 4.00, completionPer1M: 20.00 },
   'anthropic/claude-sonnet-5.5': { promptPer1M: 3.00, completionPer1M: 15.00 },
   'anthropic/claude-haiku-5.5': { promptPer1M: 0.80, completionPer1M: 4.00 },
   'anthropic/claude-3.7-sonnet': { promptPer1M: 3.00, completionPer1M: 15.00 },
   'anthropic/claude-3.5-sonnet': { promptPer1M: 3.00, completionPer1M: 15.00 },
+  'openai/gpt-6.3-astra': { promptPer1M: 8.00, completionPer1M: 40.00 },
+  'openai/gpt-6.1-terra': { promptPer1M: 1.00, completionPer1M: 5.00 },
   'google/gemini-2.5-pro-preview': { promptPer1M: 1.25, completionPer1M: 10.00 },
   'deepseek/deepseek-chat': { promptPer1M: 0.27, completionPer1M: 1.10 },
   'deepseek/deepseek-r1': { promptPer1M: 0.55, completionPer1M: 2.19 }
@@ -514,6 +527,7 @@ function enrichModelCatalogEntry(provider, modelItem, livePricingByBaseId = null
     ...modelItem,
     matrixWarning: modelItem?.matrixWarning || suit.warning || null,
     batchSupported: isBatch,
+    syncFlexSupported: Boolean(batchMeta.supportsSyncFlex),
     batchDiscountPercent: batchMeta.discountPercent,
     isFree,
     isBatch,
@@ -570,8 +584,11 @@ async function getAvailableAiModelsMatrix({ dbInstance = getDb(), userId, forceR
       hasApiKey: Boolean(resolveProviderApiKey(userId, item.provider)),
       matrixWarning: enriched.matrixWarning,
       batchSupported: Boolean(enriched.batchSupported),
+      syncFlexSupported: Boolean(enriched.syncFlexSupported),
       batchDiscountPercent: enriched.batchDiscountPercent,
-      batchNote: enriched.batchSupported ? 'OpenRouter Batch / Flex (-50%)' : null,
+      batchNote: enriched.batchSupported
+        ? (enriched.syncFlexSupported ? 'OpenRouter Batch / Flex (-50%)' : 'Solo OpenRouter Batch API (-50%)')
+        : null,
       isFree: Boolean(enriched.isFree),
       isBatch: Boolean(enriched.isBatch),
       isDiscounted: Boolean(enriched.isDiscounted),

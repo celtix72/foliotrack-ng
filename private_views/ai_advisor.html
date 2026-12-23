@@ -168,6 +168,10 @@
                     <span>🗓️ Schedula Batch</span>
                   </button>
                 </div>
+                <label class="flex items-center space-x-1.5 text-[10px] font-mono text-violet-900 dark:text-violet-200 cursor-pointer select-none">
+                  <input id="chkUseOpenRouterBatchApi" type="checkbox" checked class="rounded border-violet-400 text-violet-600 focus:ring-violet-500" />
+                  <span>📦 Usa <strong>OpenRouter Batch API (-50% garantito su /v1/batches)</strong> — obbligatorio per modelli Anthropic <code>:batch</code> (non supportano Flex sincrono)</span>
+                </label>
                 <div id="batchLlmSupportAlert" class="hidden px-2.5 py-1.5 rounded-lg border text-[10px] font-mono leading-snug"></div>
               </div>
 
@@ -797,7 +801,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_10"></script>
+  <script src="/ai_reports.js?v=20261223_11"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

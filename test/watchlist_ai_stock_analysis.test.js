@@ -1469,6 +1469,7 @@ Ottimi margini.
         }
         if (u === 'https://openrouter.ai/api/v1/batches' && String(opts.method || 'GET').toUpperCase() === 'POST') {
           const parsed = JSON.parse(opts.body);
+          assert.equal(parsed.endpoint, '/v1/chat/completions');
           submittedBatchCustomId = parsed.requests[0].custom_id;
           return {
             ok: true,
@@ -1877,5 +1878,48 @@ Ottimi margini.
       global.fetch = origFetch;
       setSetting(1, 'openrouter_api_key', '', true);
     }
+  });
+
+  test('Anthropic :batch models enforce /v1/batches (no silent sync Flex/Standard downgrade) and expose pricing/syncFlex flags', async () => {
+    const db = getDb();
+    const { evaluateBatchModeSupport, lookupStandardOpenRouterPricing } = require('../src/utils/aiModelsCatalog');
+    const { submitWatchlistBatchJob } = require('../src/services/aiStockSchedulerService');
+    const { estimateStandardCostForModel } = require('../src/services/openrouterMonitorService');
+
+    const anthropicSupport = evaluateBatchModeSupport('openrouter', 'anthropic/claude-sonnet-5.6:batch');
+    assert.equal(anthropicSupport.supported, true);
+    assert.equal(anthropicSupport.supportsSyncFlex, false);
+    assert.equal(anthropicSupport.normalizedModel, 'anthropic/claude-sonnet-5.6');
+
+    const geminiSupport = evaluateBatchModeSupport('openrouter', 'google/gemini-3-flash-preview:batch');
+    assert.equal(geminiSupport.supported, true);
+    assert.equal(geminiSupport.supportsSyncFlex, true);
+
+    const p56 = lookupStandardOpenRouterPricing('anthropic/claude-sonnet-5.6');
+    assert.ok(p56 && p56.promptPer1M === 2.00 && p56.completionPer1M === 10.00);
+    // Match real token count reported by user (In: 6153, Out: 6485)
+    const stdCost56 = estimateStandardCostForModel({ model: 'anthropic/claude-sonnet-5.6', promptTokens: 6153, completionTokens: 6485 });
+    assert.ok(Math.abs(stdCost56 - 0.077156) < 0.0001);
+
+    // If OpenRouter /batches returns 400 on an explicit :batch model, fail explicitly instead of silently falling back to full-price sync completions
+    let thrownErr = null;
+    try {
+      await submitWatchlistBatchJob({
+        dbInstance: db,
+        userId: 1,
+        tickers: ['MU'],
+        provider: 'openrouter',
+        model: 'anthropic/claude-sonnet-5.6:batch',
+        apiKey: 'sk-or-test-key',
+        fetchFn: async () => ({
+          ok: false,
+          status: 400,
+          text: async () => JSON.stringify({ error: { message: 'Model batch limit or validation error' } })
+        })
+      });
+    } catch (e) {
+      thrownErr = e;
+    }
+    assert.ok(thrownErr && /OpenRouter Batch API \(400\)/.test(thrownErr.message));
   });
 });

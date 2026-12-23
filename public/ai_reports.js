@@ -1513,22 +1513,44 @@
     return `Il modello "${modelName}" non supporta la modalità Batch (-50% sconto). Seleziona un LLM specifico OpenRouter Batch/Flex (es. google/gemini-3-flash-preview:batch, google/gemini-4-hydrogen:batch o anthropic/claude-sonnet-5.5:batch) per eseguire analisi Batch.`;
   }
 
+  function isSyncFlexSupportedClientLlm(llm) {
+    if (!llm) return false;
+    if (llm.syncFlexSupported === true) return true;
+    if (llm.syncFlexSupported === false) return false;
+    const prov = String(llm.provider || '').trim().toLowerCase();
+    const model = String(llm.model || '').trim().toLowerCase();
+    if (prov !== 'openrouter') return false;
+    if (/^anthropic\//i.test(model)) return false;
+    return isBatchSupportedClientLlm(llm);
+  }
+
   function updateBatchLlmSupportUi(emphasizeWarning = false) {
     const alertEl = document.getElementById('batchLlmSupportAlert');
+    const chkBatchApi = document.getElementById('chkUseOpenRouterBatchApi');
     const llm = getSelectedStockLlm(false);
     const supported = isBatchSupportedClientLlm(llm);
+    const syncFlexOk = isSyncFlexSupportedClientLlm(llm);
+    const isExplicitBatch = String(llm?.model || '').trim().toLowerCase().endsWith(':batch');
+
+    if (chkBatchApi && !chkBatchApi.dataset.userTouched) {
+      chkBatchApi.checked = supported && (isExplicitBatch || !syncFlexOk);
+    }
+
     if (!alertEl) return supported;
 
     alertEl.classList.remove('hidden');
-    if (supported) {
+    if (supported && !syncFlexOk) {
+      alertEl.className = 'px-2.5 py-1.5 rounded-lg border border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-950/25 text-indigo-900 dark:text-indigo-200 text-[10px] font-mono leading-snug';
+      alertEl.innerHTML = `📦 <strong>Solo OpenRouter Batch API (-50%):</strong> <code>${escapeHtml(llm.model)}</code> (Anthropic) ottiene il -50% <u>solo</u> tramite <strong>Schedula Batch</strong> (/v1/batches). ⚠️ In Tempo Reale o Flex sincrono Anthropic addebita la <strong>tariffa Standard 100%</strong>.`;
+    } else if (supported) {
       alertEl.className = 'px-2.5 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-800 dark:text-emerald-200 text-[10px] font-mono leading-snug';
-      alertEl.innerHTML = `✅ <strong>Batch -50% attivo:</strong> ${escapeHtml(llm.model)} (${escapeHtml(llm.provider.toUpperCase())} Batch / Flex)`;
+      alertEl.innerHTML = `✅ <strong>Batch -50% &amp; Flex attivo:</strong> ${escapeHtml(llm.model)} (${escapeHtml(llm.provider.toUpperCase())} /v1/batches o Flex)`;
     } else {
       const borderCls = emphasizeWarning
         ? 'border-rose-500/70 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 ring-2 ring-rose-500/30'
         : 'border-amber-500/40 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200';
       alertEl.className = `px-2.5 py-1.5 rounded-lg border ${borderCls} text-[10px] font-mono leading-snug`;
-      alertEl.innerHTML = `⚠️ <strong>Modello non abilitato al Batch -50%:</strong> ${escapeHtml(llm.model)} non prevede sconto Batch. Seleziona un LLM Batch/Flex (es. <code>google/gemini-3-flash-preview:batch</code>, <code>google/gemini-4-hydrogen:batch</code>) da <a href="/settings#ai" class="underline font-bold">Impostazioni &gt; AI &amp; API Keys</a> oppure usa <strong>Esegui Subito (Tempo Reale)</strong>.`;
+      alertEl.innerHTML = `⚠️ <strong>Modello non abilitato al Batch -50%:</strong> ${escapeHtml(llm.model)} non prevede sconto Batch. Seleziona un LLM Batch/Flex (es. <code>google/gemini-3-flash-preview:batch</code>, <code>anthropic/claude-sonnet-5.6:batch</code>) da <a href="/settings#ai" class="underline font-bold">Impostazioni &gt; AI &amp; API Keys</a> oppure usa <strong>Esegui Subito (Tempo Reale)</strong>.`;
     }
     return supported;
   }
@@ -1548,15 +1570,19 @@
         const batchSupported = matched
           ? Boolean(matched.batchSupported)
           : opt?.getAttribute?.('data-batch-supported') === '1';
-        return { provider, model, label, batchSupported };
+        const syncFlexSupported = matched
+          ? (matched.syncFlexSupported !== undefined ? Boolean(matched.syncFlexSupported) : isSyncFlexSupportedClientLlm({ provider, model, batchSupported }))
+          : opt?.getAttribute?.('data-sync-flex') !== '0';
+        return { provider, model, label, batchSupported, syncFlexSupported };
       }
     }
-    const first = configuredStockLlms[0] || { provider: 'gemini', model: DEDICATED_STOCK_MODEL, label: DEDICATED_STOCK_MODEL, batchSupported: false };
+    const first = configuredStockLlms[0] || { provider: 'gemini', model: DEDICATED_STOCK_MODEL, label: DEDICATED_STOCK_MODEL, batchSupported: false, syncFlexSupported: false };
     return {
       provider: first.provider,
       model: first.model,
       label: first.label || first.model,
-      batchSupported: Boolean(first.batchSupported)
+      batchSupported: Boolean(first.batchSupported),
+      syncFlexSupported: Boolean(first.syncFlexSupported)
     };
   }
 
@@ -1580,9 +1606,10 @@
       const val = `${item.provider}::${item.model}`;
       const badge = item.providerBadge || item.provider.toUpperCase();
       const isBatch = isBatchSupportedClientLlm(item);
+      const isSyncFlex = isSyncFlexSupportedClientLlm(item);
       const batchTag = isBatch ? ' [Batch -50%]' : '';
       const keyWarn = item.hasApiKey === false ? ' [Manca Chiave]' : '';
-      return `<option value="${escapeHtml(val)}" data-provider="${escapeHtml(item.provider)}" data-model="${escapeHtml(item.model)}" data-batch-supported="${isBatch ? '1' : '0'}">${escapeHtml(`${badge} • ${item.model}${batchTag}${keyWarn}`)}</option>`;
+      return `<option value="${escapeHtml(val)}" data-provider="${escapeHtml(item.provider)}" data-model="${escapeHtml(item.model)}" data-batch-supported="${isBatch ? '1' : '0'}" data-sync-flex="${isSyncFlex ? '1' : '0'}">${escapeHtml(`${badge} • ${item.model}${batchTag}${keyWarn}`)}</option>`;
     }).join('');
 
     [mainSel, schedSel].forEach(sel => {
@@ -1824,6 +1851,17 @@
     }
 
     const selectedLlm = getSelectedStockLlm(false);
+    const isExplicitBatchModel = String(selectedLlm.model || '').trim().toLowerCase().endsWith(':batch');
+    if (isExplicitBatchModel && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      const flexWarn = !isSyncFlexSupportedClientLlm(selectedLlm)
+        ? `Anthropic NON supporta il tier Flex in Tempo Reale: verrà addebitata la TARIFFA STANDARD (100%) anziché Batch -50%!`
+        : `La modalità Tempo Reale invia richieste sincrone e NON usa OpenRouter Batch API (-50%).`;
+      const okProceed = window.confirm(
+        `⚠️ Hai selezionato il modello "${selectedLlm.model}".\n\n${flexWarn}\n\nVuoi procedere comunque in Tempo Reale, oppure annulla e clicca "🗓️ Schedula Batch" (OpenRouter Batch API -50%)?`
+      );
+      if (!okProceed) return;
+    }
+
     openAiConsole({
       title: `🖥️ Console Esito Analisi AI (Tempo Reale • ${selectedLlm.model})`,
       status: 'running',
@@ -2102,6 +2140,52 @@
       return null;
     }
 
+    const chkOrBatchApi = document.getElementById('chkUseOpenRouterBatchApi');
+    const wantOrBatchApi = selectedLlm.provider === 'openrouter' && (
+      chkOrBatchApi
+        ? Boolean(chkOrBatchApi.checked)
+        : (String(selectedLlm.model || '').toLowerCase().endsWith(':batch') || !isSyncFlexSupportedClientLlm(selectedLlm))
+    );
+
+    if (wantOrBatchApi) {
+      try {
+        const res = await fetch('/api/ai/watchlist-schedules', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tickers: selectedTickers,
+            provider: selectedLlm.provider,
+            model: selectedLlm.model,
+            frequency: 'ONCE',
+            useBatch: true,
+            executionMode: 'BATCH'
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'Impossibile inviare il Batch su OpenRouter.');
+        }
+
+        const batchIdTxt = data.batchJob?.external_batch_id || data.batchJob?.id || 'in coda';
+        const msg = `${selectedTickers.join(', ')} • OpenRouter Batch API (-50% • ID: ${batchIdTxt}) • ${data.model || selectedLlm.model} — Esito: INVIATO`;
+        openAiConsole({
+          title: `🖥️ Console Esito Analisi AI`,
+          status: 'running',
+          badgeText: 'BATCH -50% INVIATO',
+          clearLogs: false
+        });
+        logAiConsoleSingleLine(`or-batch-create-${Date.now()}`, msg, 'step');
+        showPromptFeedback(`✓ Batch -50% inviato su OpenRouter (${data.count} titoli, ref ${batchIdTxt}).`);
+        await Promise.all([loadWatchlistSchedules(), loadStockAnalysesHistory()]);
+        return data;
+      } catch (err) {
+        openAiConsole({ title: `🖥️ Console Esito Analisi AI`, status: 'error', badgeText: 'ERRORE BATCH', clearLogs: false });
+        logAiConsoleSingleLine(`or-batch-err-${Date.now()}`, `OpenRouter Batch API — Esito: ERRORE (${err.message})`, 'error');
+        showPromptFeedback(err.message, true);
+        return null;
+      }
+    }
+
     try {
       const res = await fetch('/api/ai/watchlist-schedules', {
         method: 'POST',
@@ -2345,6 +2429,9 @@
       }
     });
     document.getElementById('btnScheduleBatchSelected')?.addEventListener('click', submitSelectedBatchSchedule);
+    document.getElementById('chkUseOpenRouterBatchApi')?.addEventListener('change', (e) => {
+      e.target.dataset.userTouched = '1';
+    });
 
     document.getElementById('btnPreviewWatchlistPrompt')?.addEventListener('click', openWatchlistPromptPreviewModal);
     document.getElementById('btnClosePromptPreviewModal')?.addEventListener('click', () => previewModal?.classList.add('hidden'));
