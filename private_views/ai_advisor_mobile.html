@@ -109,9 +109,13 @@
           </button>
         </div>
         <div class="pt-1.5 border-t border-gray-200/60 dark:border-white/5 space-y-1.5">
-          <div class="flex items-center justify-between text-[10px] font-mono">
-            <span class="font-bold text-gray-600 dark:text-gray-300">⏱️ Coda & Schedulazioni (<span id="watchlistScheduleCountBadge">0</span>)</span>
-            <button id="btnScheduleAllWatchlistQuick" type="button" class="text-violet-600 dark:text-violet-400 font-semibold">⚡ Tutta la Watchlist</button>
+          <div class="flex items-center justify-between text-[10px] font-mono gap-1">
+            <span class="font-bold text-gray-600 dark:text-gray-300">⏱️ Coda (<span id="watchlistScheduleCountBadge">0</span>)</span>
+            <div class="flex items-center gap-2">
+              <button id="btnScheduleAllWatchlistQuick" type="button" class="text-violet-600 dark:text-violet-400 font-semibold">⚡ Watchlist</button>
+              <button id="btnProcessDueSchedulesNow" type="button" class="text-emerald-600 dark:text-emerald-400 font-semibold">▶ Avvia</button>
+              <button id="btnClearCompletedSchedules" type="button" class="text-gray-400">🧹</button>
+            </div>
           </div>
           <div id="watchlistSchedulesContainer" class="space-y-1 max-h-[140px] overflow-y-auto">
             <div class="text-[10px] font-mono text-gray-400">Nessuna analisi schedulata.</div>
@@ -154,12 +158,12 @@
         </div>
       </div>
 
-      <!-- Mobile Mini-Console Output Analisi IA -->
+      <!-- Mobile Mini-Console Stato Elaborazione AI -->
       <div id="aiExecutionConsole" class="hidden rounded-xl overflow-hidden border border-emerald-500/35 bg-[#0d1117] text-slate-200 shadow-md">
         <div class="px-2.5 py-1.5 bg-[#161b22] border-b border-white/10 flex items-center justify-between gap-1.5">
           <div class="flex items-center space-x-1.5 min-w-0">
             <span id="aiConsoleStatusDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
-            <span id="aiConsoleTitle" class="text-[10px] font-mono font-bold text-emerald-300 truncate">🖥️ Console AI</span>
+            <span id="aiConsoleTitle" class="text-[10px] font-mono font-bold text-emerald-300 truncate">🖥️ Stato AI</span>
             <span id="aiConsoleStatusBadge" class="px-1 py-0.5 rounded text-[8px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">RUN</span>
           </div>
           <div class="flex items-center space-x-1 shrink-0 font-mono text-[9px]">
@@ -168,14 +172,14 @@
             <button id="btnCloseConsole" type="button" class="px-1.5 py-0.5 rounded bg-white/5 text-slate-300">✕</button>
           </div>
         </div>
-        <div id="aiExecutionConsoleBody" class="max-h-[210px] overflow-y-auto p-2 font-mono text-[10px] leading-relaxed space-y-1.5">
+        <div id="aiExecutionConsoleBody" class="max-h-[160px] overflow-y-auto p-2 font-mono text-[10px] leading-relaxed space-y-1">
           <div id="aiConsoleLogLines" class="space-y-0.5 text-emerald-400/90"></div>
           <pre id="aiConsoleOutputText" class="hidden whitespace-pre-wrap break-words text-slate-100 bg-black/30 p-2 rounded border border-white/10 text-[10px] leading-relaxed font-mono"></pre>
         </div>
       </div>
 
-      <!-- Chat Thread Stream -->
-      <div id="aiChatThread" class="space-y-3 max-h-[380px] overflow-y-auto p-2 rounded-xl bg-gray-50/70 dark:bg-black/20 border border-gray-200/40 dark:border-white/5 text-xs">
+      <!-- Chat Thread Stream (Portfolio mode only) -->
+      <div id="aiChatThread" data-ai-section="portfolio" class="space-y-3 max-h-[380px] overflow-y-auto p-2 rounded-xl bg-gray-50/70 dark:bg-black/20 border border-gray-200/40 dark:border-white/5 text-xs">
         <div id="chatWelcomeBanner" class="p-2.5 rounded-lg bg-white dark:bg-[#18181b] border border-gray-200/50 dark:border-white/5 space-y-1 text-[11px]">
           <span class="font-bold text-emerald-600 dark:text-emerald-400 block">✦ AI Portfolio Advisor pronto</span>
           <p class="text-gray-500 leading-tight">
@@ -184,8 +188,8 @@
         </div>
       </div>
 
-      <!-- Input Bar -->
-      <div class="space-y-1">
+      <!-- Input Bar (Portfolio mode only) -->
+      <div id="portfolioChatInputSection" data-ai-section="portfolio" class="space-y-1">
         <div class="flex flex-col gap-1.5 bg-white dark:bg-[#141416] p-2 rounded-xl border border-gray-200 dark:border-white/10">
           <textarea id="aiPromptInput" rows="1" placeholder="Fai una domanda sul portafoglio o tocca un chip in alto..."
             class="w-full bg-transparent resize-none border-0 text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none px-1 py-1 leading-snug"></textarea>
@@ -487,7 +491,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261222_10"></script>
+  <script src="/ai_reports.js?v=20261223_01"></script>
 
   <script>
     async function initMobilePortfolios() {

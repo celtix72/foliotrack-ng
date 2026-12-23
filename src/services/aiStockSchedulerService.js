@@ -183,6 +183,18 @@ function createOrQueueStockSchedules({
   const created = [];
   const now = new Date();
 
+  const findActiveOnceStmt = dbInstance.prepare(`
+    SELECT id FROM ai_stock_schedules
+    WHERE user_id = ? AND ticker = ? AND frequency = 'ONCE' AND model = ?
+      AND status IN ('PENDING', 'RETRY_WAIT')
+    ORDER BY id DESC LIMIT 1
+  `);
+  const rearmOnceStmt = dbInstance.prepare(`
+    UPDATE ai_stock_schedules
+    SET provider = ?, enabled = 1, status = 'PENDING', attempts = 0, last_error = NULL,
+        next_run_at = ?, updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `);
   const insStmt = dbInstance.prepare(`
     INSERT INTO ai_stock_schedules (
       user_id, ticker, frequency, run_hour, run_minute, day_of_week,
@@ -211,8 +223,19 @@ function createOrQueueStockSchedules({
       nextRunIso = slotDate.toISOString();
     }
 
-    const info = insStmt.run(userId, ticker, freq, h, m, dow, resolvedProvider, resolvedModel, maxAtt, nextRunIso);
-    const row = dbInstance.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(info.lastInsertRowid);
+    let rowId = null;
+    if (freq === 'ONCE') {
+      const existingOnce = findActiveOnceStmt.get(userId, ticker, resolvedModel);
+      if (existingOnce) {
+        rearmOnceStmt.run(resolvedProvider, nextRunIso, existingOnce.id);
+        rowId = existingOnce.id;
+      }
+    }
+    if (!rowId) {
+      const info = insStmt.run(userId, ticker, freq, h, m, dow, resolvedProvider, resolvedModel, maxAtt, nextRunIso);
+      rowId = info.lastInsertRowid;
+    }
+    const row = dbInstance.prepare('SELECT * FROM ai_stock_schedules WHERE id = ?').get(rowId);
     if (row) created.push(row);
   });
 
@@ -521,6 +544,7 @@ async function submitWatchlistBatchJob({
       ],
       temperature: 0.3
     };
+    if (orOpts.maxTokens) reqBody.max_tokens = orOpts.maxTokens;
     if (orOpts.reasoning) reqBody.reasoning = orOpts.reasoning;
     orRequests.push({ custom_id: customId, body: reqBody });
   }

@@ -140,9 +140,17 @@
                   <span class="font-bold text-gray-700 dark:text-gray-200">⏱️ Coda & Analisi Schedulate</span>
                   <span id="watchlistScheduleCountBadge" class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-gray-200 dark:bg-white/10 text-gray-700 dark:text-gray-200">0</span>
                 </div>
-                <button id="btnScheduleAllWatchlistQuick" type="button" class="text-[10px] font-mono font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer" title="Accoda tutte le azioni della watchlist in sequenza temporizzata">
-                  ⚡ Accoda Tutta la Watchlist
-                </button>
+                <div class="flex items-center flex-wrap gap-2 text-[10px] font-mono">
+                  <button id="btnScheduleAllWatchlistQuick" type="button" class="font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer" title="Accoda tutte le azioni della watchlist in sequenza temporizzata">
+                    ⚡ Accoda Watchlist
+                  </button>
+                  <button id="btnProcessDueSchedulesNow" type="button" class="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer" title="Avvia subito l'elaborazione dei job in coda e controlla eventuali Batch">
+                    ▶ Esegui Coda
+                  </button>
+                  <button id="btnClearCompletedSchedules" type="button" class="text-gray-500 dark:text-gray-400 hover:text-rose-500 hover:underline cursor-pointer" title="Pulisci dalla coda i job completati o falliti (i report in Storico restano salvati)">
+                    🧹 Pulisci
+                  </button>
+                </div>
               </div>
               <div id="watchlistSchedulesContainer" class="space-y-1.5 max-h-[180px] overflow-y-auto">
                 <div class="text-[11px] font-mono text-gray-400">Nessuna analisi schedulata al momento.</div>
@@ -185,28 +193,28 @@
             </div>
           </div>
 
-          <!-- Mini-Console Output Analisi IA (Scrollabile) -->
+          <!-- Mini-Console Stato Elaborazione AI (Solo stato, data/ora ed esito) -->
           <div id="aiExecutionConsole" class="hidden rounded-2xl overflow-hidden border border-emerald-500/35 bg-[#0d1117] text-slate-200 shadow-lg no-print">
             <div class="px-3.5 py-2 bg-[#161b22] border-b border-white/10 flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center space-x-2 min-w-0">
                 <span id="aiConsoleStatusDot" class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
-                <span id="aiConsoleTitle" class="text-[11px] font-mono font-bold text-emerald-300 truncate">🖥️ Mini-Console Output Analisi IA</span>
+                <span id="aiConsoleTitle" class="text-[11px] font-mono font-bold text-emerald-300 truncate">🖥️ Console Stato Elaborazione AI</span>
                 <span id="aiConsoleStatusBadge" class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">IN ESECUZIONE</span>
               </div>
               <div class="flex items-center space-x-1.5 shrink-0 font-mono text-[10px]">
-                <button id="btnCopyConsoleOutput" type="button" class="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-slate-300 transition cursor-pointer" title="Copia output dalla console">📋 Copia</button>
+                <button id="btnCopyConsoleOutput" type="button" class="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-slate-300 transition cursor-pointer" title="Copia log stato dalla console">📋 Copia</button>
                 <button id="btnClearConsole" type="button" class="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-slate-300 transition cursor-pointer" title="Pulisci console">🗑️ Pulisci</button>
-                <button id="btnCloseConsole" type="button" class="px-2 py-0.5 rounded bg-white/5 hover:bg-rose-500/25 text-slate-300 hover:text-rose-300 transition cursor-pointer" title="Chiudi mini-console">✕</button>
+                <button id="btnCloseConsole" type="button" class="px-2 py-0.5 rounded bg-white/5 hover:bg-rose-500/25 text-slate-300 hover:text-rose-300 transition cursor-pointer" title="Chiudi console">✕</button>
               </div>
             </div>
-            <div id="aiExecutionConsoleBody" class="max-h-[260px] overflow-y-auto p-3 font-mono text-[11px] leading-relaxed space-y-2">
+            <div id="aiExecutionConsoleBody" class="max-h-[200px] overflow-y-auto p-3 font-mono text-[11px] leading-relaxed space-y-1.5">
               <div id="aiConsoleLogLines" class="space-y-0.5 text-emerald-400/90"></div>
               <pre id="aiConsoleOutputText" class="hidden whitespace-pre-wrap break-words text-slate-100 bg-black/30 p-2.5 rounded-lg border border-white/10 text-[11px] leading-relaxed font-mono"></pre>
             </div>
           </div>
 
-          <!-- Chat Thread Stream -->
-          <div id="aiChatThread" class="space-y-4 max-h-[500px] overflow-y-auto p-4 rounded-2xl bg-gray-50/60 dark:bg-black/20 border border-gray-200/60 dark:border-white/5">
+          <!-- Chat Thread Stream (Portfolio mode only) -->
+          <div id="aiChatThread" data-ai-section="portfolio" class="space-y-4 max-h-[500px] overflow-y-auto p-4 rounded-2xl bg-gray-50/60 dark:bg-black/20 border border-gray-200/60 dark:border-white/5">
             <!-- Welcome Banner -->
             <div id="chatWelcomeBanner" class="p-4 rounded-xl bg-white dark:bg-[#18181b] border border-gray-200/60 dark:border-white/5 space-y-2 text-xs">
               <div class="flex items-center space-x-2 text-emerald-600 dark:text-emerald-400 font-bold">
@@ -219,8 +227,8 @@
             </div>
           </div>
 
-          <!-- Chat Input Area -->
-          <div class="space-y-2">
+          <!-- Chat Input Area (Portfolio mode only) -->
+          <div id="portfolioChatInputSection" data-ai-section="portfolio" class="space-y-2">
             <div class="relative flex flex-col gap-2 bg-white dark:bg-[#141416] p-3 rounded-2xl border border-gray-200 dark:border-white/10 focus-within:ring-2 focus-within:ring-emerald-500/50 focus-within:border-emerald-500 transition shadow-sm">
               <textarea id="aiPromptInput" rows="2" placeholder="Fai una domanda sul tuo portafoglio o seleziona un suggerimento in alto per visualizzarlo, modificarlo e salvarlo..."
                 class="w-full bg-transparent resize-none border-0 text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-0 px-2 py-1 leading-relaxed"></textarea>
@@ -677,7 +685,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261222_10"></script>
+  <script src="/ai_reports.js?v=20261223_01"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

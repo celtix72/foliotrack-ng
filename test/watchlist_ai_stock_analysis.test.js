@@ -493,7 +493,10 @@ Ottimi margini.
       'aiConsoleOutputText',
       'btnCopyConsoleOutput',
       'btnClearConsole',
-      'btnCloseConsole'
+      'btnCloseConsole',
+      'portfolioChatInputSection',
+      'btnProcessDueSchedulesNow',
+      'btnClearCompletedSchedules'
     ]) {
       assert.ok(deskHtml.includes(id), `Desktop ai_advisor.html missing ${id}`);
       assert.ok(mobHtml.includes(id), `Mobile ai_advisor_mobile.html missing ${id}`);
@@ -683,6 +686,80 @@ Ottimi margini.
       headers: { Authorization: `Bearer ${authToken}` }
     });
     assert.equal(delRes.status, 200);
+
+    // Verify ONCE deduplication re-arms existing pending schedule instead of duplicating
+    const dedup1 = createOrQueueStockSchedules({ dbInstance: db, userId: 1, tickers: ['AAPL'], frequency: 'ONCE', model: 'gemini-flash-latest', provider: 'gemini' });
+    const dedup2 = createOrQueueStockSchedules({ dbInstance: db, userId: 1, tickers: ['AAPL'], frequency: 'ONCE', model: 'gemini-flash-latest', provider: 'gemini' });
+    assert.equal(dedup1[0].id, dedup2[0].id);
+
+    // Verify GET schedules exposes batches, and DELETE /completed clears completed ONCE jobs only
+    const listAllRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const listAllData = await listAllRes.json();
+    assert.equal(listAllData.success, true);
+    assert.ok(Array.isArray(listAllData.batches));
+
+    const clearDoneRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules/completed`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const clearDoneData = await clearDoneRes.json();
+    assert.equal(clearDoneData.success, true);
+    assert.ok(clearDoneData.deletedSchedules >= 1);
+
+    // Verify Asset mode hides Gemini chat section (aiChatThread + portfolioChatInputSection) and console stays status-only
+    const vm = require('vm');
+    const aiJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'ai_reports.js'), 'utf8');
+    const makeNode = () => {
+      const classes = new Set();
+      return {
+        textContent: '',
+        innerHTML: '',
+        placeholder: '',
+        children: [],
+        appendChild(c) { this.children.push(c); },
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)),
+          contains: (c) => classes.has(c)
+        },
+        _classes: classes
+      };
+    };
+    const nodes = new Map([
+      ['aiChatThread', makeNode()],
+      ['portfolioChatInputSection', makeNode()],
+      ['aiExecutionConsole', makeNode()],
+      ['aiConsoleLogLines', makeNode()],
+      ['aiConsoleOutputText', makeNode()],
+      ['aiConsoleTitle', makeNode()],
+      ['aiConsoleStatusDot', makeNode()],
+      ['aiConsoleStatusBadge', makeNode()],
+      ['aiExecutionConsoleBody', makeNode()]
+    ]);
+    const sandbox = {
+      window: { location: { pathname: '/ai-advisor-asset', search: '' } },
+      document: {
+        addEventListener: () => {},
+        createElement: () => makeNode(),
+        getElementById: (id) => nodes.get(id) || null
+      },
+      console,
+      escapeHtml: (s) => String(s || ''),
+      URLSearchParams
+    };
+    vm.runInNewContext(aiJs, sandbox);
+    sandbox.window.AiReportsController.applyAiAdvisorSectionLayout('asset');
+    assert.equal(nodes.get('aiChatThread').classList.contains('hidden'), true);
+    assert.equal(nodes.get('portfolioChatInputSection').classList.contains('hidden'), true);
+
+    sandbox.window.AiReportsController.logAiConsole('Esito AAPL: COMPLETATA • Rating: BUY', 'success');
+    sandbox.window.AiReportsController.setAiConsoleOutput('# Full report should stay hidden', { status: 'done', badgeText: 'BUY' });
+    assert.equal(nodes.get('aiConsoleOutputText').classList.contains('hidden'), true);
+    assert.equal(nodes.get('aiConsoleOutputText').textContent, '');
+    assert.ok(nodes.get('aiConsoleLogLines').children[0].textContent.includes('COMPLETATA'));
   });
 
   test('Max 4 Stock Analysis LLMs configuration (AI & API Keys), /api/ai/models, validation & UI exposure', async () => {
@@ -961,9 +1038,133 @@ Ottimi margini.
       assert.deepEqual(sentPayloads[0].reasoning, { effort: 'medium' });
       assert.equal(sentPayloads[1].service_tier, undefined);
       assert.deepEqual(sentPayloads[1].reasoning, { effort: 'medium' });
+      assert.equal(sentPayloads[0].max_tokens, 10000);
+      assert.equal(buildOpenRouterRequestOptions({ maxTokens: 65536 }).maxTokens, 12000);
+
+      // Verify HTTP 402 credit cap retry lowers max_tokens smoothly
+      const payloads402 = [];
+      global.fetch = async (_url, opts) => {
+        const body = JSON.parse(opts.body);
+        payloads402.push(body);
+        if (body.max_tokens > 7000) {
+          return {
+            ok: false,
+            status: 402,
+            clone() { return this; },
+            text: async () => '{"error":{"message":"You requested up to 10000 tokens, but can only afford 6800."}}'
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({ model: body.model, choices: [{ message: { content: 'OK Budget' } }] })
+        };
+      };
+      const reply402 = await callOpenAiCompatibleChat({
+        provider: 'openrouter',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        apiKey: 'sk-or-v1-test',
+        model: 'anthropic/claude-sonnet-5.5',
+        messages: [{ role: 'user', content: 'test' }]
+      });
+      assert.equal(reply402.text, 'OK Budget');
+      assert.equal(payloads402.length, 2);
+      assert.equal(payloads402[0].max_tokens, 10000);
+      assert.equal(payloads402[1].max_tokens, 6650);
     } finally {
       global.fetch = origFetch;
     }
+  });
+
+  test('ADR / Dual-currency normalization converts financialCurrency (CNY/DKK) to trading currency or labels mixed accounting currency safely', () => {
+    const { normalizeAdrFinancialCurrencies } = require('../src/services/yahooFinance');
+
+    // Case 1: BABA (USD price/marketCap, CNY financial statements, FX = 0.14)
+    const babaRaw = {
+      ticker: 'BABA',
+      currency: 'USD',
+      financialCurrency: 'CNY',
+      currentPrice: 84.0,
+      trailingPE: 12.0,
+      marketCap: 200e9,
+      enterpriseValue: 180e9, // mixed/corrupted by Yahoo un-converted CNY cash/debt
+      totalRevenue: 980e9,
+      ebitda: 170e9,
+      netIncome: 110e9,
+      totalCash: 550e9,
+      totalDebt: 210e9,
+      freeCashflow: 140e9,
+      operatingCashflow: 180e9,
+      trailingEps: 7.0, // already in USD (84 / 12 = 7.0)
+      sharesOutstanding: 2.38e9,
+      latestQuarter: { quarter: '3Q2026', revenue: 240e9, earnings: 30e9, epsActual: 1.9, epsEstimate: 1.8 },
+      revenueHistory: [{ year: 2025, revenue: 940e9, earnings: 100e9, profitMargin: 10.6 }]
+    };
+
+    const babaNorm = normalizeAdrFinancialCurrencies(babaRaw, 0.14);
+    assert.equal(babaNorm.fxNormalized, true);
+    assert.equal(babaNorm.currency, 'USD');
+    assert.equal(babaNorm.financialCurrency, 'CNY');
+    assert.ok(Math.abs(babaNorm.totalRevenue - 137.2e9) < 1e6);
+    assert.ok(Math.abs(babaNorm.freeCashflow - 19.6e9) < 1e6);
+    assert.equal(babaNorm.trailingEps, 7.0, 'ADR USD EPS should not be double-converted');
+    // Recomputed coherent EV = 200B + (210B*0.14) - (550B*0.14) = 200B + 29.4B - 77B = 152.4B
+    assert.ok(Math.abs(babaNorm.enterpriseValue - 152.4e9) < 1e6);
+    assert.ok(Math.abs(babaNorm.priceToSales - 1.46) < 0.02);
+
+    const babaPrompt = buildWatchlistStockAnalysisPrompt({
+      ticker: 'BABA',
+      name: 'Alibaba Group Holding',
+      currency: 'USD',
+      sector: 'Consumer Cyclical',
+      industry: 'Internet Retail',
+      country: 'China',
+      equityCategory: 'VALUE',
+      equityCategorySource: 'AUTO',
+      fundamentals: babaNorm,
+      priceContext: { currentPrice: 84, previousClose: 83, dayChangePercent: 1.2 },
+      historicalPeriods: {},
+      quotesCount: 120
+    }).prompt;
+    assert.ok(babaPrompt.includes('Valuta Bilancio: CNY convertita in USD'));
+    assert.ok(babaPrompt.includes('137.20 B'));
+
+    // Case 2: NOV.DE offline without FX rate -> labels DKK explicitly instead of € and guards mixed ratios
+    const novMismatch = normalizeAdrFinancialCurrencies({
+      ticker: 'NOV.DE',
+      currency: 'EUR',
+      financialCurrency: 'DKK',
+      currentPrice: 80.0,
+      marketCap: 350e9,
+      enterpriseValue: 355e9,
+      totalRevenue: 290e9,
+      ebitda: 135e9,
+      netIncome: 95e9,
+      totalCash: 25e9,
+      totalDebt: 50e9,
+      freeCashflow: 75e9,
+      operatingCashflow: 110e9,
+      revenueHistory: [{ year: 2025, revenue: 290e9, earnings: 95e9, profitMargin: 32.7 }]
+    }, null);
+    assert.equal(novMismatch.fxNormalized, false);
+    assert.equal(novMismatch.currencyMismatchWarning, true);
+
+    const novPrompt = buildWatchlistStockAnalysisPrompt({
+      ticker: 'NOV.DE',
+      name: 'Novo Nordisk A/S',
+      currency: 'EUR',
+      sector: 'Healthcare',
+      industry: 'Drug Manufacturers - General',
+      country: 'Denmark',
+      equityCategory: 'GARP_QUALITY',
+      equityCategorySource: 'AUTO',
+      fundamentals: novMismatch,
+      priceContext: { currentPrice: 80, previousClose: 79, dayChangePercent: 1.26 },
+      historicalPeriods: {},
+      quotesCount: 120
+    }).prompt;
+    assert.ok(novPrompt.includes('DKK 290.00 B'));
+    assert.ok(novPrompt.includes('N/A (valuta mista EUR/DKK)'));
+    assert.ok(novPrompt.includes('Valuta Quotazione (EUR) ≠ Valuta Bilancio (DKK)'));
   });
 
   test('Multiple analyses per asset, clickable table headers (date/time + LLM), and OpenRouter Batch reservation -> completion lifecycle', async () => {

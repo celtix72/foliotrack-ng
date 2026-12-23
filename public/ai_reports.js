@@ -12,8 +12,8 @@
   let activeConsoleScheduleId = null;
 
   function resolveAiAdvisorSectionMode() {
-    const p = String(window.location.pathname || '').toLowerCase();
-    const params = new URLSearchParams(window.location.search || '');
+    const p = String(window?.location?.pathname || '').toLowerCase();
+    const params = new URLSearchParams(window?.location?.search || '');
     const qMode = String(params.get('section') || params.get('mode') || '').toLowerCase();
     if (p.startsWith('/ai-advisor-asset') || p.startsWith('/ai-advisor/asset') || qMode === 'asset') {
       return 'asset';
@@ -31,7 +31,9 @@
       'reportPortfolioSelect',
       'chatModelSelect',
       'btnSaveCustomPrompt',
-      'chatActivePortfolioLabel'
+      'chatActivePortfolioLabel',
+      'aiChatThread',
+      'portfolioChatInputSection'
     ];
     const assetOnlyIds = ['assetWatchlistPanelSection', 'stockAnalysesHistorySection'];
     portfolioOnlyIds.forEach(id => {
@@ -52,27 +54,22 @@
 
     const cardTitle = document.getElementById('aiCardTitle');
     const cardSub = document.getElementById('aiCardSubtitle');
-    if (cardTitle) cardTitle.textContent = isAsset ? 'Analisi & Approfondimento Titolo' : 'Chat & Prompt sul Portafoglio';
+    if (cardTitle) cardTitle.textContent = isAsset ? 'Analisi Titoli & Scheduler LLM' : 'Chat & Prompt sul Portafoglio';
     if (cardSub) {
       cardSub.textContent = isAsset
-        ? 'Prompt automatico per stile, esecuzione in console, coda schedulata e follow-up'
+        ? 'Prompt automatico per stile, console stato esecuzione e coda schedulata'
         : 'Domande personalizzate e report con contesto portafoglio in tempo reale';
     }
 
     const welcomeBanner = document.getElementById('chatWelcomeBanner');
-    if (welcomeBanner) {
-      welcomeBanner.innerHTML = isAsset
-        ? `<span class="font-bold text-emerald-600 dark:text-emerald-400 block">🔎 Analisi Titoli pronta</span>
-           <p class="text-gray-600 dark:text-gray-300 leading-relaxed">Seleziona un titolo dalla Watchlist sopra e clicca <strong>Analizza Titolo</strong> per vedere l'output nella mini-console e qui sotto, oppure usa l'input per domande di approfondimento.</p>`
-        : `<span class="font-bold text-emerald-600 dark:text-emerald-400 block">✦ AI Advisor Portafoglio pronto</span>
+    if (welcomeBanner && !isAsset) {
+      welcomeBanner.innerHTML = `<span class="font-bold text-emerald-600 dark:text-emerald-400 block">✦ AI Advisor Portafoglio pronto</span>
            <p class="text-gray-600 dark:text-gray-300 leading-relaxed">Seleziona un suggerimento rapido o scrivi una domanda: i dati del portafoglio (pesi %, liquidità, P&amp;L e settori) vengono allegati automaticamente.</p>`;
     }
 
     const promptInput = document.getElementById('aiPromptInput');
-    if (promptInput) {
-      promptInput.placeholder = isAsset
-        ? 'Fai una domanda di approfondimento sul titolo analizzato...'
-        : 'Fai una domanda sul tuo portafoglio o seleziona un suggerimento in alto...';
+    if (promptInput && !isAsset) {
+      promptInput.placeholder = 'Fai una domanda sul tuo portafoglio o seleziona un suggerimento in alto...';
     }
 
     return mode;
@@ -129,13 +126,24 @@
     updateConsoleStatusBadge(status, badgeText);
   }
 
+  function formatConsoleTimestamp() {
+    return new Date().toLocaleString('it-IT', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    });
+  }
+
   function logAiConsole(message, level = 'info') {
     const logsEl = document.getElementById('aiConsoleLogLines');
     const bodyEl = document.getElementById('aiExecutionConsoleBody');
     document.getElementById('aiExecutionConsole')?.classList.remove('hidden');
     if (!logsEl) return;
 
-    const ts = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const ts = formatConsoleTimestamp();
     const row = document.createElement('div');
     const clsMap = {
       step: 'text-cyan-300',
@@ -147,10 +155,11 @@
     row.className = clsMap[level] || clsMap.info;
     row.textContent = `[${ts}] ${prefixMap[level] || '•'} ${message}`;
     logsEl.appendChild(row);
+    lastConsoleRawOutput = Array.from(logsEl.children).map(el => el.textContent).join('\n');
     if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
   }
 
-  function setAiConsoleOutput(outputText, { status = 'done', badgeText = null, title = null } = {}) {
+  function setAiConsoleOutput(outputText, { status = 'done', badgeText = null, title = null, statusOnly = null } = {}) {
     const outEl = document.getElementById('aiConsoleOutputText');
     const bodyEl = document.getElementById('aiExecutionConsoleBody');
     const titleEl = document.getElementById('aiConsoleTitle');
@@ -158,12 +167,24 @@
     if (title && titleEl) titleEl.textContent = title;
     updateConsoleStatusBadge(status, badgeText);
 
-    const text = String(outputText || '').trim();
-    lastConsoleRawOutput = text;
     clearAiConsoleThinking();
-    if (outEl) {
-      outEl.textContent = text;
-      outEl.classList.toggle('hidden', !text);
+    const isStatusOnly = statusOnly !== null ? Boolean(statusOnly) : true;
+    if (isStatusOnly) {
+      if (outEl) {
+        outEl.textContent = '';
+        outEl.classList.add('hidden');
+      }
+      const logsEl = document.getElementById('aiConsoleLogLines');
+      if (logsEl) {
+        lastConsoleRawOutput = Array.from(logsEl.children).map(el => el.textContent).join('\n');
+      }
+    } else {
+      const text = String(outputText || '').trim();
+      lastConsoleRawOutput = text;
+      if (outEl) {
+        outEl.textContent = text;
+        outEl.classList.toggle('hidden', !text);
+      }
     }
     if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
   }
@@ -1509,18 +1530,22 @@
       if (!res.ok || !data.success || !data.response) {
         activeLiveStockAnalyses.delete(liveResId);
         renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
-        logAiConsole(data.error || `Operazione non riuscita su ${ticker}`, 'error');
-        updateConsoleStatusBadge('error');
-        appendModelMessage(`⚠️ **Errore analisi ${escapeHtml(ticker)}:**\n\n${data.error || 'Operazione non riuscita.'}`, { model: 'Errore' });
+        logAiConsole(`Esito ${ticker}: ERRORE — ${data.error || 'Operazione non riuscita.'}`, 'error');
+        updateConsoleStatusBadge('error', 'ERRORE');
+        if (resolveAiAdvisorSectionMode() !== 'asset') {
+          appendModelMessage(`⚠️ **Errore analisi ${escapeHtml(ticker)}:**\n\n${data.error || 'Operazione non riuscita.'}`, { model: 'Errore' });
+        }
         return;
       }
 
       updateLiveReservationProgress(liveResId, 100, 'Analisi completata — salvataggio...');
-      logAiConsole(`Analisi ${ticker} completata (${data.styleLabel || data.equityCategory || ''})${data.verdict ? ` — Rating: ${data.verdict}` : ''}`, 'success');
-      setAiConsoleOutput(data.response, {
+      const usedModel = data.model || selectedLlm.model;
+      logAiConsole(`Esito ${ticker}: COMPLETATA (${usedModel})${data.verdict ? ` • Rating: ${data.verdict}` : ''} — Clicca la tabella nello Storico per il dettaglio.`, 'success');
+      setAiConsoleOutput('', {
         status: 'done',
+        statusOnly: true,
         badgeText: data.verdict || 'COMPLETATA',
-        title: `🖥️ Analisi AI Titolo • ${ticker} (${data.model || selectedLlm.model})`
+        title: `🖥️ Stato Elaborazione AI • ${ticker} (${usedModel})`
       });
 
       if (data.prompt) {
@@ -1539,13 +1564,15 @@
         updateWatchlistStyleBadgeForTicker(ticker);
       }
 
-      appendModelMessage(data.response, {
-        model: `${data.model || selectedLlm.model} • ${ticker} (${data.styleLabel || data.equityCategory})`,
-        verdict: data.verdict || null,
-        verdictSummary: data.verdictSummary || null
-      });
-      chatHistory.push({ role: 'user', content: `Analisi titolo ${ticker} (${data.styleLabel || data.equityCategory})` });
-      chatHistory.push({ role: 'model', content: data.response });
+      if (resolveAiAdvisorSectionMode() !== 'asset') {
+        appendModelMessage(data.response, {
+          model: `${usedModel} • ${ticker} (${data.styleLabel || data.equityCategory})`,
+          verdict: data.verdict || null,
+          verdictSummary: data.verdictSummary || null
+        });
+        chatHistory.push({ role: 'user', content: `Analisi titolo ${ticker} (${data.styleLabel || data.equityCategory})` });
+        chatHistory.push({ role: 'model', content: data.response });
+      }
 
       activeLiveStockAnalyses.delete(liveResId);
       loadSavedReportsCount();
@@ -1600,20 +1627,45 @@
     return 'Coda (Una tantum)';
   }
 
-  function renderWatchlistSchedules(schedules = []) {
+  function renderWatchlistSchedules(schedules = [], batches = []) {
     const container = document.getElementById('watchlistSchedulesContainer');
     const countBadge = document.getElementById('watchlistScheduleCountBadge');
-    if (countBadge) countBadge.textContent = String(schedules.length);
+    const totalCount = (schedules?.length || 0) + (batches?.length || 0);
+    if (countBadge) countBadge.textContent = String(totalCount);
     if (!container) return;
 
-    if (!schedules || schedules.length === 0) {
-      container.innerHTML = '<div class="text-[11px] font-mono text-gray-400">Nessuna analisi schedulata. Usa "Schedula / Coda" per eseguire in background senza limiti di tempo o errori.</div>';
+    if (totalCount === 0) {
+      container.innerHTML = '<div class="text-[11px] font-mono text-gray-400">Nessuna analisi schedulata. Usa "Schedula / Coda" per eseguire in background o in Batch.</div>';
       return;
     }
 
-    container.innerHTML = schedules.map(s => {
+    const batchRowsHtml = (batches || []).map(b => {
+      const dtStr = formatReportDate(b.completed_at || b.updated_at || b.created_at);
+      const isDone = b.status === 'COMPLETED';
+      const isFail = ['FAILED', 'EXPIRED', 'CANCELLED'].includes(b.status);
+      const cls = isDone
+        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-500/30'
+        : (isFail
+          ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-500/30'
+          : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30');
+      return `
+        <div class="p-2 rounded-xl bg-amber-50/40 dark:bg-amber-950/15 border border-amber-500/25 flex items-center justify-between gap-2 text-[11px] font-mono">
+          <div class="min-w-0 flex-1 space-y-0.5">
+            <div class="flex items-center flex-wrap gap-1.5">
+              <strong>📦 BATCH #${b.id} (${b.request_count || 0} titoli)</strong>
+              <span class="px-1.5 py-0.5 rounded text-[9px] font-bold border ${cls}">${escapeHtml(b.status)}</span>
+              <span class="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[9px]">🤖 ${escapeHtml(b.model || '-')}</span>
+              <span class="text-[10px] text-gray-400">📅 ${escapeHtml(dtStr)}</span>
+            </div>
+            ${b.last_error ? `<div class="text-[10px] text-rose-500 truncate">⚠️ ${escapeHtml(b.last_error)}</div>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const schedRowsHtml = (schedules || []).map(s => {
       const st = SCHEDULE_STATUS_META[s.status] || SCHEDULE_STATUS_META.PENDING;
-      const nextTime = s.next_run_at ? formatReportDate(s.next_run_at) : '-';
+      const runTime = s.last_run_at ? formatReportDate(s.last_run_at) : (s.next_run_at ? formatReportDate(s.next_run_at) : '-');
       const errNote = s.last_error ? `<div class="text-[10px] font-mono text-rose-500 truncate" title="${escapeHtml(s.last_error)}">⚠️ ${escapeHtml(s.last_error)}</div>` : '';
 
       return `
@@ -1625,7 +1677,7 @@
               ${s.last_verdict ? getVerdictBadge(s.last_verdict) : ''}
               <span class="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[9px]">🤖 ${escapeHtml(s.model || DEDICATED_STOCK_MODEL)}</span>
               <span class="text-[10px] text-gray-400">${formatScheduleFrequency(s)}</span>
-              ${s.status !== 'COMPLETED' ? `<span class="text-[10px] text-gray-400">• Prossima: ${nextTime}</span>` : ''}
+              <span class="text-[10px] text-gray-400">• ${s.last_run_at ? `Esito: ${runTime}` : `Prossima: ${runTime}`}</span>
             </div>
             ${errNote}
           </div>
@@ -1638,6 +1690,8 @@
         </div>
       `;
     }).join('');
+
+    container.innerHTML = batchRowsHtml + schedRowsHtml;
 
     container.querySelectorAll('.btn-sched-open').forEach(b => {
       b.addEventListener('click', () => openAiReportViewer(b.getAttribute('data-report-id')));
@@ -1660,40 +1714,37 @@
       const data = await res.json();
       if (!data.success || !Array.isArray(data.schedules)) return [];
 
-      renderWatchlistSchedules(data.schedules);
+      const batches = Array.isArray(data.batches) ? data.batches : [];
+      renderWatchlistSchedules(data.schedules, batches);
 
       // Refresh archived stock analyses automatically when a queued/scheduled run completes
-      const completedSig = data.schedules.map(s => `${s.id}:${s.status}:${s.last_report_id || ''}`).join('|');
+      const completedSig = data.schedules.map(s => `${s.id}:${s.status}:${s.last_report_id || ''}`).join('|')
+        + '||' + batches.map(b => `${b.id}:${b.status}`).join('|');
       if (lastScheduleCompletedSnapshot && lastScheduleCompletedSnapshot !== completedSig) {
         if (typeof loadStockAnalysesHistory === 'function') loadStockAnalysesHistory();
         loadSavedReportsCount();
         if (activeConsoleScheduleId !== null) {
           const watched = data.schedules.find(s => Number(s.id) === Number(activeConsoleScheduleId));
           if (watched && watched.status === 'COMPLETED' && watched.last_report_id) {
-            fetch(`/api/ai/reports/${watched.last_report_id}`)
-              .then(r => r.json())
-              .then(rData => {
-                if (rData?.success && rData.report?.content) {
-                  logAiConsole(`Analisi ${watched.ticker} completata (${watched.last_verdict || '-'})`, 'success');
-                  setAiConsoleOutput(rData.report.content, {
-                    status: 'done',
-                    badgeText: watched.last_verdict || 'COMPLETATA',
-                    title: `🖥️ Coda Schedulatore AI • ${watched.ticker}`
-                  });
-                }
-              })
-              .catch(() => {});
+            logAiConsole(`Esito ${watched.ticker}: COMPLETATA (${watched.model || '-'}) • Rating: ${watched.last_verdict || '-'} — Clicca la tabella nello Storico per il dettaglio.`, 'success');
+            setAiConsoleOutput('', {
+              status: 'done',
+              statusOnly: true,
+              badgeText: watched.last_verdict || 'COMPLETATA',
+              title: `🖥️ Stato Coda AI • ${watched.ticker}`
+            });
             activeConsoleScheduleId = null;
           } else if (watched && watched.status === 'FAILED') {
-            logAiConsole(watched.last_error || `Errore esecuzione ${watched.ticker}`, 'error');
-            updateConsoleStatusBadge('error');
+            logAiConsole(`Esito ${watched.ticker}: ERRORE — ${watched.last_error || 'Esecuzione fallita'}`, 'error');
+            updateConsoleStatusBadge('error', 'ERRORE');
             activeConsoleScheduleId = null;
           }
         }
       }
       lastScheduleCompletedSnapshot = completedSig;
 
-      const hasActiveQueue = data.schedules.some(s => s.enabled && ['PENDING', 'RUNNING', 'RETRY_WAIT'].includes(s.status) && (s.frequency === 'ONCE' || s.status === 'RUNNING'));
+      const hasActiveQueue = data.schedules.some(s => s.enabled && ['PENDING', 'RUNNING', 'RETRY_WAIT'].includes(s.status) && (s.frequency === 'ONCE' || s.status === 'RUNNING'))
+        || batches.some(b => ['SUBMITTED', 'VALIDATING', 'IN_PROGRESS'].includes(b.status));
       clearTimeout(watchlistSchedulePollTimer);
       if (hasActiveQueue) {
         watchlistSchedulePollTimer = setTimeout(() => loadWatchlistSchedules(), 8000);
@@ -1749,7 +1800,49 @@
         ? `✓ Inviata richiesta Batch OpenRouter (${data.count} titoli) — tabelle prenotate nello storico.`
         : `✓ Prenotate ${data.count} analisi con ${data.model || selectedLlm.model}.`;
       showPromptFeedback(modeMsg);
+      openAiConsole({
+        title: `🖥️ Stato Coda Schedulatore AI`,
+        status: 'running',
+        badgeText: data.executionMode === 'OPENROUTER_BATCH' ? 'BATCH' : 'IN CODA',
+        clearLogs: false
+      });
+      logAiConsole(`${modeMsg} (LLM: ${data.model || selectedLlm.model})`, 'step');
       await Promise.all([loadWatchlistSchedules(), loadStockAnalysesHistory()]);
+    } catch (err) {
+      logAiConsole(`Errore schedulazione: ${err.message}`, 'error');
+      updateConsoleStatusBadge('error', 'ERRORE');
+      showPromptFeedback(err.message, true);
+    }
+  }
+
+  async function processDueSchedulesNow() {
+    openAiConsole({
+      title: `🖥️ Stato Coda Schedulatore AI`,
+      status: 'running',
+      badgeText: 'AVVIO CODA',
+      clearLogs: false
+    });
+    logAiConsole('Avvio elaborazione coda schedulata e verifica Batch attivi...', 'step');
+    try {
+      const res = await fetch('/api/ai/watchlist-schedules/process-due', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Errore avvio coda.');
+      logAiConsole(data.message || 'Coda avviata.', 'success');
+      updateConsoleStatusBadge(data.queuedCount > 0 ? 'running' : 'done', data.queuedCount > 0 ? 'IN CORSO' : 'AGGIORNATA');
+      await Promise.all([loadWatchlistSchedules(), loadStockAnalysesHistory()]);
+    } catch (err) {
+      logAiConsole(`Errore avvio coda: ${err.message}`, 'error');
+      updateConsoleStatusBadge('error', 'ERRORE');
+    }
+  }
+
+  async function clearCompletedSchedules() {
+    try {
+      const res = await fetch('/api/ai/watchlist-schedules/completed', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Errore pulizia coda.');
+      logAiConsole(`Pulizia coda completata (${data.deletedSchedules || 0} job, ${data.deletedBatches || 0} batch rimossi dalla lista).`, 'info');
+      await loadWatchlistSchedules();
     } catch (err) {
       showPromptFeedback(err.message, true);
     }
@@ -1852,6 +1945,8 @@
     document.getElementById('btnScheduleAllWatchlistQuick')?.addEventListener('click', () => {
       submitWatchlistSchedule({ scope: 'ALL_WATCHLIST', frequency: 'ONCE' });
     });
+    document.getElementById('btnProcessDueSchedulesNow')?.addEventListener('click', processDueSchedulesNow);
+    document.getElementById('btnClearCompletedSchedules')?.addEventListener('click', clearCompletedSchedules);
   }
 
   function getReportTypeBadge(type, title) {
@@ -2329,7 +2424,7 @@
             <span class="text-gray-700 dark:text-gray-200 font-semibold whitespace-nowrap" title="${escapeHtml(fullDt)}">${escapeHtml(shortDt)}</span>
             <div class="flex items-center space-x-1 shrink-0">
               ${getCompactVerdictBadge(r.verdict)}
-              <button type="button" class="btn-recall-stock-analysis p-0.5 rounded hover:bg-violet-100 dark:hover:bg-violet-950/50 text-violet-600 dark:text-violet-300 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Richiama in chat">💬</button>
+              ${resolveAiAdvisorSectionMode() !== 'asset' ? `<button type="button" class="btn-recall-stock-analysis p-0.5 rounded hover:bg-violet-100 dark:hover:bg-violet-950/50 text-violet-600 dark:text-violet-300 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Richiama in chat">💬</button>` : ''}
               <button type="button" class="btn-delete-stock-analysis p-0.5 rounded hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-500 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">🗑️</button>
             </div>
           </div>
@@ -3402,6 +3497,8 @@
     loadWatchlistSchedules,
     submitWatchlistSchedule,
     runWatchlistScheduleNow,
+    processDueSchedulesNow,
+    clearCompletedSchedules,
     getVerdictBadge,
     getCompactVerdictBadge,
     formatCompactStockDate,

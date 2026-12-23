@@ -276,8 +276,8 @@ async function runScheduledTick() {
   try {
     const aiQueueRes = await processDueStockAiSchedules({
       dbInstance: getDb(),
-      maxJobsPerTick: 2,
-      minGapMs: 15000
+      maxJobsPerTick: 4,
+      minGapMs: 8000
     });
     if (aiQueueRes.processed > 0) {
       const okCount = aiQueueRes.results.filter(r => r.success).length;

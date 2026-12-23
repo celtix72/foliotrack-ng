@@ -1168,11 +1168,14 @@ LINEE GUIDA PER LE RISPOSTE:
  * without sacrificing Sensitivity Matrix math accuracy, and uses `service_tier: "flex"`
  * for asynchronous/scheduled jobs (normalizing `:batch` suffixes for sync completions).
  */
+const DEFAULT_OPENROUTER_MAX_TOKENS = 10000;
+
 function buildOpenRouterRequestOptions({
   model,
   reasoningEffort = 'medium',
   serviceTier = null,
-  isAsyncSchedule = false
+  isAsyncSchedule = false,
+  maxTokens = DEFAULT_OPENROUTER_MAX_TOKENS
 } = {}) {
   let cleanModel = String(model || 'deepseek/deepseek-chat').trim();
   let effectiveTier = serviceTier ? String(serviceTier).trim().toLowerCase() : (isAsyncSchedule ? 'flex' : null);
@@ -1181,16 +1184,22 @@ function buildOpenRouterRequestOptions({
     if (!effectiveTier) effectiveTier = 'flex';
   }
   const effort = reasoningEffort ? String(reasoningEffort).trim().toLowerCase() : 'medium';
+  const rawMax = Number(maxTokens);
+  const clampedMaxTokens = (isFinite(rawMax) && rawMax > 0)
+    ? Math.min(12000, Math.max(1024, Math.round(rawMax)))
+    : DEFAULT_OPENROUTER_MAX_TOKENS;
   return {
     model: cleanModel,
     reasoning: effort ? { effort } : null,
-    serviceTier: effectiveTier || null
+    serviceTier: effectiveTier || null,
+    maxTokens: clampedMaxTokens
   };
 }
 
 /**
  * Shared OpenAI-compatible / OpenRouter chat completions client with safe fallback
- * when upstream endpoints reject optional tuning flags (`service_tier`, `reasoning`, `response_format`).
+ * when upstream endpoints reject optional tuning flags (`service_tier`, `reasoning`, `response_format`)
+ * or return HTTP 402 due to overly high `max_tokens` credit pre-authorization.
  */
 async function callOpenAiCompatibleChat({
   provider = 'openai',
@@ -1203,7 +1212,8 @@ async function callOpenAiCompatibleChat({
   responseFormat = null,
   reasoningEffort = 'medium',
   serviceTier = null,
-  isAsyncSchedule = false
+  isAsyncSchedule = false,
+  maxTokens = DEFAULT_OPENROUTER_MAX_TOKENS
 }) {
   const cleanProvider = String(provider || 'openai').trim().toLowerCase();
   const headers = {
@@ -1216,14 +1226,15 @@ async function callOpenAiCompatibleChat({
   }
 
   const orOpts = cleanProvider === 'openrouter'
-    ? buildOpenRouterRequestOptions({ model, reasoningEffort, serviceTier, isAsyncSchedule })
-    : { model, reasoning: null, serviceTier: null };
+    ? buildOpenRouterRequestOptions({ model, reasoningEffort, serviceTier, isAsyncSchedule, maxTokens })
+    : { model, reasoning: null, serviceTier: null, maxTokens: null };
 
   const payload = {
     model: orOpts.model,
     messages,
     temperature
   };
+  if (orOpts.maxTokens) payload.max_tokens = orOpts.maxTokens;
   if (responseFormat) payload.response_format = responseFormat;
   if (orOpts.reasoning) payload.reasoning = orOpts.reasoning;
   if (orOpts.serviceTier) payload.service_tier = orOpts.serviceTier;
@@ -1237,9 +1248,21 @@ async function callOpenAiCompatibleChat({
 
   let res = await sendReq(payload);
 
-  // Graceful fallback cascade if OpenRouter/upstream rejects optional cost/format fields
+  // Graceful fallback cascade if OpenRouter/upstream rejects optional cost/format fields or 402 credit cap
   if (!res.ok && cleanProvider === 'openrouter') {
-    if (payload.service_tier && [400, 404, 422, 429, 503].includes(res.status)) {
+    if (res.status === 402) {
+      const err402Text = await res.clone().text().catch(() => '');
+      const affordMatch = err402Text.match(/can only afford\s+(\d+)/i);
+      const affordable = affordMatch ? Number(affordMatch[1]) : null;
+      const nextMax = (affordable && isFinite(affordable) && affordable >= 2500)
+        ? Math.min(payload.max_tokens || 10000, Math.max(2048, affordable - 150))
+        : (payload.max_tokens > 8192 ? 8192 : null);
+      if (nextMax && nextMax < (payload.max_tokens || 65536)) {
+        payload.max_tokens = nextMax;
+        res = await sendReq(payload);
+      }
+    }
+    if (!res.ok && payload.service_tier && [400, 404, 422, 429, 503].includes(res.status)) {
       delete payload.service_tier;
       res = await sendReq(payload);
     }
@@ -1455,5 +1478,6 @@ module.exports = {
   analyzeWatchlistStockWithAi,
   buildOpenRouterRequestOptions,
   callOpenAiCompatibleChat,
+  DEFAULT_OPENROUTER_MAX_TOKENS,
   fetchGeminiSupportedModels
 };

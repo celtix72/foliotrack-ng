@@ -5,6 +5,217 @@ const yahooFinance = typeof YahooFinance === 'function'
   ? new YahooFinance({ suppressNotices: ['yahooSurvey'], validation: { logErrors: false } })
   : YahooFinance;
 
+const fxRateCache = new Map();
+const FX_CACHE_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * Fetches live spot FX conversion factor (`1 unit of fromCurrency` -> `toCurrency`),
+ * handling GBp/GBX pence and caching results in memory for 1 hour.
+ */
+async function getFxConversionRate(fromCurrency, toCurrency) {
+  const rawFrom = String(fromCurrency || '').trim();
+  const rawTo = String(toCurrency || '').trim();
+  if (!rawFrom || !rawTo) return null;
+
+  let scale = 1;
+  let fromUpper = rawFrom.toUpperCase();
+  if (rawFrom === 'GBp' || rawFrom === 'GBX') {
+    fromUpper = 'GBP';
+    scale *= 0.01;
+  }
+  let toUpper = rawTo.toUpperCase();
+  if (rawTo === 'GBp' || rawTo === 'GBX') {
+    toUpper = 'GBP';
+    scale *= 100;
+  }
+
+  if (fromUpper === toUpper) return scale;
+
+  const cacheKey = `${fromUpper}->${toUpper}`;
+  const cached = fxRateCache.get(cacheKey);
+  if (cached && (Date.now() - cached.ts) < FX_CACHE_TTL_MS) {
+    return cached.rate * scale;
+  }
+
+  const fetchPair = async (pair) => {
+    try {
+      const q = await yahooFinance.quote(pair, {}, { validateResult: false });
+      const px = Number(q?.regularMarketPrice || q?.bid || q?.ask);
+      return (isFinite(px) && px > 0) ? px : null;
+    } catch {
+      return null;
+    }
+  };
+
+  let rate = await fetchPair(`${fromUpper}${toUpper}=X`);
+  if (!rate) {
+    const inv = await fetchPair(`${toUpper}${fromUpper}=X`);
+    if (inv && inv > 0) rate = 1 / inv;
+  }
+  if (!rate && fromUpper !== 'USD' && toUpper !== 'USD') {
+    const r1 = await fetchPair(`${fromUpper}USD=X`);
+    const r2 = await fetchPair(`USD${toUpper}=X`);
+    if (r1 && r2) rate = r1 * r2;
+  }
+
+  if (rate && isFinite(rate) && rate > 0) {
+    if (fxRateCache.size > 100) fxRateCache.clear();
+    fxRateCache.set(cacheKey, { rate, ts: Date.now() });
+    return rate * scale;
+  }
+  return null;
+}
+
+/**
+ * Normalizes ADR / cross-listed fundamentals when Yahoo Finance reports price/MarketCap in `currency`
+ * (e.g. USD for BABA/JD/TSM or EUR for NOV.DE) while financial statements are in `financialCurrency`
+ * (e.g. CNY, TWD, DKK). Converts accounting figures and recomputes EV, P/S, EV/EBITDA, EV/Revenue
+ * in `tradingCurrency`, or flags `currencyMismatchWarning` if no FX rate is available.
+ */
+function normalizeAdrFinancialCurrencies(fundamentals, fxRate = null) {
+  if (!fundamentals || typeof fundamentals !== 'object') return fundamentals;
+  const tradingCur = String(fundamentals.currency || '').trim().toUpperCase();
+  const finCur = String(fundamentals.financialCurrency || tradingCur || '').trim().toUpperCase();
+  if (!tradingCur || !finCur || tradingCur === finCur) {
+    return {
+      ...fundamentals,
+      currency: tradingCur || finCur || null,
+      financialCurrency: finCur || tradingCur || null,
+      fxNormalized: false,
+      fxRateToTradingCurrency: 1,
+      currencyMismatchWarning: false
+    };
+  }
+
+  const rate = Number(fxRate);
+  if (!isFinite(rate) || rate <= 0) {
+    return {
+      ...fundamentals,
+      currency: tradingCur,
+      financialCurrency: finCur,
+      fxNormalized: false,
+      fxRateToTradingCurrency: null,
+      currencyMismatchWarning: true
+    };
+  }
+
+  const mul = (v) => (v !== null && v !== undefined && isFinite(Number(v))) ? Number(v) * rate : v;
+  const curPrice = Number(fundamentals.currentPrice) > 0 ? Number(fundamentals.currentPrice) : null;
+  const shares = Number(fundamentals.sharesOutstanding) > 0 ? Number(fundamentals.sharesOutstanding) : null;
+
+  const convertedRevenue = mul(fundamentals.totalRevenue);
+  const convertedGrossProfit = mul(fundamentals.grossProfits);
+  const convertedEbitda = mul(fundamentals.ebitda);
+  const convertedNetIncome = mul(fundamentals.netIncome);
+  const convertedCash = mul(fundamentals.totalCash);
+  const convertedDebt = mul(fundamentals.totalDebt);
+  const convertedFcf = mul(fundamentals.freeCashflow);
+  const convertedOcf = mul(fundamentals.operatingCashflow);
+  const convertedCapex = mul(fundamentals.capitalExpenditures);
+  const convertedOpInc = mul(fundamentals.operatingIncome);
+  const convertedIntExp = mul(fundamentals.interestExpense);
+  const convertedRevPerShare = mul(fundamentals.revenuePerShare);
+
+  // Yahoo often returns ADR trailingEps/forwardEps ALREADY in USD while local listings/some feeds keep financialCurrency.
+  // Verify against implied (currentPrice / PE) or (convertedNetIncome / sharesOutstanding) before converting EPS.
+  const maybeConvertEps = (epsVal, peRatio) => {
+    const raw = Number(epsVal);
+    if (epsVal === null || epsVal === undefined || !isFinite(raw) || raw === 0) return epsVal;
+    let refEps = (curPrice && peRatio && Number(peRatio) > 0) ? (curPrice / Number(peRatio)) : null;
+    if (!refEps && convertedNetIncome && shares) {
+      refEps = convertedNetIncome / shares;
+    }
+    if (refEps && isFinite(refEps) && refEps !== 0) {
+      const diffAsIs = Math.abs(raw - refEps) / Math.abs(refEps);
+      const diffConv = Math.abs((raw * rate) - refEps) / Math.abs(refEps);
+      return diffConv < diffAsIs ? Number((raw * rate).toFixed(4)) : raw;
+    }
+    return raw;
+  };
+
+  const trailingEps = maybeConvertEps(fundamentals.trailingEps, fundamentals.trailingPE);
+  const forwardEps = maybeConvertEps(fundamentals.forwardEps, fundamentals.forwardPE);
+
+  let latestQuarter = fundamentals.latestQuarter ? { ...fundamentals.latestQuarter } : null;
+  if (latestQuarter) {
+    latestQuarter.revenue = mul(latestQuarter.revenue);
+    latestQuarter.earnings = mul(latestQuarter.earnings);
+    // Quarterly EPS in ADRs can also be in trading or reporting currency; check scale against annual EPS
+    const annRef = trailingEps || ((convertedNetIncome && shares) ? (convertedNetIncome / shares) : null);
+    if (annRef && latestQuarter.epsActual !== null && latestQuarter.epsActual !== undefined) {
+      const qRaw = Number(latestQuarter.epsActual);
+      const qAsIsRatio = Math.abs(qRaw * 4 - annRef) / Math.max(0.01, Math.abs(annRef));
+      const qConvRatio = Math.abs((qRaw * rate) * 4 - annRef) / Math.max(0.01, Math.abs(annRef));
+      if (qConvRatio < qAsIsRatio) {
+        latestQuarter.epsActual = Number((qRaw * rate).toFixed(4));
+        if (latestQuarter.epsEstimate !== null && latestQuarter.epsEstimate !== undefined) {
+          latestQuarter.epsEstimate = Number((Number(latestQuarter.epsEstimate) * rate).toFixed(4));
+        }
+        if (latestQuarter.epsDifference !== null && latestQuarter.epsDifference !== undefined) {
+          latestQuarter.epsDifference = Number((Number(latestQuarter.epsDifference) * rate).toFixed(4));
+        }
+      }
+    }
+  }
+
+  const revenueHistory = Array.isArray(fundamentals.revenueHistory)
+    ? fundamentals.revenueHistory.map(row => ({
+        ...row,
+        revenue: mul(row.revenue),
+        earnings: mul(row.earnings)
+      }))
+    : fundamentals.revenueHistory;
+
+  const mcap = Number(fundamentals.marketCap) > 0 ? Number(fundamentals.marketCap) : null;
+  let enterpriseValue = fundamentals.enterpriseValue ? Number(fundamentals.enterpriseValue) : null;
+  if (mcap && convertedDebt !== null && convertedDebt !== undefined && convertedCash !== null && convertedCash !== undefined) {
+    const normalizedEv = mcap + Number(convertedDebt) - Number(convertedCash);
+    if (!enterpriseValue || (normalizedEv > 0 && Math.abs(enterpriseValue - normalizedEv) / normalizedEv > 0.05)) {
+      enterpriseValue = Math.round(normalizedEv);
+    }
+  }
+
+  const priceToSales = (mcap && convertedRevenue > 0)
+    ? Number((mcap / convertedRevenue).toFixed(2))
+    : fundamentals.priceToSales;
+  const enterpriseToRevenue = (enterpriseValue > 0 && convertedRevenue > 0)
+    ? Number((enterpriseValue / convertedRevenue).toFixed(2))
+    : fundamentals.enterpriseToRevenue;
+  const enterpriseToEbitda = (enterpriseValue > 0 && convertedEbitda > 0)
+    ? Number((enterpriseValue / convertedEbitda).toFixed(2))
+    : fundamentals.enterpriseToEbitda;
+
+  return {
+    ...fundamentals,
+    currency: tradingCur,
+    financialCurrency: finCur,
+    fxRateToTradingCurrency: Number(rate.toFixed(6)),
+    fxNormalized: true,
+    currencyMismatchWarning: false,
+    marketCap: mcap || fundamentals.marketCap,
+    enterpriseValue,
+    priceToSales,
+    enterpriseToRevenue,
+    enterpriseToEbitda,
+    totalRevenue: convertedRevenue,
+    revenuePerShare: convertedRevPerShare,
+    grossProfits: convertedGrossProfit,
+    ebitda: convertedEbitda,
+    netIncome: convertedNetIncome,
+    trailingEps,
+    forwardEps,
+    totalCash: convertedCash,
+    totalDebt: convertedDebt,
+    freeCashflow: convertedFcf,
+    operatingCashflow: convertedOcf,
+    capitalExpenditures: convertedCapex,
+    operatingIncome: convertedOpInc,
+    interestExpense: convertedIntExp,
+    latestQuarter,
+    revenueHistory
+  };
+}
+
 function toIsoDateStr(value) {
   if (!value) return null;
   try {
@@ -437,6 +648,11 @@ async function getFundamentals(symbol) {
       // Graceful fallback if chart is not available
     }
 
+    const tradingCurrency = String(pr.currency || sd.currency || fd.financialCurrency || '').trim().toUpperCase() || null;
+    const financialCurrency = String(fd.financialCurrency || tradingCurrency || '').trim().toUpperCase() || null;
+    const needsFxConversion = Boolean(tradingCurrency && financialCurrency && tradingCurrency !== financialCurrency);
+    const fxRate = needsFxConversion ? await getFxConversionRate(financialCurrency, tradingCurrency) : 1;
+
     const peHistory = [];
     const shares = ks.sharesOutstanding || null;
     yearlyFin.forEach(y => {
@@ -446,15 +662,18 @@ async function getFundamentals(symbol) {
       }) || chartQuotes.find(q => new Date(q.date).getFullYear() === y.date);
 
       if (match && typeof match.close === 'number' && isFinite(match.close) && shares && y.earnings && y.earnings > 0) {
-        const eps = y.earnings / shares;
-        if (eps > 0) {
-          const pe = Number((match.close / eps).toFixed(1));
-          peHistory.push({
-            year: String(y.date),
-            price: Number(match.close.toFixed(2)),
-            eps: Number(eps.toFixed(2)),
-            pe
-          });
+        const adjEarnings = (needsFxConversion && fxRate > 0) ? (y.earnings * fxRate) : y.earnings;
+        if (!needsFxConversion || (fxRate > 0)) {
+          const eps = adjEarnings / shares;
+          if (eps > 0) {
+            const pe = Number((match.close / eps).toFixed(1));
+            peHistory.push({
+              year: String(y.date),
+              price: Number(match.close.toFixed(2)),
+              eps: Number(eps.toFixed(2)),
+              pe
+            });
+          }
         }
       }
     });
@@ -495,10 +714,11 @@ async function getFundamentals(symbol) {
       } catch {}
     }
 
-    return {
+    const rawResult = {
       ticker: cleanSymbol,
       companyName: pr.longName || pr.shortName || ap.longName || ap.shortName || cleanSymbol,
-      currency: pr.currency || sd.currency || fd.financialCurrency || null,
+      currency: tradingCurrency,
+      financialCurrency,
       sector: ap.sector || 'N/D',
       industry: ap.industry || 'N/D',
       country: ap.country || 'N/D',
@@ -569,6 +789,8 @@ async function getFundamentals(symbol) {
       revenueHistory,
       peHistory
     };
+
+    return normalizeAdrFinancialCurrencies(rawResult, fxRate);
   } catch (err) {
     console.warn(`[YahooFinance Fundamentals Error] Symbol "${cleanSymbol}":`, err.message);
     return null;
@@ -941,6 +1163,8 @@ module.exports = {
   getQuote,
   getHistorical,
   getFundamentals,
+  getFxConversionRate,
+  normalizeAdrFinancialCurrencies,
   fetchFinvizPeg,
   calculateSanitizedDividendYield,
   normalizeGicsSector,

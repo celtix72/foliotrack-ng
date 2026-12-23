@@ -862,12 +862,21 @@ router.get('/watchlist-schedules', (req, res) => {
         s.id DESC
     `).all(req.user.id);
 
+    const batches = db.prepare(`
+      SELECT id, provider, model, external_batch_id, status, request_count, last_error, created_at, completed_at, updated_at
+      FROM ai_batch_jobs
+      WHERE user_id = ?
+      ORDER BY id DESC
+      LIMIT 10
+    `).all(req.user.id);
+
     const configuredLlms = getConfiguredStockAnalysisLlms(db, req.user.id);
     return res.json({
       success: true,
       model: configuredLlms[0]?.model || STOCK_ANALYSIS_MODEL,
       stockAnalysisLlms: configuredLlms,
-      schedules: rows
+      schedules: rows,
+      batches
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
@@ -992,6 +1001,73 @@ router.post('/watchlist-batches/poll', async (req, res) => {
   try {
     const result = await pollPendingBatchJobs({ dbInstance: db, userId: req.user.id });
     return res.json({ success: true, ...result });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/watchlist-schedules/process-due
+ * Manually triggers processing of all due queued stock schedules and polls active batches.
+ */
+router.post('/watchlist-schedules/process-due', async (req, res) => {
+  try {
+    const nowIso = new Date().toISOString();
+    const duePending = db.prepare(`
+      SELECT id FROM ai_stock_schedules
+      WHERE user_id = ? AND enabled = 1 AND status IN ('PENDING', 'RETRY_WAIT')
+        AND (batch_job_id IS NULL OR batch_job_id = 0)
+    `).all(req.user.id);
+
+    // Ensure user-requested immediate flush makes ONCE items due immediately
+    if (duePending.length > 0) {
+      db.prepare(`
+        UPDATE ai_stock_schedules
+        SET next_run_at = ?, updated_at = datetime('now', 'localtime')
+        WHERE user_id = ? AND enabled = 1 AND status IN ('PENDING', 'RETRY_WAIT') AND frequency = 'ONCE' AND next_run_at > ?
+      `).run(nowIso, req.user.id, nowIso);
+    }
+
+    setImmediate(() => {
+      processDueStockAiSchedules({
+        dbInstance: db,
+        maxJobsPerTick: Math.max(4, duePending.length || 4),
+        minGapMs: 8000
+      }).catch(err => console.warn('[AI Schedule ProcessDue Error]:', err.message));
+      pollPendingBatchJobs({ dbInstance: db, userId: req.user.id }).catch(() => {});
+    });
+
+    return res.json({
+      success: true,
+      queuedCount: duePending.length,
+      message: duePending.length > 0
+        ? `Elaborazione coda avviata (${duePending.length} job in esecuzione).`
+        : 'Verifica stato Batch avviata (nessun job in coda).'
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * DELETE /api/ai/watchlist-schedules/completed
+ * Clears completed/failed one-shot schedules from the queue strip (preserving archived reports & recurring schedules).
+ */
+router.delete('/watchlist-schedules/completed', (req, res) => {
+  try {
+    const info = db.prepare(`
+      DELETE FROM ai_stock_schedules
+      WHERE user_id = ? AND frequency = 'ONCE' AND status IN ('COMPLETED', 'FAILED')
+    `).run(req.user.id);
+    const batchInfo = db.prepare(`
+      DELETE FROM ai_batch_jobs
+      WHERE user_id = ? AND status IN ('COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED')
+    `).run(req.user.id);
+    return res.json({
+      success: true,
+      deletedSchedules: info.changes || 0,
+      deletedBatches: batchInfo.changes || 0
+    });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }

@@ -618,6 +618,25 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
     } catch {}
   }
 
+  // Normalize ADR / dual-currency fundamentals if cached without FX conversion (e.g. BABA USD/CNY, NOV.DE EUR/DKK)
+  if (fundamentals && fundamentals.financialCurrency && fundamentals.currency &&
+      String(fundamentals.financialCurrency).toUpperCase() !== String(fundamentals.currency).toUpperCase() &&
+      !fundamentals.fxNormalized && yahooFinance?.normalizeAdrFinancialCurrencies) {
+    let fxRate = null;
+    if (!skipLive && yahooFinance?.getFxConversionRate) {
+      try {
+        fxRate = await yahooFinance.getFxConversionRate(fundamentals.financialCurrency, fundamentals.currency);
+      } catch {}
+    }
+    fundamentals = yahooFinance.normalizeAdrFinancialCurrencies(fundamentals, fxRate);
+    if (fundamentals.fxNormalized && cachedFundRow) {
+      try {
+        dbInstance.prepare(`UPDATE analysis_fundamentals_cache SET data = ?, updatedAt = datetime('now') WHERE ticker = ?`)
+          .run(JSON.stringify(fundamentals), cleanTicker);
+      } catch {}
+    }
+  }
+
   // Historical quotes from asset_quotes (fetch 5Y if sparse & live allowed)
   let quotes = dbInstance.prepare(`
     SELECT date, close, volume
@@ -823,7 +842,9 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
   };
 }
 
-function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines }) {
+function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, revHistLines }) {
+  const effectiveAcctCur = acctCur || cur;
+  const effectiveAcctSym = acctSym || (effectiveAcctCur === 'USD' ? '$' : (effectiveAcctCur === 'EUR' ? '€' : effectiveAcctCur));
   const todayStr = pc.quoteDate || new Date().toISOString().split('T')[0];
   let classNote = ctx.equityCategorySource === 'MANUAL'
     ? 'Manuale utente'
@@ -834,18 +855,30 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
     classNote += ' — ⚠️ REIT: verifica FFO/AFFO';
   }
 
+  const finCur = f?.financialCurrency ? String(f.financialCurrency).trim().toUpperCase() : cur;
+  let currencyContextNote = '';
+  if (f?.fxNormalized && finCur && finCur !== cur && f?.fxRateToTradingCurrency) {
+    currencyContextNote = ` | Valuta Bilancio: ${finCur} convertita in ${cur} (FX ${f.fxRateToTradingCurrency})`;
+  } else if (hasCurrencyMismatch) {
+    currencyContextNote = ` | ⚠️ Valuta Quotazione (${cur}) ≠ Valuta Bilancio (${finCur}) — voci contabili in ${finCur}`;
+  }
+
   const stopLossStr = (w && w.stopLoss) ? `${sym} ${fmtNum(w.stopLoss)}` : 'N/D';
   const takeProfitStr = (w && w.takeProfit) ? `${sym} ${fmtNum(w.takeProfit)}` : 'N/D';
   const alertStr = (w && w.alertType && w.alertPrice) ? `${w.alertType} @ ${sym} ${fmtNum(w.alertPrice)}` : 'Nessuno';
   const watchlistNotesLine = (w && w.notes) ? `\n- Note Tesi Utente: "${w.notes}"` : '';
 
-  const evFcfRatio = (f.enterpriseValue && f.freeCashflow)
-    ? (Number(f.freeCashflow) > 0 ? `${fmtNum(Number(f.enterpriseValue) / Number(f.freeCashflow), 2)}x` : 'N/A (FCF negativo)')
-    : 'N/D';
+  const evFcfRatio = hasCurrencyMismatch
+    ? `N/A (valuta mista ${cur}/${effectiveAcctCur})`
+    : ((f.enterpriseValue && f.freeCashflow)
+      ? (Number(f.freeCashflow) > 0 ? `${fmtNum(Number(f.enterpriseValue) / Number(f.freeCashflow), 2)}x` : 'N/A (FCF negativo)')
+      : 'N/D');
 
-  const pFcfRatio = (f.marketCap && f.freeCashflow)
-    ? (Number(f.freeCashflow) > 0 ? `${fmtNum(Number(f.marketCap) / Number(f.freeCashflow), 2)}x` : 'N/A (FCF negativo)')
-    : 'N/D';
+  const pFcfRatio = hasCurrencyMismatch
+    ? `N/A (valuta mista ${cur}/${effectiveAcctCur})`
+    : ((f.marketCap && f.freeCashflow)
+      ? (Number(f.freeCashflow) > 0 ? `${fmtNum(Number(f.marketCap) / Number(f.freeCashflow), 2)}x` : 'N/A (FCF negativo)')
+      : 'N/D');
 
   const fcfMarginVal = (f.freeCashflow !== null && f.freeCashflow !== undefined && Number(f.totalRevenue) > 0)
     ? fmtRatioPct(Number(f.freeCashflow) / Number(f.totalRevenue))
@@ -876,7 +909,7 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
     ? (Number(f.totalDebt) - Number(f.totalCash))
     : null;
   const netDebtStr = netDebtVal !== null
-    ? `${fmtBigMoney(netDebtVal, cur)} (${netDebtVal < 0 ? 'Cassa Netta' : 'Debito Netto'})`
+    ? `${fmtBigMoney(netDebtVal, effectiveAcctCur)} (${netDebtVal < 0 ? 'Cassa Netta' : 'Debito Netto'})`
     : 'N/D';
 
   const derivedCapex = (f.capitalExpenditures !== null && f.capitalExpenditures !== undefined)
@@ -886,8 +919,8 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
       : null);
   const capexStr = derivedCapex !== null
     ? (f.capitalExpenditures !== null && f.capitalExpenditures !== undefined
-      ? fmtBigMoney(derivedCapex, cur)
-      : `${fmtBigMoney(derivedCapex, cur)} (stim. OCF-FCF)`)
+      ? fmtBigMoney(derivedCapex, effectiveAcctCur)
+      : `${fmtBigMoney(derivedCapex, effectiveAcctCur)} (stim. OCF-FCF)`)
     : 'N/D';
 
   let fcfConversionStr = 'N/D';
@@ -907,9 +940,11 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
     ? String(f.inventoryTrend)
     : 'N/D (verificare su 10-Q/10-K)';
 
-  const fcfYieldStr = (f.freeCashflow !== null && f.freeCashflow !== undefined && Number(f.marketCap) > 0)
-    ? `${fmtNum((Number(f.freeCashflow) / Number(f.marketCap)) * 100, 2)}%`
-    : 'N/D';
+  const fcfYieldStr = hasCurrencyMismatch
+    ? `N/A (valuta mista ${cur}/${effectiveAcctCur})`
+    : ((f.freeCashflow !== null && f.freeCashflow !== undefined && Number(f.marketCap) > 0)
+      ? `${fmtNum((Number(f.freeCashflow) / Number(f.marketCap)) * 100, 2)}%`
+      : 'N/D');
 
   const netDebtEbitdaStr = (netDebtVal !== null && f.ebitda !== null && f.ebitda !== undefined)
     ? (Number(f.ebitda) > 0 ? `${fmtNum(netDebtVal / Number(f.ebitda), 2)}x` : 'N/A (EBITDA <= 0)')
@@ -962,6 +997,9 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
   return {
     todayStr,
     classNote,
+    currencyContextNote,
+    effectiveAcctCur,
+    effectiveAcctSym,
     stopLossStr,
     takeProfitStr,
     alertStr,
@@ -995,8 +1033,9 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, sym, w, revHistLines 
 }
 
 function buildGrowthWatchlistPrompt(ctx, base) {
-  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
+  const ac = acctCur || cur;
   const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
 
   return `### RUOLO SPECIALISTICO (Azionario Growth)
@@ -1017,19 +1056,19 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GR
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
 
 #### 2. FONDAMENTALI & CONSENSO
-- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}
 - Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
 - Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'}) | P/S = ${fmtNum(f.priceToSales, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/FCF = ${s.evFcfRatio}
 - Crescita & Redditività (TTM): Ricavi YoY = ${s.revGrowthYoY} | Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | FCF Margin = ${s.fcfMarginVal} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
-- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
-- Bilancio, Cassa & Diluizione: Cassa = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio, Cassa & Diluizione: Cassa = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
 - Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'})
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
 - Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
 - EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
-- Ricavi & Margini Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Ricavi & Margini Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, ac) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, ac) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, ac) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
 - Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
 - Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
 
@@ -1102,8 +1141,9 @@ ${s.annualSeriesTable}
 }
 
 function buildCyclicalWatchlistPrompt(ctx, base) {
-  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
+  const ac = acctCur || cur;
 
   const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
   const grossMarginQ = (qp && qp.grossMargin !== null && qp.grossMargin !== undefined)
@@ -1130,19 +1170,19 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **CI
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
 
 #### 2. FONDAMENTALI, QUALITÀ CASSA & CONSENSO
-- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}
 - Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
 - Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'}) | P/B = ${fmtNum(f.priceToBook, 2)}x | P/S = ${fmtNum(f.priceToSales, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x | P/FCF = ${s.pFcfRatio}
 - Margini & Ritorni (TTM): Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROA = ${fmtRatioPct(f.returnOnAssets)}
-- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
-- Bilancio, Cassa & Ciclo Capitale Circolante: Cassa = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN (Debito - Cassa) = ${s.netDebtStr} | Debt/Equity Ratio = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr}) | Inventari YoY / DIO = ${s.inventoryTrendStr}
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio, Cassa & Ciclo Capitale Circolante: Cassa = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN (Debito - Cassa) = ${s.netDebtStr} | Debt/Equity Ratio = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr}) | Inventari YoY / DIO = ${s.inventoryTrendStr}
 - Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'})
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
 - Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
 - EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
-- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Gross Margin Q = ${grossMarginQ} | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, ac) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, ac) : 'N/D'}) | Gross Margin Q = ${grossMarginQ} | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, ac) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
 - Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
 - Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
 
@@ -1215,8 +1255,9 @@ ${s.annualSeriesTable}
 }
 
 function buildFinancialServicesWatchlistPrompt(ctx, base) {
-  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
+  const ac = acctCur || cur;
 
   const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
 
@@ -1238,11 +1279,11 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **FI
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
 
 #### 2. FONDAMENTALI FINANZIARI, REMUNERAZIONE & CONSENSO
-- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}
 - Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}**
 - Multipli Pertinenti: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | Price/Book (P/B) = ${fmtNum(f.priceToBook, 2)}x | Price/TBV = ${s.ptbvStr} | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'})
 - Redditività & Efficienza (TTM): ROE = ${fmtRatioPct(f.returnOnEquity)} | RoTE = ${s.roteStr} | ROA = ${fmtRatioPct(f.returnOnAssets)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)}
-- Conto Economico (TTM): Ricavi / Margine di Intermediazione = ${fmtBigMoney(f.totalRevenue, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Conto Economico (TTM): Ricavi / Margine di Intermediazione = ${fmtBigMoney(f.totalRevenue, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
 - KPI Regolamentari & Qualità Attivo *(se disponibili)*: CET1 / Solvency II = ${s.capitalRatioStr} | Cost/Income o Combined Ratio = ${s.efficiencyRatioStr} | NPL Ratio / Costo del Rischio = ${s.creditQualityStr}
 - Remunerazione Azionisti & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout Ratio: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Media Yield 5Y: ${s.yield5yStr}) | Var. Azioni Diluite YoY (Buyback) = ${s.shareDilutionVal} | Beta = ${fmtNum(beta, 2)}
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
@@ -1250,7 +1291,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **FI
 #### 3. ULTIMA TRIMESTRALE
 - Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
 - EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
-- Risultati Q: Ricavi / Margine Int. Q = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Risultati Q: Ricavi / Margine Int. Q = ${qp ? fmtBigMoney(qp.revenue, ac) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, ac) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, ac) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
 - Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
 - Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
 
@@ -1319,8 +1360,9 @@ ${s.annualSeriesTable}
 }
 
 function buildValueWatchlistPrompt(ctx, base) {
-  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
+  const ac = acctCur || cur;
 
   const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
 
@@ -1342,19 +1384,19 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **VA
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
 
 #### 2. FONDAMENTALI, FLUSSI DI CASSA & CONSENSO
-- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}
 - Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
 - Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'}) | P/B = ${fmtNum(f.priceToBook, 2)}x | P/S = ${fmtNum(f.priceToSales, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x | P/FCF = ${s.pFcfRatio} | FCF Yield = ${s.fcfYieldStr}
 - Margini & Ritorni (TTM): Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
-- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
-- Bilancio & Cassa: Cassa Totale = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr})
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio & Cassa: Cassa Totale = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr})
 - Dividendi, Buyback & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout su EPS: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Payout su FCF: ${s.payoutFcfStr} | Media Yield 5Y: ${s.yield5yStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal} | Beta = ${fmtNum(beta, 2)}
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
 - Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
 - EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
-- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, ac) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, ac) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, ac) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
 - Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
 - Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
 
@@ -1426,8 +1468,9 @@ ${s.annualSeriesTable}
 }
 
 function buildDefensiveWatchlistPrompt(ctx, base) {
-  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
+  const ac = acctCur || cur;
 
   const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
 
@@ -1450,19 +1493,19 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **DI
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
 
 #### 2. FONDAMENTALI DIFENSIVI, DEBITO, DIVIDENDO & CONSENSO
-- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}
 - Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
 - Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | P/FCF = ${s.pFcfRatio} | FCF Yield = ${s.fcfYieldStr} | P/B = ${fmtNum(f.priceToBook, 2)}x | P/S = ${fmtNum(f.priceToSales, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'})
 - Margini & Qualità (TTM): Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
-- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
-- Bilancio, Leva & Copertura: Cassa Totale = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Interest Coverage = ${s.interestCoverageStr} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr})
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio, Leva & Copertura: Cassa Totale = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Interest Coverage = ${s.interestCoverageStr} | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr})
 - Dividendo & Profilo Difensivo: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout su EPS: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Payout su FCF: ${s.payoutFcfStr} | Media Yield 5Y: ${s.yield5yStr} | CAGR Dividendo 5Y: ${s.divGrowth5yStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal} | **Beta = ${fmtNum(beta, 2)}**
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
 - Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
 - EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
-- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, ac) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, ac) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, ac) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
 - Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
 - Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
 
@@ -1540,8 +1583,9 @@ ${s.annualSeriesTable}
 }
 
 function buildGarpQualityWatchlistPrompt(ctx, base) {
-  const { f, pc, qp, cur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
+  const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
+  const ac = acctCur || cur;
 
   const pubDate = qp ? (qp.reportedDate || qp.periodEndDate || 'N/D') : 'N/D';
 
@@ -1563,19 +1607,19 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GA
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
 
 #### 2. FONDAMENTALI QUALITY, CAPITAL ALLOCATION & CONSENSO
-- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**
+- Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}
 - Dimensione: Market Cap = **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value = **${fmtBigMoney(f.enterpriseValue, cur)}**
 - Multipli: P/E Trailing = ${fmtNum(peTrail, 2)}x | P/E Forward = ${fmtNum(peFwd, 2)}x | PEG = ${fmtNum(f.pegRatio, 2)}x (${f.pegSource || 'N/D'}) | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x | P/FCF = ${s.pFcfRatio} | FCF Yield = ${s.fcfYieldStr} | P/B = ${fmtNum(f.priceToBook, 2)}x
 - Crescita & Qualità del Moat (TTM): Ricavi YoY = ${s.revGrowthYoY} | Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | FCF Margin = ${s.fcfMarginVal} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
-- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
-- Bilancio, Cassa & Diluizione/Buyback: Cassa Totale = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, cur)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, cur)} (FCF Conversion: ${s.fcfConversionStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
+- Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
+- Bilancio, Cassa & Diluizione/Buyback: Cassa Totale = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
 - Remunerazione & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Media Yield 5Y: ${s.yield5yStr}) | Beta = ${fmtNum(beta, 2)}
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
 - Periodo: **${qp ? (qp.quarter || 'N/D') : 'N/D'}** (Chiusura contabile: ${qp ? (qp.periodEndDate || 'N/D') : 'N/D'} | Pubblicazione: ${pubDate})
 - EPS Q: Effettivo = ${qp && qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'} vs Stimato = ${qp && qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} (Sorpresa: ${qp ? fmtPct(qp.surprisePercent) : 'N/D'})
-- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, cur) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, cur) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, cur) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
+- Risultati Q: Ricavi = ${qp ? fmtBigMoney(qp.revenue, ac) : 'N/D'} (Run-rate annualizzato: ${s.runRateRev ? fmtBigMoney(s.runRateRev, ac) : 'N/D'}) | Utile Netto Q = ${qp ? fmtBigMoney(qp.earnings, ac) : 'N/D'} | Profit Margin Q = ${qp && qp.profitMargin !== null && qp.profitMargin !== undefined ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}
 - Reazione Post-Trimestrale: Prezzo al ${qp ? (qp.priceDateUsed || pubDate) : 'N/D'} = ${qp && qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Oggi = ${sym} ${fmtNum(pc.currentPrice)} (Var.: ${qp ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'} | vs Pre-trimestrale: ${qp ? fmtPct(qp.preToNowPct) : 'N/D'})
 - Prossima Trimestrale attesa: ${qp && qp.nextEarningsDate ? qp.nextEarningsDate : 'N/D'}
 
@@ -1667,6 +1711,10 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
   const pc = ctx.priceContext || {};
   const cur = ctx.currency || 'USD';
   const sym = cur === 'USD' ? '$' : (cur === 'EUR' ? '€' : cur);
+  const finCur = f.financialCurrency ? String(f.financialCurrency).trim().toUpperCase() : cur;
+  const hasCurrencyMismatch = Boolean(finCur && cur && finCur !== cur && !f.fxNormalized);
+  const acctCur = hasCurrencyMismatch ? finCur : cur;
+  const acctSym = acctCur === 'USD' ? '$' : (acctCur === 'EUR' ? '€' : acctCur);
   const w = ctx.watchlist;
 
   const peTrail = f.trailingPE ?? ctx.asset?.pe ?? null;
@@ -1705,11 +1753,11 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
     : null;
 
   const fundamentalsBlock = [
-    `- Profilo & Dimensione: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}** | Market Cap: **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value: ${fmtBigMoney(f.enterpriseValue, cur)}`,
+    `- Profilo & Dimensione: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${f.fxNormalized && finCur !== cur ? ` | Bilancio ${finCur} convertito in ${cur} (FX ${f.fxRateToTradingCurrency})` : (hasCurrencyMismatch ? ` | ⚠️ Valuta Quotazione (${cur}) ≠ Bilancio (${finCur})` : '')} | Market Cap: **${fmtBigMoney(f.marketCap, cur)}** | Enterprise Value: ${fmtBigMoney(f.enterpriseValue, cur)}`,
     `- Multipli di Valutazione: P/E Trailing = **${fmtNum(peTrail, 2)}x** | P/E Forward = **${fmtNum(peFwd, 2)}x** | PEG Ratio = **${fmtNum(f.pegRatio, 2)}x**${f.pegSource ? ` (${f.pegSource})` : ''} | Price/Book = ${fmtNum(f.priceToBook, 2)}x | Price/Sales = ${fmtNum(f.priceToSales, 2)}x | EV/EBITDA = ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Revenue = ${fmtNum(f.enterpriseToRevenue, 2)}x`,
     `- Redditività & Margini: Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROA = ${fmtRatioPct(f.returnOnAssets)}`,
-    `- Conto Economico & EPS: Ricavi TTM = ${fmtBigMoney(f.totalRevenue, cur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, cur)} | EBITDA = ${fmtBigMoney(f.ebitda, cur)} | Utile Netto = ${fmtBigMoney(f.netIncome, cur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}`,
-    `- Bilancio & Flussi di Cassa: Cassa Totale = ${fmtBigMoney(f.totalCash, cur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, cur)} | Posizione Finanziaria Netta = ${netCash !== null ? fmtBigMoney(netCash, cur) : 'N/D'} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Operating Cash Flow = ${fmtBigMoney(f.operatingCashflow, cur)} | Free Cash Flow = **${fmtBigMoney(f.freeCashflow, cur)}**`,
+    `- Conto Economico & EPS: Ricavi TTM = ${fmtBigMoney(f.totalRevenue, acctCur)} | Gross Profit = ${fmtBigMoney(f.grossProfits, acctCur)} | EBITDA = ${fmtBigMoney(f.ebitda, acctCur)} | Utile Netto = ${fmtBigMoney(f.netIncome, acctCur)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}`,
+    `- Bilancio & Flussi di Cassa: Cassa Totale = ${fmtBigMoney(f.totalCash, acctCur)} | Debito Totale = ${fmtBigMoney(f.totalDebt, acctCur)} | Posizione Finanziaria Netta = ${netCash !== null ? fmtBigMoney(netCash, acctCur) : 'N/D'} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Operating Cash Flow = ${fmtBigMoney(f.operatingCashflow, acctCur)} | Free Cash Flow = **${fmtBigMoney(f.freeCashflow, acctCur)}**`,
     `- Dividendi & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout Ratio: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Media Yield 5Y: ${f.fiveYearAvgDividendYield ? `${fmtNum(f.fiveYearAvgDividendYield, 2)}%` : 'N/D'}) | **Beta = ${fmtNum(beta, 2)}**`,
     `- Consenso Analisti: Raccomandazione = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Price Medio = ${pc.targetMeanPrice ? `**${sym} ${fmtNum(pc.targetMeanPrice)}** (Upside implicito: ${fmtPct(pc.upsideToMeanTargetPct)})` : 'N/D'} | Range Target: ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} - ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}`
   ].join('\n');
@@ -1721,7 +1769,7 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
     ? [
         `- Trimestre di riferimento: **${qp.quarter || 'N/D'}**${qp.periodEndDate ? ` (Chiusura periodo contabile: ${qp.periodEndDate})` : ''}${qp.reportedDate ? ` | Pubblicazione: **${qp.reportedDate}**` : ''} — *(Nota FY vs CY: verifica l'eventuale sfasamento tra Anno Fiscale aziendale e Anno Solare delle serie annuali in Sez. 4)*`,
         `- EPS Trimestrale: Effettivo = **${qp.epsActual !== null ? `${sym} ${fmtNum(qp.epsActual, 3)}` : 'N/D'}** vs Stimato = ${qp.epsEstimate !== null ? `${sym} ${fmtNum(qp.epsEstimate, 3)}` : 'N/D'} | Sorpresa EPS = **${fmtPct(qp.surprisePercent)}**`,
-        `- Risultati Trimestrali: Ricavi Q = ${fmtBigMoney(qp.revenue, cur)}${runRateRev ? ` (Run-rate annualizzato ~${fmtBigMoney(runRateRev, cur)})` : ''} | Utili Q = ${fmtBigMoney(qp.earnings, cur)} | Profit Margin Q = ${qp.profitMargin !== null ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}`,
+        `- Risultati Trimestrali: Ricavi Q = ${fmtBigMoney(qp.revenue, acctCur)}${runRateRev ? ` (Run-rate annualizzato ~${fmtBigMoney(runRateRev, acctCur)})` : ''} | Utili Q = ${fmtBigMoney(qp.earnings, acctCur)} | Profit Margin Q = ${qp.profitMargin !== null ? `${fmtNum(qp.profitMargin, 2)}%` : 'N/D'}`,
         `- Andamento Titolo post-trimestrale: Prezzo alla data trimestrale (${qp.priceDateUsed || 'N/D'}) = ${qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} -> Prezzo odierno = ${sym} ${fmtNum(pc.currentPrice)} | **Variazione dal rilascio ad oggi: ${fmtPct(qp.changeSinceQuarterPct)}**${qp.preReportPrice ? ` (Pre-trimestrale ${qp.preReportDate}: ${sym} ${fmtNum(qp.preReportPrice)} -> oggi: ${fmtPct(qp.preToNowPct)})` : ''}`,
         qp.nextEarningsDate ? `- Prossima Trimestrale attesa: ${qp.nextEarningsDate}` : null
       ].filter(Boolean).join('\n')
@@ -1729,7 +1777,7 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
 
   // 4. Storico dati degli ultimi anni (Bilanci 5Y + Quotazioni 1W..5Y + Chiusure annuali)
   const revHistLines = (Array.isArray(f.revenueHistory) && f.revenueHistory.length > 0)
-    ? f.revenueHistory.map(r => `  | ${r.year} | ${fmtBigMoney(r.revenue, cur)} | ${fmtBigMoney(r.earnings, cur)} | ${r.profitMargin !== null && r.profitMargin !== undefined ? `${fmtNum(r.profitMargin, 2)}%` : 'N/D'} |`).join('\n')
+    ? f.revenueHistory.map(r => `  | ${r.year} | ${fmtBigMoney(r.revenue, acctCur)} | ${fmtBigMoney(r.earnings, acctCur)} | ${r.profitMargin !== null && r.profitMargin !== undefined ? `${fmtNum(r.profitMargin, 2)}%` : 'N/D'} |`).join('\n')
     : '  | - | Storico ricavi annuali non disponibile | - | - |';
 
   const peHistLines = (Array.isArray(f.peHistory) && f.peHistory.length > 0)
@@ -1754,7 +1802,7 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
   const dedicatedBuilder = DEDICATED_STYLE_PROMPT_BUILDERS[cat];
   if (dedicatedBuilder) {
     return {
-      prompt: dedicatedBuilder(ctx, { f, pc, qp, cur, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines }),
+      prompt: dedicatedBuilder(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines }),
       ticker: ctx.ticker,
       name: ctx.name,
       currency: cur,
