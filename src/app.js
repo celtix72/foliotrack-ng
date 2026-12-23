@@ -196,7 +196,7 @@ app.get(['/reports', '/report'], requireViewAuth, (req, res) => {
   serveWithSidebar(req, res, 'reports');
 });
 
-app.get(['/ai-advisor', '/ai-advisor-asset', '/ai-advisor/asset', '/goals'], requireViewAuth, (req, res) => {
+app.get(['/ai-advisor', '/ai-advisor-asset', '/ai-advisor/asset', '/ai-advisor-openrouter', '/ai-advisor/openrouter', '/goals'], requireViewAuth, (req, res) => {
   serveWithSidebar(req, res, 'ai_advisor');
 });
 

@@ -15,6 +15,9 @@
     const p = String(window?.location?.pathname || '').toLowerCase();
     const params = new URLSearchParams(window?.location?.search || '');
     const qMode = String(params.get('section') || params.get('mode') || '').toLowerCase();
+    if (p.startsWith('/ai-advisor-openrouter') || p.startsWith('/ai-advisor/openrouter') || qMode === 'openrouter') {
+      return 'openrouter';
+    }
     if (p.startsWith('/ai-advisor-asset') || p.startsWith('/ai-advisor/asset') || qMode === 'asset') {
       return 'asset';
     }
@@ -24,6 +27,7 @@
   function applyAiAdvisorSectionLayout(forcedMode = null) {
     const mode = forcedMode || resolveAiAdvisorSectionMode();
     const isAsset = mode === 'asset';
+    const isOpenRouter = mode === 'openrouter';
 
     const portfolioOnlyIds = [
       'portfolioPromptChipsSection',
@@ -36,14 +40,21 @@
       'aiChatThread',
       'portfolioChatInputSection'
     ];
-    const assetOnlyIds = ['assetWatchlistPanelSection', 'batchScheduledAssetsSection', 'openrouterMonitorSection', 'stockAnalysesHistorySection'];
+    const assetOnlyIds = ['assetWatchlistPanelSection', 'batchScheduledAssetsSection', 'stockAnalysesHistorySection'];
+    const primaryCard = document.getElementById('aiInteractivePrimaryCard');
+    if (primaryCard) {
+      primaryCard.classList.toggle('hidden', isOpenRouter);
+      if (primaryCard.style) primaryCard.style.display = isOpenRouter ? 'none' : '';
+    }
+
     portfolioOnlyIds.forEach(id => {
       const el = document.getElementById(id);
       if (!el) return;
-      el.classList.toggle('hidden', isAsset);
-      if (el.style) el.style.display = isAsset ? 'none' : '';
+      const hidePortfolio = isAsset || isOpenRouter;
+      el.classList.toggle('hidden', hidePortfolio);
+      if (el.style) el.style.display = hidePortfolio ? 'none' : '';
     });
-    if (isAsset) {
+    if (isAsset || isOpenRouter) {
       const threadEl = document.getElementById('aiChatThread');
       if (threadEl) threadEl.innerHTML = '';
     }
@@ -54,13 +65,32 @@
       if (el.style) el.style.display = !isAsset ? 'none' : '';
     });
 
+    const orMonitorSec = document.getElementById('openrouterMonitorSection');
+    if (orMonitorSec) {
+      const showOr = isAsset || isOpenRouter;
+      orMonitorSec.classList.toggle('hidden', !showOr);
+      if (orMonitorSec.style) orMonitorSec.style.display = !showOr ? 'none' : '';
+    }
+    if (isOpenRouter) {
+      const orBody = document.getElementById('openrouterMonitorBody');
+      const orChev = document.getElementById('openrouterMonitorChevron');
+      if (orBody) orBody.classList.remove('hidden');
+      if (orChev) orChev.textContent = '▾';
+    }
+
     const titleEl = document.getElementById('aiPageMainTitle');
     const subEl = document.getElementById('aiPageMainSubtitle');
-    if (titleEl) titleEl.textContent = isAsset ? 'AI Advisor Asset' : 'AI Advisor Portafoglio';
+    if (titleEl) {
+      titleEl.textContent = isOpenRouter
+        ? 'Costi & Sconti OpenRouter'
+        : (isAsset ? 'AI Advisor Asset' : 'AI Advisor Portafoglio');
+    }
     if (subEl) {
-      subEl.textContent = isAsset
-        ? 'Analisi fondamentale dei singoli titoli in Watchlist e Portafoglio'
-        : 'Analisi quantitativa e qualitativa dell\'asset allocation con AI';
+      subEl.textContent = isOpenRouter
+        ? 'Crediti account, transazioni, costo per singola analisi e verifica tariffe scontate (-50%)'
+        : (isAsset
+          ? 'Analisi fondamentale dei singoli titoli in Watchlist e Portafoglio'
+          : 'Analisi quantitativa e qualitativa dell\'asset allocation con AI');
     }
 
     const cardTitle = document.getElementById('aiCardTitle');
@@ -73,13 +103,13 @@
     }
 
     const welcomeBanner = document.getElementById('chatWelcomeBanner');
-    if (welcomeBanner && !isAsset) {
+    if (welcomeBanner && mode === 'portfolio') {
       welcomeBanner.innerHTML = `<span class="font-bold text-emerald-600 dark:text-emerald-400 block">✦ AI Advisor Portafoglio pronto</span>
            <p class="text-gray-600 dark:text-gray-300 leading-relaxed">Seleziona un suggerimento rapido o scrivi una domanda: i dati del portafoglio (pesi %, liquidità, P&amp;L e settori) vengono allegati automaticamente.</p>`;
     }
 
     const promptInput = document.getElementById('aiPromptInput');
-    if (promptInput && !isAsset) {
+    if (promptInput && mode === 'portfolio') {
       promptInput.placeholder = 'Fai una domanda sul tuo portafoglio o seleziona un suggerimento in alto...';
     }
 
@@ -4175,7 +4205,7 @@
     initStockHistoryHandlers();
     loadStockAnalysesHistory();
     initOpenRouterMonitorHandlers();
-    loadOpenRouterMonitor({ refresh: false });
+    loadOpenRouterMonitor({ refresh: resolveAiAdvisorSectionMode() === 'openrouter' });
 
     // Check Gemini API Status
     await checkGeminiStatus();

@@ -1819,10 +1819,17 @@ Ottimi margini.
       // Verify Desktop & Mobile HTML include monitor section and viewer telemetry container
       const deskHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor.html'), 'utf8');
       const mobHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor_mobile.html'), 'utf8');
+      const sidebarHtml = fs.readFileSync(path.join(__dirname, '../private_views/partials/sidebar_partial.html'), 'utf8');
+      const toolsHtml = fs.readFileSync(path.join(__dirname, '../private_views/tools.html'), 'utf8');
+      const toolsMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/tools_mobile.html'), 'utf8');
+      const settingsHtml = fs.readFileSync(path.join(__dirname, '../private_views/settings.html'), 'utf8');
       for (const html of [deskHtml, mobHtml]) {
         assert.ok(html.includes('id="openrouterMonitorSection"'));
         assert.ok(html.includes('id="openrouterTransactionsContainer"'));
         assert.ok(html.includes('id="viewerOpenRouterTelemetryBox"'));
+      }
+      for (const navHtml of [sidebarHtml, toolsHtml, toolsMobHtml, settingsHtml]) {
+        assert.ok(navHtml.includes('/ai-advisor-openrouter'), 'Navigation/menu must link to /ai-advisor-openrouter');
       }
 
       // Verify frontend compact card renders OpenRouter cost/discount badge and monitor table

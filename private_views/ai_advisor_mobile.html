@@ -38,7 +38,7 @@
     <!-- ========================================== -->
     <!-- SECTION 1: INTERACTIVE AI / STOCK ANALYSIS -->
     <!-- ========================================== -->
-    <div class="signature-card p-2.5 space-y-2.5">
+    <div id="aiInteractivePrimaryCard" class="signature-card p-2.5 space-y-2.5">
       <div class="flex items-center justify-between border-b border-gray-100 dark:border-white/5 pb-2 gap-1.5">
         <div class="flex items-center space-x-2 min-w-0">
           <span class="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center text-xs font-bold shadow-sm shadow-emerald-500/20 shrink-0">✦</span>
@@ -255,7 +255,16 @@
         (function () {
           var p = (window.location.pathname || '').toLowerCase();
           var q = new URLSearchParams(window.location.search || '');
-          var isAsset = p.indexOf('/ai-advisor-asset') === 0 || p.indexOf('/ai-advisor/asset') === 0 || (q.get('section') || q.get('mode')) === 'asset';
+          var sec = (q.get('section') || q.get('mode') || '').toLowerCase();
+          var isOpenRouter = p.indexOf('/ai-advisor-openrouter') === 0 || p.indexOf('/ai-advisor/openrouter') === 0 || sec === 'openrouter';
+          var isAsset = !isOpenRouter && (p.indexOf('/ai-advisor-asset') === 0 || p.indexOf('/ai-advisor/asset') === 0 || sec === 'asset');
+          if (isOpenRouter) {
+            ['aiInteractivePrimaryCard', 'portfolioScorecardSection', 'reportPortfolioSelect', 'stockAnalysesHistorySection'].forEach(function (id) {
+              var el = document.getElementById(id);
+              if (el) { el.classList.add('hidden'); el.style.display = 'none'; }
+            });
+            return;
+          }
           if (!isAsset) return;
           ['portfolioPromptChipsSection', 'portfolioScorecardSection', 'reportPortfolioSelect', 'chatModelSelect', 'btnSaveCustomPrompt', 'btnResetChat', 'chatActivePortfolioLabel', 'aiChatThread', 'portfolioChatInputSection'].forEach(function (id) {
             var el = document.getElementById(id);
@@ -577,7 +586,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_09"></script>
+  <script src="/ai_reports.js?v=20261223_10"></script>
 
   <script>
     async function initMobilePortfolios() {

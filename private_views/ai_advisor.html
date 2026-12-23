@@ -40,7 +40,7 @@
       <!-- ========================================== -->
       <!-- SECTION 1: INTERACTIVE AI / STOCK ANALYSIS -->
       <!-- ========================================== -->
-      <section class="space-y-3">
+      <section id="aiInteractivePrimaryCard" class="space-y-3">
         <div class="signature-card p-5 space-y-4">
           <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between border-b border-gray-100 dark:border-white/5 pb-3 gap-2.5">
             <div class="flex items-center space-x-2.5">
@@ -304,7 +304,16 @@
             (function () {
               var p = (window.location.pathname || '').toLowerCase();
               var q = new URLSearchParams(window.location.search || '');
-              var isAsset = p.indexOf('/ai-advisor-asset') === 0 || p.indexOf('/ai-advisor/asset') === 0 || (q.get('section') || q.get('mode')) === 'asset';
+              var sec = (q.get('section') || q.get('mode') || '').toLowerCase();
+              var isOpenRouter = p.indexOf('/ai-advisor-openrouter') === 0 || p.indexOf('/ai-advisor/openrouter') === 0 || sec === 'openrouter';
+              var isAsset = !isOpenRouter && (p.indexOf('/ai-advisor-asset') === 0 || p.indexOf('/ai-advisor/asset') === 0 || sec === 'asset');
+              if (isOpenRouter) {
+                ['aiInteractivePrimaryCard', 'portfolioScorecardSection', 'reportPortfolioSelect', 'stockAnalysesHistorySection'].forEach(function (id) {
+                  var el = document.getElementById(id);
+                  if (el) { el.classList.add('hidden'); el.style.display = 'none'; }
+                });
+                return;
+              }
               if (!isAsset) return;
               ['portfolioPromptChipsSection', 'portfolioScorecardSection', 'reportPortfolioSelect', 'chatModelSelect', 'btnSaveCustomPrompt', 'btnResetChat', 'chatActivePortfolioLabel', 'aiChatThread', 'portfolioChatInputSection'].forEach(function (id) {
                 var el = document.getElementById(id);
@@ -788,7 +797,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_09"></script>
+  <script src="/ai_reports.js?v=20261223_10"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

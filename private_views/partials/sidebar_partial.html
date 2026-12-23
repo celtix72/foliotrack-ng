@@ -83,6 +83,10 @@
             <span class="text-sm">🔎</span>
             <span>AI Advisor Asset</span>
           </a>
+          <a href="/ai-advisor-openrouter" data-subpage="ai-advisor-openrouter" class="nav-sub-item flex items-center space-x-2.5 px-3 py-1.5 rounded-lg text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100/70 dark:hover:bg-white/5 transition">
+            <span class="text-sm">🌐</span>
+            <span>Costi &amp; Sconti OpenRouter</span>
+          </a>
           <a href="/dividends" data-subpage="dividends" class="nav-sub-item flex items-center space-x-2.5 px-3 py-1.5 rounded-lg text-xs font-medium text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white hover:bg-gray-100/70 dark:hover:bg-white/5 transition">
             <span class="text-sm">📈</span>
             <span>Flussi & Fisco</span>
@@ -218,7 +222,8 @@
     // Highlight specific sub-item
     const searchParams = new URLSearchParams(window.location.search);
     const aiSectionParam = (searchParams.get('section') || searchParams.get('mode') || '').toLowerCase();
-    const isAiAssetRoute = currentPath.startsWith('/ai-advisor-asset') || currentPath.startsWith('/ai-advisor/asset') || ((currentPath.startsWith('/ai-advisor') || currentPath.startsWith('/goals')) && aiSectionParam === 'asset');
+    const isAiOpenRouterRoute = currentPath.startsWith('/ai-advisor-openrouter') || currentPath.startsWith('/ai-advisor/openrouter') || ((currentPath.startsWith('/ai-advisor') || currentPath.startsWith('/goals')) && aiSectionParam === 'openrouter');
+    const isAiAssetRoute = !isAiOpenRouterRoute && (currentPath.startsWith('/ai-advisor-asset') || currentPath.startsWith('/ai-advisor/asset') || ((currentPath.startsWith('/ai-advisor') || currentPath.startsWith('/goals')) && aiSectionParam === 'asset'));
 
     const subItems = document.querySelectorAll('#nav-tools-sub .nav-sub-item');
     subItems.forEach(item => {
@@ -226,8 +231,9 @@
       let isSubActive = false;
       if (href === '/tools' && (currentPath === '/tools' || currentPath === '/strumenti')) isSubActive = true;
       else if (href === '/rebalance' && currentPath.startsWith('/rebalance')) isSubActive = true;
+      else if (href === '/ai-advisor-openrouter' && isAiOpenRouterRoute) isSubActive = true;
       else if (href === '/ai-advisor-asset' && isAiAssetRoute) isSubActive = true;
-      else if (href === '/ai-advisor' && !isAiAssetRoute && (currentPath.startsWith('/ai-advisor') || currentPath.startsWith('/goals'))) isSubActive = true;
+      else if (href === '/ai-advisor' && !isAiAssetRoute && !isAiOpenRouterRoute && (currentPath.startsWith('/ai-advisor') || currentPath.startsWith('/goals'))) isSubActive = true;
       else if (href === '/dividends' && (currentPath.startsWith('/dividends') || currentPath.startsWith('/history'))) isSubActive = true;
       else if (href === '/reports' && currentPath.startsWith('/reports')) isSubActive = true;
 
