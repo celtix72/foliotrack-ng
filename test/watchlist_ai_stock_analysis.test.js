@@ -496,11 +496,24 @@ Ottimi margini.
       'btnCloseConsole',
       'portfolioChatInputSection',
       'btnProcessDueSchedulesNow',
-      'btnClearCompletedSchedules'
+      'btnClearCompletedSchedules',
+      'watchlistStocksChecklistContainer',
+      'watchlistSelectedCountBadge',
+      'btnFlagAllWatchlist',
+      'btnFlagAllStocks',
+      'btnClearFlagStocks',
+      'btnBatchDateTimePicker',
+      'batchStartDateTimeInput',
+      'batchIntervalMinutesInput',
+      'btnScheduleBatchSelected',
+      'batchScheduledAssetsSection'
     ]) {
       assert.ok(deskHtml.includes(id), `Desktop ai_advisor.html missing ${id}`);
       assert.ok(mobHtml.includes(id), `Mobile ai_advisor_mobile.html missing ${id}`);
     }
+    assert.ok(deskHtml.indexOf('batchScheduledAssetsSection') < deskHtml.indexOf('aiExecutionConsole'), 'Desktop batchScheduledAssetsSection must sit above aiExecutionConsole');
+    assert.ok(mobHtml.indexOf('batchScheduledAssetsSection') < mobHtml.indexOf('aiExecutionConsole'), 'Mobile batchScheduledAssetsSection must sit above aiExecutionConsole');
+    assert.ok(deskHtml.includes('min="1" max="120"') && mobHtml.includes('min="1" max="120"'));
     for (const removedId of ['tabAiPortfolio', 'tabAiAsset', 'geminiKeyModalBtn', 'geminiStatusLabel']) {
       assert.ok(!deskHtml.includes(removedId), `Desktop ai_advisor.html should not contain ${removedId}`);
       assert.ok(!mobHtml.includes(removedId), `Mobile ai_advisor_mobile.html should not contain ${removedId}`);
@@ -708,6 +721,49 @@ Ottimi margini.
     assert.equal(clearDoneData.success, true);
     assert.ok(clearDoneData.deletedSchedules >= 1);
 
+    // Verify Timed Batch Scheduling across multiple tickers with explicit startAt & intervalMinutes (1..120)
+    const invalidIntervalRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        tickers: ['MU', 'AAPL'],
+        frequency: 'ONCE',
+        startAt: new Date(Date.now() + 3600_000).toISOString(),
+        intervalMinutes: 121,
+        executionMode: 'TIMED_BATCH'
+      })
+    });
+    assert.equal(invalidIntervalRes.status, 400);
+
+    const futureStartIso = new Date(Date.now() + 3600_000).toISOString();
+    const timedBatchRes = await fetch(`${baseUrl}/api/ai/watchlist-schedules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        tickers: ['NVDA', 'AMD', 'AVGO'],
+        frequency: 'ONCE',
+        startAt: futureStartIso,
+        intervalMinutes: 15,
+        executionMode: 'TIMED_BATCH'
+      })
+    });
+    assert.equal(timedBatchRes.status, 201);
+    const timedBatchData = await timedBatchRes.json();
+    assert.equal(timedBatchData.success, true);
+    assert.equal(timedBatchData.executionMode, 'TIMED_BATCH');
+    assert.equal(timedBatchData.intervalMinutes, 15);
+    assert.equal(timedBatchData.schedules.length, 3);
+    const diff01 = new Date(timedBatchData.schedules[1].next_run_at).getTime() - new Date(timedBatchData.schedules[0].next_run_at).getTime();
+    const diff12 = new Date(timedBatchData.schedules[2].next_run_at).getTime() - new Date(timedBatchData.schedules[1].next_run_at).getTime();
+    assert.equal(diff01, 15 * 60 * 1000);
+    assert.equal(diff12, 15 * 60 * 1000);
+    for (const s of timedBatchData.schedules) {
+      await fetch(`${baseUrl}/api/ai/watchlist-schedules/${s.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+    }
+
     // Verify Asset mode hides Gemini chat section (aiChatThread + portfolioChatInputSection) and console stays status-only
     const vm = require('vm');
     const aiJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'ai_reports.js'), 'utf8');
@@ -760,6 +816,13 @@ Ottimi margini.
     assert.equal(nodes.get('aiConsoleOutputText').classList.contains('hidden'), true);
     assert.equal(nodes.get('aiConsoleOutputText').textContent, '');
     assert.ok(nodes.get('aiConsoleLogLines').children[0].textContent.includes('COMPLETATA'));
+
+    // Single-line per analysis update (live-NVDA replaces its own line instead of appending multi-line spam)
+    sandbox.window.AiReportsController.logAiConsoleSingleLine('live-NVDA', 'NVDA • Tempo Reale • gemini-flash-latest — Analisi in corso...', 'step');
+    sandbox.window.AiReportsController.logAiConsoleSingleLine('live-NVDA', 'NVDA • Tempo Reale • gemini-flash-latest — Esito: BUY', 'success');
+    const nvdaRows = nodes.get('aiConsoleLogLines').children.filter(c => c.dataset?.consoleKey === 'live-NVDA');
+    assert.equal(nvdaRows.length, 1);
+    assert.ok(nvdaRows[0].textContent.includes('Esito: BUY'));
   });
 
   test('Max 4 Stock Analysis LLMs configuration (AI & API Keys), /api/ai/models, validation & UI exposure', async () => {

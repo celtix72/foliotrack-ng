@@ -890,6 +890,7 @@ router.get('/watchlist-schedules', (req, res) => {
 router.post('/watchlist-schedules', async (req, res) => {
   const {
     ticker,
+    tickers = null,
     mode = 'SINGLE',
     provider = null,
     model = null,
@@ -899,6 +900,8 @@ router.post('/watchlist-schedules', async (req, res) => {
     dayOfWeek = null,
     delaySeconds = 0,
     staggerSeconds = 20,
+    startAt = null,
+    intervalMinutes = null,
     triggerImmediateQueue = true,
     executionMode = 'QUEUE',
     useBatch = false
@@ -913,6 +916,8 @@ router.post('/watchlist-schedules', async (req, res) => {
     let targetTickers = [];
     if (String(mode).toUpperCase() === 'ALL_WATCHLIST' || String(ticker || '').toUpperCase() === 'ALL_WATCHLIST') {
       targetTickers = getBatchWatchlistTickers(db, req.user.id, req.user.role);
+    } else if (Array.isArray(tickers) && tickers.length > 0) {
+      targetTickers = Array.from(new Set(tickers.map(t => String(t || '').trim().toUpperCase()).filter(Boolean)));
     } else if (ticker) {
       targetTickers = [String(ticker).trim().toUpperCase()];
     }
@@ -921,8 +926,29 @@ router.post('/watchlist-schedules', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Nessun ticker azionario valido trovato da schedulare.' });
     }
 
-    const wantBatch = Boolean(useBatch) || String(executionMode || '').toUpperCase() === 'BATCH';
-    if (wantBatch) {
+    let parsedStartAt = null;
+    if (startAt !== null && startAt !== undefined && String(startAt).trim() !== '') {
+      const candidate = new Date(startAt);
+      if (isNaN(candidate.getTime())) {
+        return res.status(400).json({ success: false, error: 'Data e ora di inizio schedulazione batch non valide.' });
+      }
+      parsedStartAt = candidate;
+    }
+
+    let validatedIntervalMinutes = null;
+    if (intervalMinutes !== null && intervalMinutes !== undefined && String(intervalMinutes).trim() !== '') {
+      const parsedMin = Number(intervalMinutes);
+      if (!Number.isFinite(parsedMin) || parsedMin < 1 || parsedMin > 120) {
+        return res.status(400).json({ success: false, error: 'Il timing tra esecuzioni batch deve essere compreso tra 1 e 120 minuti.' });
+      }
+      validatedIntervalMinutes = Math.round(parsedMin);
+    }
+
+    const execModeUpper = String(executionMode || '').toUpperCase();
+    const isTimedBatch = execModeUpper === 'TIMED_BATCH' || Boolean(parsedStartAt) || validatedIntervalMinutes !== null;
+    const wantOpenRouterBatch = !isTimedBatch && (Boolean(useBatch) || execModeUpper === 'BATCH');
+
+    if (wantOpenRouterBatch) {
       const batchOutcome = await submitWatchlistBatchJob({
         dbInstance: db,
         userId: req.user.id,
@@ -966,23 +992,29 @@ router.post('/watchlist-schedules', async (req, res) => {
       runMinute,
       dayOfWeek,
       delaySeconds,
-      staggerSeconds
+      staggerSeconds,
+      startAt: parsedStartAt,
+      intervalMinutes: validatedIntervalMinutes
     });
 
-    // If queued ONCE without manual future delay, kick off paced background processing asynchronously
-    if (triggerImmediateQueue && String(frequency).toUpperCase() === 'ONCE' && Number(delaySeconds) <= 5) {
+    const isDueRightNow = !parsedStartAt || parsedStartAt.getTime() <= Date.now() + 5000;
+    // If queued ONCE and already due at/near now, kick off paced background processing asynchronously
+    if (triggerImmediateQueue && String(frequency).toUpperCase() === 'ONCE' && Number(delaySeconds) <= 5 && isDueRightNow) {
       setImmediate(() => {
         processDueStockAiSchedules({
           dbInstance: db,
           maxJobsPerTick: Math.max(2, created.length),
-          minGapMs: 15000
+          minGapMs: 8000
         }).catch(err => console.warn('[AI Schedule Background Run Error]:', err.message));
       });
     }
 
     return res.status(201).json({
       success: true,
-      batchMode: false,
+      batchMode: isTimedBatch,
+      executionMode: isTimedBatch ? 'TIMED_BATCH' : 'QUEUE',
+      startAt: parsedStartAt ? parsedStartAt.toISOString() : null,
+      intervalMinutes: validatedIntervalMinutes,
       provider: chosenLlm.provider,
       model: chosenLlm.model,
       count: created.length,

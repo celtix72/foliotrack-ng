@@ -91,12 +91,12 @@
             </div>
           </div>
 
-          <!-- Analisi Titolo Azionario in Watchlist (Prompt Automatico + Scheduler + Max 4 LLM) -->
-          <div id="assetWatchlistPanelSection" data-ai-section="asset" class="p-3.5 rounded-2xl bg-gradient-to-r from-slate-50/90 to-emerald-50/40 dark:from-white/[0.03] dark:to-emerald-950/15 border border-gray-200/80 dark:border-white/10 space-y-2.5 no-print">
+          <!-- Analisi Titoli Azionari: Flag Multipli + Batch Temporizzato vs Tempo Reale -->
+          <div id="assetWatchlistPanelSection" data-ai-section="asset" class="p-3.5 rounded-2xl bg-gradient-to-r from-slate-50/90 to-emerald-50/40 dark:from-white/[0.03] dark:to-emerald-950/15 border border-gray-200/80 dark:border-white/10 space-y-3 no-print">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center space-x-2 flex-wrap gap-y-1">
                 <span class="text-sm">🔎</span>
-                <span class="text-xs font-bold text-gray-900 dark:text-white">Analisi AI Titolo in Watchlist</span>
+                <span class="text-xs font-bold text-gray-900 dark:text-white">Selezione Titoli &amp; Modalità Analisi AI</span>
                 <span id="watchlistStockStyleBadge" class="hidden px-2 py-0.5 rounded text-[10px] font-mono font-bold border"></span>
               </div>
               <div class="flex items-center space-x-2 flex-wrap gap-y-1">
@@ -108,53 +108,101 @@
                 </a>
               </div>
             </div>
-            <div class="flex items-center justify-between text-[10px] font-mono text-gray-500 dark:text-gray-400">
-              <span id="watchlistAutoPromptStatus">
-                Prompt preparato automaticamente al cambio titolo • Pronto per analisi o copia esterna
-              </span>
-            </div>
+
+            <!-- Active single ticker prompt bar -->
             <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-              <select id="watchlistStockSelect" class="flex-1 px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+              <select id="watchlistStockSelect" class="flex-1 px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" title="Titolo attivo per anteprima prompt">
                 <option value="">Caricamento titoli in watchlist...</option>
               </select>
-              <div class="flex items-center flex-wrap gap-1.5 shrink-0">
-                <button id="btnPreviewWatchlistPrompt" type="button" class="btn-pill px-3 py-1.5 bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 border border-gray-200 dark:border-white/10 text-xs font-mono font-semibold text-gray-700 dark:text-gray-200 transition flex items-center space-x-1 cursor-pointer" title="Visualizza e copia il prompt già predisposto per usarlo anche in altri contesti AI">
-                  <span>📋</span>
-                  <span>Visualizza Prompt</span>
-                </button>
-                <button id="btnOpenScheduleModal" type="button" class="btn-pill px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white text-xs font-mono font-semibold transition flex items-center space-x-1 cursor-pointer" title="Schedula o metti in coda asincrona con retry automatico per evitare errori del motore AI">
-                  <span>🗓️</span>
-                  <span>Schedula / Coda</span>
-                </button>
-                <button id="btnRunWatchlistAnalysis" type="button" class="btn-pill px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition shadow-sm shadow-emerald-600/20 flex items-center space-x-1 disabled:opacity-50 cursor-pointer" title="Analizza subito con l'LLM selezionato (prompt compilato automaticamente)">
-                  <span>Analizza Titolo</span>
-                  <span>✦</span>
-                </button>
+              <button id="btnPreviewWatchlistPrompt" type="button" class="btn-pill px-3 py-1.5 bg-white dark:bg-white/5 hover:bg-gray-100 dark:hover:bg-white/10 border border-gray-200 dark:border-white/10 text-xs font-mono font-semibold text-gray-700 dark:text-gray-200 transition flex items-center space-x-1 shrink-0 cursor-pointer" title="Visualizza e copia il prompt già predisposto per usarlo anche in altri contesti AI">
+                <span>📋</span>
+                <span>Visualizza Prompt</span>
+              </button>
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-mono text-gray-500 dark:text-gray-400">
+              <span id="watchlistAutoPromptStatus">
+                Prompt preparato automaticamente • Seleziona uno o più titoli con il flag sotto
+              </span>
+            </div>
+
+            <!-- Multi-Select Checklist con Flag -->
+            <div class="rounded-xl border border-gray-200/80 dark:border-white/10 bg-white/80 dark:bg-[#121215] overflow-hidden">
+              <div class="px-3 py-1.5 bg-gray-50/90 dark:bg-white/[0.03] border-b border-gray-200/70 dark:border-white/5 flex items-center justify-between flex-wrap gap-2 text-[10px] font-mono">
+                <div class="flex items-center space-x-2">
+                  <span class="font-bold text-gray-700 dark:text-gray-200">☑️ Lista Titoli (seleziona con flag)</span>
+                  <span id="watchlistSelectedCountBadge" class="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border border-violet-500/25">0 selezionati</span>
+                </div>
+                <div class="flex items-center space-x-2">
+                  <button id="btnFlagAllWatchlist" type="button" class="text-violet-600 dark:text-violet-400 hover:underline font-semibold cursor-pointer">📌 Watchlist</button>
+                  <button id="btnFlagAllStocks" type="button" class="text-emerald-600 dark:text-emerald-400 hover:underline font-semibold cursor-pointer">☑ Tutti</button>
+                  <button id="btnClearFlagStocks" type="button" class="text-gray-500 dark:text-gray-400 hover:text-rose-500 hover:underline cursor-pointer">☐ Nessuno</button>
+                </div>
+              </div>
+              <div id="watchlistStocksChecklistContainer" class="max-h-[175px] overflow-y-auto divide-y divide-gray-100 dark:divide-white/5 p-1">
+                <div class="p-2 text-[11px] font-mono text-gray-400">Caricamento lista titoli...</div>
               </div>
             </div>
 
-            <!-- Scheduled / Queued Stock AI Jobs Strip -->
-            <div class="pt-2 border-t border-gray-200/60 dark:border-white/5 space-y-2">
-              <div class="flex items-center justify-between flex-wrap gap-2">
-                <div class="flex items-center space-x-2 text-[11px] font-mono">
-                  <span class="font-bold text-gray-700 dark:text-gray-200">⏱️ Coda & Analisi Schedulate</span>
-                  <span id="watchlistScheduleCountBadge" class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-gray-200 dark:bg-white/10 text-gray-700 dark:text-gray-200">0</span>
+            <!-- Action Split: Batch Scheduling (Date/Time + 1-120 min) vs Immediate Execution (No Batch) -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-2.5 pt-1">
+              <!-- Batch Scheduling Bar -->
+              <div class="lg:col-span-8 p-2.5 rounded-xl bg-violet-50/70 dark:bg-violet-950/20 border border-violet-500/25 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[11px] font-mono font-bold text-violet-900 dark:text-violet-200">📦 Schedulazione Batch (Titoli Selezionati)</span>
+                  <button id="btnOpenScheduleModal" type="button" class="text-[10px] font-mono text-violet-700 dark:text-violet-300 hover:underline cursor-pointer" title="Opzioni avanzate ricorrenze (Giornaliera/Settimanale) o OpenRouter Batch 24h">
+                    ⚙ Ricorrenze / OR Batch
+                  </button>
                 </div>
-                <div class="flex items-center flex-wrap gap-2 text-[10px] font-mono">
-                  <button id="btnScheduleAllWatchlistQuick" type="button" class="font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer" title="Accoda tutte le azioni della watchlist in sequenza temporizzata">
-                    ⚡ Accoda Watchlist
+                <div class="flex flex-wrap items-center gap-2">
+                  <button id="btnBatchDateTimePicker" type="button" class="btn-pill px-2.5 py-1.5 bg-white dark:bg-[#141416] hover:bg-violet-100 dark:hover:bg-violet-950/40 border border-violet-500/35 text-[11px] font-mono font-semibold text-violet-800 dark:text-violet-200 transition flex items-center space-x-1 cursor-pointer shrink-0" title="Imposta Data e Ora di inizio della schedulazione batch">
+                    <span>📅</span>
+                    <span>Data/Ora Inizio</span>
                   </button>
-                  <button id="btnProcessDueSchedulesNow" type="button" class="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer" title="Avvia subito l'elaborazione dei job in coda e controlla eventuali Batch">
-                    ▶ Esegui Coda
-                  </button>
-                  <button id="btnClearCompletedSchedules" type="button" class="text-gray-500 dark:text-gray-400 hover:text-rose-500 hover:underline cursor-pointer" title="Pulisci dalla coda i job completati o falliti (i report in Storico restano salvati)">
-                    🧹 Pulisci
+                  <input id="batchStartDateTimeInput" type="datetime-local" class="px-2.5 py-1 rounded-lg border border-violet-500/30 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-violet-500" title="Data e ora di avvio prima analisi batch" />
+                  <div class="flex items-center space-x-1.5 bg-white dark:bg-[#141416] px-2 py-1 rounded-lg border border-violet-500/30">
+                    <span class="text-[10px] font-mono text-gray-500 dark:text-gray-400">⏱️ Ogni</span>
+                    <input id="batchIntervalMinutesInput" type="number" min="1" max="120" value="5" class="w-14 text-center bg-transparent text-[11px] font-mono font-bold text-gray-900 dark:text-white focus:outline-none" title="Intervallo tra un'esecuzione e la successiva (da 1 a 120 minuti)" />
+                    <span class="text-[10px] font-mono text-gray-500 dark:text-gray-400">min (1-120)</span>
+                  </div>
+                  <button id="btnScheduleBatchSelected" type="button" class="btn-pill px-3.5 py-1.5 bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold transition shadow-sm shadow-violet-600/20 flex items-center space-x-1 cursor-pointer ml-auto">
+                    <span>🗓️ Schedula Batch</span>
                   </button>
                 </div>
               </div>
-              <div id="watchlistSchedulesContainer" class="space-y-1.5 max-h-[180px] overflow-y-auto">
-                <div class="text-[11px] font-mono text-gray-400">Nessuna analisi schedulata al momento.</div>
+
+              <!-- Immediate Execution (No Batch) -->
+              <div class="lg:col-span-4 p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-500/25 flex flex-col justify-between gap-2">
+                <div class="text-[11px] font-mono font-bold text-emerald-900 dark:text-emerald-200">
+                  ⚡ Analisi Diretta (No Batch)
+                </div>
+                <button id="btnRunWatchlistAnalysis" type="button" class="w-full btn-pill px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition shadow-sm shadow-emerald-600/20 flex items-center justify-center space-x-1.5 disabled:opacity-50 cursor-pointer" title="Esegui subito in tempo reale senza modalità batch sui titoli selezionati (o sul titolo attivo)">
+                  <span>⚡ Esegui Subito (Tempo Reale)</span>
+                </button>
               </div>
+            </div>
+          </div>
+
+          <!-- Dedicated Section ABOVE Console: Asset Schedulati in Modalità Batch -->
+          <div id="batchScheduledAssetsSection" data-ai-section="asset" class="p-3 rounded-2xl bg-slate-50/90 dark:bg-white/[0.025] border border-gray-200/80 dark:border-white/10 space-y-2 no-print">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+              <div class="flex items-center space-x-2 text-xs font-mono">
+                <span class="font-bold text-gray-800 dark:text-gray-100">📦 Asset Schedulati in Modalità Batch</span>
+                <span id="watchlistScheduleCountBadge" class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-violet-100 dark:bg-violet-950/50 text-violet-800 dark:text-violet-300">0</span>
+              </div>
+              <div class="flex items-center flex-wrap gap-2.5 text-[10px] font-mono">
+                <button id="btnScheduleAllWatchlistQuick" type="button" class="font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer" title="Schedula in batch tutte le azioni della watchlist con data/ora e intervallo correnti">
+                  ⚡ Accoda Watchlist
+                </button>
+                <button id="btnProcessDueSchedulesNow" type="button" class="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer" title="Avvia subito l'elaborazione dei job in coda e controlla eventuali Batch">
+                  ▶ Esegui Coda
+                </button>
+                <button id="btnClearCompletedSchedules" type="button" class="text-gray-500 dark:text-gray-400 hover:text-rose-500 hover:underline cursor-pointer" title="Pulisci dalla lista i job completati o falliti (i report in Storico restano salvati)">
+                  🧹 Pulisci
+                </button>
+              </div>
+            </div>
+            <div id="watchlistSchedulesContainer" class="space-y-1.5 max-h-[190px] overflow-y-auto">
+              <div class="text-[11px] font-mono text-gray-400">Nessun asset schedulato in modalità batch al momento.</div>
             </div>
           </div>
 
@@ -685,7 +733,7 @@
   <!-- Vendors & Component Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_01"></script>
+  <script src="/ai_reports.js?v=20261223_02"></script>
   <script src="/pdf_report.js"></script>
 
   <script>

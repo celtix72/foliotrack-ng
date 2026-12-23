@@ -82,10 +82,10 @@
         </div>
       </div>
 
-      <!-- Mobile Analisi Titolo Azionario in Watchlist (Prompt Automatico + Scheduler + Max 4 LLM) -->
+      <!-- Mobile Analisi Titoli: Flag Multipli + Batch Temporizzato vs Tempo Reale -->
       <div id="assetWatchlistPanelSection" data-ai-section="asset" class="p-2.5 rounded-xl bg-gray-50/90 dark:bg-white/[0.03] border border-gray-200/60 dark:border-white/10 space-y-2">
         <div class="flex items-center justify-between gap-1.5">
-          <span class="text-[11px] font-bold text-gray-900 dark:text-white truncate">🔎 Analisi Titolo Watchlist</span>
+          <span class="text-[11px] font-bold text-gray-900 dark:text-white truncate">🔎 Titoli &amp; Modalità AI</span>
           <span id="watchlistStockStyleBadge" class="hidden px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border shrink-0"></span>
         </div>
         <div class="flex items-center gap-1.5">
@@ -94,32 +94,69 @@
           </select>
           <a href="/settings?tab=ai" class="px-1.5 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[9px] font-mono text-gray-500 shrink-0" title="Configura fino a 4 LLM">⚙️</a>
         </div>
-        <select id="watchlistStockSelect" class="w-full px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white">
-          <option value="">Caricamento watchlist...</option>
-        </select>
-        <div class="grid grid-cols-3 gap-1.5">
-          <button id="btnPreviewWatchlistPrompt" type="button" class="px-2 py-1.5 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[10px] font-mono font-semibold text-gray-700 dark:text-gray-200 truncate">
+        <div class="flex items-center gap-1.5">
+          <select id="watchlistStockSelect" class="flex-1 min-w-0 px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-[11px] font-mono text-gray-900 dark:text-white">
+            <option value="">Caricamento watchlist...</option>
+          </select>
+          <button id="btnPreviewWatchlistPrompt" type="button" class="px-2 py-1 rounded-lg bg-white dark:bg-white/5 border border-gray-200 dark:border-white/10 text-[10px] font-mono font-semibold text-gray-700 dark:text-gray-200 shrink-0">
             📋 Prompt
           </button>
-          <button id="btnOpenScheduleModal" type="button" class="px-2 py-1.5 rounded-lg bg-violet-600 text-white text-[10px] font-mono font-semibold truncate">
-            🗓️ Schedula
-          </button>
-          <button id="btnRunWatchlistAnalysis" type="button" class="px-2 py-1.5 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold disabled:opacity-50 truncate">
-            Analizza ✦
-          </button>
         </div>
-        <div class="pt-1.5 border-t border-gray-200/60 dark:border-white/5 space-y-1.5">
-          <div class="flex items-center justify-between text-[10px] font-mono gap-1">
-            <span class="font-bold text-gray-600 dark:text-gray-300">⏱️ Coda (<span id="watchlistScheduleCountBadge">0</span>)</span>
+
+        <!-- Mobile Multi-Select Checklist con Flag -->
+        <div class="rounded-lg border border-gray-200/80 dark:border-white/10 bg-white/80 dark:bg-[#121215] overflow-hidden">
+          <div class="px-2 py-1 bg-gray-50 dark:bg-white/[0.03] border-b border-gray-200/60 dark:border-white/5 flex items-center justify-between gap-1 text-[9px] font-mono">
+            <span id="watchlistSelectedCountBadge" class="font-bold text-violet-700 dark:text-violet-300">0 selezionati</span>
             <div class="flex items-center gap-2">
-              <button id="btnScheduleAllWatchlistQuick" type="button" class="text-violet-600 dark:text-violet-400 font-semibold">⚡ Watchlist</button>
-              <button id="btnProcessDueSchedulesNow" type="button" class="text-emerald-600 dark:text-emerald-400 font-semibold">▶ Avvia</button>
-              <button id="btnClearCompletedSchedules" type="button" class="text-gray-400">🧹</button>
+              <button id="btnFlagAllWatchlist" type="button" class="text-violet-600 dark:text-violet-400 font-semibold">📌 WL</button>
+              <button id="btnFlagAllStocks" type="button" class="text-emerald-600 dark:text-emerald-400 font-semibold">☑ Tutti</button>
+              <button id="btnClearFlagStocks" type="button" class="text-gray-400">☐ Azzera</button>
             </div>
           </div>
-          <div id="watchlistSchedulesContainer" class="space-y-1 max-h-[140px] overflow-y-auto">
-            <div class="text-[10px] font-mono text-gray-400">Nessuna analisi schedulata.</div>
+          <div id="watchlistStocksChecklistContainer" class="max-h-[140px] overflow-y-auto divide-y divide-gray-100 dark:divide-white/5 p-0.5">
+            <div class="p-1.5 text-[10px] font-mono text-gray-400">Caricamento...</div>
           </div>
+        </div>
+
+        <!-- Mobile Batch Scheduling Controls -->
+        <div class="p-2 rounded-lg bg-violet-50/70 dark:bg-violet-950/20 border border-violet-500/25 space-y-1.5">
+          <div class="flex items-center justify-between text-[10px] font-mono">
+            <span class="font-bold text-violet-900 dark:text-violet-200">📦 Schedulazione Batch</span>
+            <button id="btnOpenScheduleModal" type="button" class="text-violet-600 dark:text-violet-300 underline">⚙ Altro</button>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button id="btnBatchDateTimePicker" type="button" class="px-2 py-1 rounded bg-white dark:bg-[#141416] border border-violet-500/30 text-[10px] font-mono font-semibold text-violet-800 dark:text-violet-200 truncate">
+              📅 Data/Ora Inizio
+            </button>
+            <div class="flex items-center justify-between bg-white dark:bg-[#141416] px-2 py-1 rounded border border-violet-500/30 text-[10px] font-mono">
+              <span class="text-gray-400">⏱️ min:</span>
+              <input id="batchIntervalMinutesInput" type="number" min="1" max="120" value="5" class="w-11 text-center bg-transparent font-bold text-gray-900 dark:text-white" />
+            </div>
+          </div>
+          <input id="batchStartDateTimeInput" type="datetime-local" class="w-full px-2 py-1 rounded border border-violet-500/30 bg-white dark:bg-[#141416] text-[10px] font-mono text-gray-900 dark:text-white" />
+          <div class="grid grid-cols-2 gap-1.5 pt-0.5">
+            <button id="btnScheduleBatchSelected" type="button" class="px-2 py-1.5 rounded-lg bg-violet-600 text-white text-[10px] font-semibold truncate">
+              🗓️ Schedula Batch
+            </button>
+            <button id="btnRunWatchlistAnalysis" type="button" class="px-2 py-1.5 rounded-lg bg-emerald-600 text-white text-[10px] font-semibold disabled:opacity-50 truncate">
+              ⚡ Analizza Ora
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mobile Dedicated Section ABOVE Console: Asset Schedulati in Modalità Batch -->
+      <div id="batchScheduledAssetsSection" data-ai-section="asset" class="p-2.5 rounded-xl bg-gray-50/90 dark:bg-white/[0.03] border border-gray-200/60 dark:border-white/10 space-y-1.5">
+        <div class="flex items-center justify-between text-[10px] font-mono gap-1">
+          <span class="font-bold text-gray-700 dark:text-gray-200">📦 Schedulati Batch (<span id="watchlistScheduleCountBadge">0</span>)</span>
+          <div class="flex items-center gap-2">
+            <button id="btnScheduleAllWatchlistQuick" type="button" class="text-violet-600 dark:text-violet-400 font-semibold">⚡ Watchlist</button>
+            <button id="btnProcessDueSchedulesNow" type="button" class="text-emerald-600 dark:text-emerald-400 font-semibold">▶ Avvia</button>
+            <button id="btnClearCompletedSchedules" type="button" class="text-gray-400">🧹</button>
+          </div>
+        </div>
+        <div id="watchlistSchedulesContainer" class="space-y-1 max-h-[150px] overflow-y-auto">
+          <div class="text-[10px] font-mono text-gray-400">Nessun asset schedulato in batch.</div>
         </div>
       </div>
 
@@ -491,7 +528,7 @@
   <!-- Vendors & Scripts -->
   <script src="/vendor/chartjs/chart.umd.min.js"></script>
   <script src="/header_indices.js"></script>
-  <script src="/ai_reports.js?v=20261223_01"></script>
+  <script src="/ai_reports.js?v=20261223_02"></script>
 
   <script>
     async function initMobilePortfolios() {

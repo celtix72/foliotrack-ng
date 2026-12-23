@@ -35,7 +35,7 @@
       'aiChatThread',
       'portfolioChatInputSection'
     ];
-    const assetOnlyIds = ['assetWatchlistPanelSection', 'stockAnalysesHistorySection'];
+    const assetOnlyIds = ['assetWatchlistPanelSection', 'batchScheduledAssetsSection', 'stockAnalysesHistorySection'];
     portfolioOnlyIds.forEach(id => {
       document.getElementById(id)?.classList.toggle('hidden', isAsset);
     });
@@ -152,10 +152,45 @@
       info: 'text-slate-300'
     };
     const prefixMap = { step: '▶', success: '✓', error: '✖', info: '•' };
-    row.className = clsMap[level] || clsMap.info;
-    row.textContent = `[${ts}] ${prefixMap[level] || '•'} ${message}`;
+    const lineText = `[${ts}] ${prefixMap[level] || '•'} ${message}`;
+    row.className = `${clsMap[level] || clsMap.info} whitespace-nowrap truncate`;
+    row.title = lineText;
+    row.textContent = lineText;
     logsEl.appendChild(row);
     lastConsoleRawOutput = Array.from(logsEl.children).map(el => el.textContent).join('\n');
+    if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
+  }
+
+  function logAiConsoleSingleLine(rowKey, message, level = 'info') {
+    const logsEl = document.getElementById('aiConsoleLogLines');
+    const bodyEl = document.getElementById('aiExecutionConsoleBody');
+    document.getElementById('aiExecutionConsole')?.classList.remove('hidden');
+    if (!logsEl) return;
+
+    const ts = formatConsoleTimestamp();
+    const clsMap = {
+      step: 'text-cyan-300',
+      success: 'text-emerald-300 font-semibold',
+      error: 'text-rose-400 font-semibold',
+      info: 'text-slate-300'
+    };
+    const prefixMap = { step: '▶', success: '✓', error: '✖', info: '•' };
+    const lineText = `[${ts}] ${prefixMap[level] || '•'} ${message}`;
+
+    const children = Array.isArray(logsEl.children) ? logsEl.children : Array.from(logsEl.children || []);
+    let row = children.find(c => (c.dataset?.consoleKey || c.getAttribute?.('data-console-key')) === String(rowKey));
+    if (!row) {
+      row = document.createElement('div');
+      if (row.dataset) row.dataset.consoleKey = String(rowKey);
+      else row.dataset = { consoleKey: String(rowKey) };
+      row.setAttribute?.('data-console-key', String(rowKey));
+      logsEl.appendChild(row);
+    }
+    row.className = `${clsMap[level] || clsMap.info} whitespace-nowrap truncate`;
+    row.title = lineText;
+    row.textContent = lineText;
+    const allRows = Array.isArray(logsEl.children) ? logsEl.children : Array.from(logsEl.children || []);
+    lastConsoleRawOutput = allRows.map(el => el.textContent).join('\n');
     if (bodyEl) bodyEl.scrollTop = bodyEl.scrollHeight;
   }
 
@@ -1251,6 +1286,89 @@
   };
 
   let cachedWatchlistStocks = [];
+  const selectedWatchlistFlags = new Set();
+
+  function getSelectedWatchlistTickers() {
+    const valid = new Set(cachedWatchlistStocks.map(s => String(s.ticker || '').toUpperCase()));
+    return Array.from(selectedWatchlistFlags).filter(t => valid.size === 0 || valid.has(t));
+  }
+
+  function updateSelectedWatchlistCountUi() {
+    const count = getSelectedWatchlistTickers().length;
+    const badge = document.getElementById('watchlistSelectedCountBadge');
+    if (badge) {
+      badge.textContent = count === 1 ? '1 selezionato' : `${count} selezionati`;
+    }
+    const batchBtn = document.getElementById('btnScheduleBatchSelected');
+    if (batchBtn) {
+      batchBtn.innerHTML = count > 0
+        ? `<span>🗓️ Schedula Batch (${count})</span>`
+        : '<span>🗓️ Schedula Batch</span>';
+    }
+  }
+
+  function renderWatchlistStocksChecklist(items = []) {
+    const container = document.getElementById('watchlistStocksChecklistContainer');
+    if (!container) return;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      container.innerHTML = '<div class="p-2 text-[11px] font-mono text-gray-400">Nessun titolo azionario disponibile.</div>';
+      updateSelectedWatchlistCountUi();
+      return;
+    }
+
+    const inWatch = items.filter(i => i.inWatchlist);
+    const others = items.filter(i => !i.inWatchlist);
+    const ordered = [...inWatch, ...others];
+
+    container.innerHTML = ordered.map(s => {
+      const t = String(s.ticker || '').toUpperCase();
+      const checked = selectedWatchlistFlags.has(t);
+      const meta = WATCHLIST_STYLE_META[s.equityCategory] || { icon: '•', label: 'Az.', cls: 'bg-gray-100 text-gray-700 border-gray-200 dark:bg-white/10 dark:text-gray-300 dark:border-white/10' };
+      const prc = Number(s.currentPrice) > 0 ? `${Number(s.currentPrice).toFixed(2)} ${escapeHtml(s.currency || '')}` : '-';
+      const originTag = s.inWatchlist
+        ? '<span class="px-1 py-0.5 rounded bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 text-[9px]">📌 WL</span>'
+        : '<span class="px-1 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300 text-[9px]">💼 PTF</span>';
+
+      return `
+        <label class="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-violet-50/50 dark:hover:bg-white/[0.04] transition ${checked ? 'bg-violet-50/70 dark:bg-violet-950/20' : ''}">
+          <div class="flex items-center space-x-2 min-w-0">
+            <input type="checkbox" class="watchlist-stock-flag-checkbox rounded border-gray-300 text-violet-600 focus:ring-violet-500 cursor-pointer shrink-0" value="${escapeHtml(t)}" ${checked ? 'checked' : ''} />
+            <span class="font-mono font-bold text-[11px] text-gray-900 dark:text-white shrink-0">${escapeHtml(t)}</span>
+            <span class="text-[11px] text-gray-500 dark:text-gray-400 truncate">${escapeHtml(s.name || t)}</span>
+          </div>
+          <div class="flex items-center space-x-1.5 shrink-0 font-mono text-[10px]">
+            ${originTag}
+            <span class="hidden sm:inline-block px-1.5 py-0.5 rounded border text-[9px] font-bold ${meta.cls}">${meta.icon} ${escapeHtml(meta.label)}</span>
+            <span class="text-gray-600 dark:text-gray-300">${prc}</span>
+          </div>
+        </label>
+      `;
+    }).join('');
+
+    container.querySelectorAll('.watchlist-stock-flag-checkbox').forEach(cb => {
+      cb.addEventListener('change', (e) => {
+        const t = String(e.target.value || '').toUpperCase();
+        if (!t) return;
+        if (e.target.checked) {
+          selectedWatchlistFlags.add(t);
+          const sel = document.getElementById('watchlistStockSelect');
+          if (sel) {
+            sel.value = t;
+            updateWatchlistStyleBadgeForTicker(t);
+            prepareWatchlistStockPrompt(t);
+          }
+        } else {
+          selectedWatchlistFlags.delete(t);
+        }
+        e.target.closest('label')?.classList.toggle('bg-violet-50/70', e.target.checked);
+        e.target.closest('label')?.classList.toggle('dark:bg-violet-950/20', e.target.checked);
+        updateSelectedWatchlistCountUi();
+      });
+    });
+
+    updateSelectedWatchlistCountUi();
+  }
 
   function updateWatchlistStyleBadgeForTicker(ticker) {
     const badge = document.getElementById('watchlistStockStyleBadge');
@@ -1277,6 +1395,7 @@
       if (!data.success || !Array.isArray(data.items) || data.items.length === 0) {
         sel.innerHTML = '<option value="">Nessun titolo azionario in Watchlist</option>';
         cachedWatchlistStocks = [];
+        renderWatchlistStocksChecklist([]);
         updateWatchlistStyleBadgeForTicker('');
         return;
       }
@@ -1304,6 +1423,7 @@
       if (prevVal && sel.querySelector(`option[value="${prevVal}"]`)) {
         sel.value = prevVal;
       }
+      renderWatchlistStocksChecklist(data.items);
       updateWatchlistStyleBadgeForTicker(sel.value);
       if (sel.value) {
         prepareWatchlistStockPrompt(sel.value);
@@ -1311,6 +1431,7 @@
     } catch (err) {
       console.warn('[AI Watchlist] Errore caricamento titoli:', err);
       sel.innerHTML = '<option value="">Errore caricamento watchlist</option>';
+      renderWatchlistStocksChecklist([]);
     }
   }
 
@@ -1451,22 +1572,18 @@
     }
   }
 
-  async function runWatchlistStockAnalysis() {
-    if (isAiGenerating) return;
-    const sel = document.getElementById('watchlistStockSelect');
-    const ticker = (sel?.value || '').trim().toUpperCase();
-    if (!ticker) {
-      showPromptFeedback('Seleziona un titolo azionario dalla lista.', true);
-      return;
-    }
+  function getLocalDateTimeInputValue(date = new Date()) {
+    const d = (date instanceof Date && !isNaN(date.getTime())) ? date : new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
 
+  async function executeSingleImmediateStockAnalysis(ticker, selectedLlm) {
     const item = cachedWatchlistStocks.find(s => s.ticker === ticker);
-    const styleMeta = item?.equityCategory ? WATCHLIST_STYLE_META[item.equityCategory] : null;
-    const styleTag = styleMeta ? ` [${styleMeta.icon} ${styleMeta.label}]` : '';
     const cachedPromptObj = preparedWatchlistPrompts.get(ticker);
-    const selectedLlm = getSelectedStockLlm(false);
     const nowLocalIso = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ');
     const liveResId = `live-${ticker}-${Date.now()}`;
+    const lineKey = `live-${ticker}`;
 
     activeLiveStockAnalyses.set(liveResId, {
       reservationId: liveResId,
@@ -1497,20 +1614,7 @@
       updateLiveReservationProgress(liveResId, st.pct, st.text);
     }, 3500);
 
-    openAiConsole({
-      title: `🖥️ Analisi AI Titolo • ${ticker} (${selectedLlm.model})`,
-      status: 'running',
-      badgeText: 'IN ESECUZIONE'
-    });
-    logAiConsole(`🔎 Analisi AI Titolo Watchlist (${selectedLlm.model}): ${ticker}${styleTag}`, 'step');
-    logAiConsole(`Compilazione snapshot multi-periodo e regole stile azionario (${selectedLlm.provider})...`, 'info');
-    setAiConsoleThinking(`${selectedLlm.model} (${ticker}) sta analizzando il titolo ${ticker}...`);
-
-    const runBtn = document.getElementById('btnRunWatchlistAnalysis');
-    const sendBtn = document.getElementById('btnSendPrompt');
-    if (runBtn) runBtn.disabled = true;
-    if (sendBtn) sendBtn.disabled = true;
-    isAiGenerating = true;
+    logAiConsoleSingleLine(lineKey, `${ticker} • Tempo Reale • ${selectedLlm.model} — Analisi in corso...`, 'step');
 
     try {
       const res = await fetch('/api/ai/watchlist-analyze', {
@@ -1525,28 +1629,25 @@
       });
       const data = await res.json();
       clearInterval(progressTimer);
-      clearAiConsoleThinking();
 
       if (!res.ok || !data.success || !data.response) {
         activeLiveStockAnalyses.delete(liveResId);
         renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
-        logAiConsole(`Esito ${ticker}: ERRORE — ${data.error || 'Operazione non riuscita.'}`, 'error');
-        updateConsoleStatusBadge('error', 'ERRORE');
+        const errText = data.error || 'Operazione non riuscita.';
+        logAiConsoleSingleLine(lineKey, `${ticker} • Tempo Reale • ${selectedLlm.model} — Esito: ERRORE (${errText})`, 'error');
         if (resolveAiAdvisorSectionMode() !== 'asset') {
-          appendModelMessage(`⚠️ **Errore analisi ${escapeHtml(ticker)}:**\n\n${data.error || 'Operazione non riuscita.'}`, { model: 'Errore' });
+          appendModelMessage(`⚠️ **Errore analisi ${escapeHtml(ticker)}:**\n\n${errText}`, { model: 'Errore' });
         }
-        return;
+        return false;
       }
 
       updateLiveReservationProgress(liveResId, 100, 'Analisi completata — salvataggio...');
       const usedModel = data.model || selectedLlm.model;
-      logAiConsole(`Esito ${ticker}: COMPLETATA (${usedModel})${data.verdict ? ` • Rating: ${data.verdict}` : ''} — Clicca la tabella nello Storico per il dettaglio.`, 'success');
-      setAiConsoleOutput('', {
-        status: 'done',
-        statusOnly: true,
-        badgeText: data.verdict || 'COMPLETATA',
-        title: `🖥️ Stato Elaborazione AI • ${ticker} (${usedModel})`
-      });
+      logAiConsoleSingleLine(
+        lineKey,
+        `${ticker} • Tempo Reale • ${usedModel} — Esito: ${data.verdict || 'COMPLETATA'}`,
+        'success'
+      );
 
       if (data.prompt) {
         preparedWatchlistPrompts.set(ticker, {
@@ -1575,6 +1676,64 @@
       }
 
       activeLiveStockAnalyses.delete(liveResId);
+      return true;
+    } catch (err) {
+      clearInterval(progressTimer);
+      activeLiveStockAnalyses.delete(liveResId);
+      renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
+      logAiConsoleSingleLine(lineKey, `${ticker} • Tempo Reale • ${selectedLlm.model} — Esito: ERRORE (${err.message})`, 'error');
+      if (resolveAiAdvisorSectionMode() !== 'asset') {
+        appendModelMessage(`⚠️ **Errore di rete:** ${err.message}`, { model: 'Errore' });
+      }
+      return false;
+    } finally {
+      clearInterval(progressTimer);
+      if (activeLiveStockAnalyses.has(liveResId)) {
+        activeLiveStockAnalyses.delete(liveResId);
+        renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
+      }
+    }
+  }
+
+  async function runWatchlistStockAnalysis() {
+    if (isAiGenerating) return;
+    const flaggedTickers = getSelectedWatchlistTickers();
+    const sel = document.getElementById('watchlistStockSelect');
+    const focusedTicker = (sel?.value || '').trim().toUpperCase();
+    const targetTickers = flaggedTickers.length > 0 ? flaggedTickers : (focusedTicker ? [focusedTicker] : []);
+
+    if (targetTickers.length === 0) {
+      showPromptFeedback('Seleziona almeno un titolo azionario dalla lista.', true);
+      return;
+    }
+
+    const selectedLlm = getSelectedStockLlm(false);
+    openAiConsole({
+      title: `🖥️ Console Esito Analisi AI (Tempo Reale • ${selectedLlm.model})`,
+      status: 'running',
+      badgeText: targetTickers.length > 1 ? `0/${targetTickers.length}` : 'IN ESECUZIONE'
+    });
+
+    const runBtn = document.getElementById('btnRunWatchlistAnalysis');
+    const sendBtn = document.getElementById('btnSendPrompt');
+    if (runBtn) runBtn.disabled = true;
+    if (sendBtn) sendBtn.disabled = true;
+    isAiGenerating = true;
+
+    let okCount = 0;
+    try {
+      for (const t of targetTickers) {
+        const ok = await executeSingleImmediateStockAnalysis(t, selectedLlm);
+        if (ok) okCount += 1;
+      }
+
+      setAiConsoleOutput('', {
+        status: okCount > 0 ? 'done' : 'error',
+        statusOnly: true,
+        badgeText: okCount === targetTickers.length ? 'COMPLETATA' : (okCount > 0 ? `${okCount}/${targetTickers.length}` : 'ERRORE'),
+        title: `🖥️ Console Esito Analisi AI • ${targetTickers.join(', ')} (${selectedLlm.model})`
+      });
+
       loadSavedReportsCount();
       if (typeof loadStockAnalysesHistory === 'function') {
         loadStockAnalysesHistory();
@@ -1582,20 +1741,7 @@
       if (typeof refreshActiveReportsList === 'function') {
         refreshActiveReportsList();
       }
-    } catch (err) {
-      clearInterval(progressTimer);
-      activeLiveStockAnalyses.delete(liveResId);
-      renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
-      clearAiConsoleThinking();
-      logAiConsole(`Errore di rete: ${err.message}`, 'error');
-      updateConsoleStatusBadge('error');
-      appendModelMessage(`⚠️ **Errore di rete:** ${err.message}`, { model: 'Errore' });
     } finally {
-      clearInterval(progressTimer);
-      if (activeLiveStockAnalyses.has(liveResId)) {
-        activeLiveStockAnalyses.delete(liveResId);
-        renderStockAnalysesHistory(cachedStockHistoryReports, getMergedReservedHistoryItems());
-      }
       if (runBtn) runBtn.disabled = false;
       if (sendBtn) sendBtn.disabled = false;
       isAiGenerating = false;
@@ -1607,6 +1753,7 @@
   // ==========================================
   let watchlistSchedulePollTimer = null;
   let lastScheduleCompletedSnapshot = '';
+  const seenScheduleOutcomeStatus = new Map();
 
   const SCHEDULE_STATUS_META = {
     PENDING: { icon: '⏳', label: 'In Coda', cls: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border-blue-500/30' },
@@ -1624,7 +1771,7 @@
     if (f === 'DAILY') return `Giornaliera • ${hh}:${mm}`;
     if (f === 'WEEKLY') return `Settimanale • ${hh}:${mm}`;
     if (f === 'MONTHLY') return `Mensile • ${hh}:${mm}`;
-    return 'Coda (Una tantum)';
+    return 'Batch Temporizzato';
   }
 
   function renderWatchlistSchedules(schedules = [], batches = []) {
@@ -1635,7 +1782,7 @@
     if (!container) return;
 
     if (totalCount === 0) {
-      container.innerHTML = '<div class="text-[11px] font-mono text-gray-400">Nessuna analisi schedulata. Usa "Schedula / Coda" per eseguire in background o in Batch.</div>';
+      container.innerHTML = '<div class="text-[11px] font-mono text-gray-400">Nessun asset schedulato in modalità batch al momento.</div>';
       return;
     }
 
@@ -1677,7 +1824,7 @@
               ${s.last_verdict ? getVerdictBadge(s.last_verdict) : ''}
               <span class="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 text-[9px]">🤖 ${escapeHtml(s.model || DEDICATED_STOCK_MODEL)}</span>
               <span class="text-[10px] text-gray-400">${formatScheduleFrequency(s)}</span>
-              <span class="text-[10px] text-gray-400">• ${s.last_run_at ? `Esito: ${runTime}` : `Prossima: ${runTime}`}</span>
+              <span class="text-[10px] text-gray-400">• ${s.last_run_at ? `Esito: ${runTime}` : `Avvio: ${runTime}`}</span>
             </div>
             ${errNote}
           </div>
@@ -1720,40 +1867,121 @@
       // Refresh archived stock analyses automatically when a queued/scheduled run completes
       const completedSig = data.schedules.map(s => `${s.id}:${s.status}:${s.last_report_id || ''}`).join('|')
         + '||' + batches.map(b => `${b.id}:${b.status}`).join('|');
+
       if (lastScheduleCompletedSnapshot && lastScheduleCompletedSnapshot !== completedSig) {
         if (typeof loadStockAnalysesHistory === 'function') loadStockAnalysesHistory();
         loadSavedReportsCount();
-        if (activeConsoleScheduleId !== null) {
-          const watched = data.schedules.find(s => Number(s.id) === Number(activeConsoleScheduleId));
-          if (watched && watched.status === 'COMPLETED' && watched.last_report_id) {
-            logAiConsole(`Esito ${watched.ticker}: COMPLETATA (${watched.model || '-'}) • Rating: ${watched.last_verdict || '-'} — Clicca la tabella nello Storico per il dettaglio.`, 'success');
-            setAiConsoleOutput('', {
-              status: 'done',
-              statusOnly: true,
-              badgeText: watched.last_verdict || 'COMPLETATA',
-              title: `🖥️ Stato Coda AI • ${watched.ticker}`
-            });
-            activeConsoleScheduleId = null;
-          } else if (watched && watched.status === 'FAILED') {
-            logAiConsole(`Esito ${watched.ticker}: ERRORE — ${watched.last_error || 'Esecuzione fallita'}`, 'error');
-            updateConsoleStatusBadge('error', 'ERRORE');
-            activeConsoleScheduleId = null;
+
+        data.schedules.forEach(s => {
+          const prevStatus = seenScheduleOutcomeStatus.get(s.id);
+          if (prevStatus && prevStatus !== s.status) {
+            if (s.status === 'COMPLETED' && s.last_report_id) {
+              logAiConsoleSingleLine(
+                `sched-${s.id}`,
+                `${s.ticker} • Batch • ${s.model || '-'} — Esito: ${s.last_verdict || 'COMPLETATA'}`,
+                'success'
+              );
+              if (Number(activeConsoleScheduleId) === Number(s.id)) {
+                setAiConsoleOutput('', { status: 'done', statusOnly: true, badgeText: s.last_verdict || 'COMPLETATA' });
+                activeConsoleScheduleId = null;
+              }
+            } else if (s.status === 'FAILED') {
+              logAiConsoleSingleLine(
+                `sched-${s.id}`,
+                `${s.ticker} • Batch • ${s.model || '-'} — Esito: ERRORE (${s.last_error || 'Fallita'})`,
+                'error'
+              );
+              if (Number(activeConsoleScheduleId) === Number(s.id)) {
+                updateConsoleStatusBadge('error', 'ERRORE');
+                activeConsoleScheduleId = null;
+              }
+            }
           }
-        }
+        });
       }
+      data.schedules.forEach(s => seenScheduleOutcomeStatus.set(s.id, s.status));
       lastScheduleCompletedSnapshot = completedSig;
 
-      const hasActiveQueue = data.schedules.some(s => s.enabled && ['PENDING', 'RUNNING', 'RETRY_WAIT'].includes(s.status) && (s.frequency === 'ONCE' || s.status === 'RUNNING'))
+      const hasActiveQueue = data.schedules.some(s => s.enabled && ['PENDING', 'RUNNING', 'RETRY_WAIT'].includes(s.status))
         || batches.some(b => ['SUBMITTED', 'VALIDATING', 'IN_PROGRESS'].includes(b.status));
       clearTimeout(watchlistSchedulePollTimer);
       if (hasActiveQueue) {
-        watchlistSchedulePollTimer = setTimeout(() => loadWatchlistSchedules(), 8000);
+        watchlistSchedulePollTimer = setTimeout(() => loadWatchlistSchedules(), 10000);
       }
 
       return data.schedules;
     } catch (e) {
       console.warn('[AI Schedules] Errore caricamento coda:', e);
       return [];
+    }
+  }
+
+  async function submitSelectedBatchSchedule() {
+    const selectedTickers = getSelectedWatchlistTickers();
+    if (selectedTickers.length === 0) {
+      showPromptFeedback('Seleziona almeno un titolo con il flag dalla lista.', true);
+      return null;
+    }
+
+    const dtInput = document.getElementById('batchStartDateTimeInput');
+    const intervalInput = document.getElementById('batchIntervalMinutesInput');
+    const intervalVal = parseInt(intervalInput?.value || '5', 10);
+    if (isNaN(intervalVal) || intervalVal < 1 || intervalVal > 120) {
+      showPromptFeedback('L\'intervallo tra esecuzioni batch deve essere tra 1 e 120 minuti.', true);
+      intervalInput?.focus();
+      return null;
+    }
+
+    let startIso = new Date().toISOString();
+    let startDisplay = 'Adesso';
+    if (dtInput && dtInput.value) {
+      const parsedDt = new Date(dtInput.value);
+      if (isNaN(parsedDt.getTime())) {
+        showPromptFeedback('Data/Ora di inizio schedulazione batch non valida.', true);
+        dtInput.focus();
+        return null;
+      }
+      startIso = parsedDt.toISOString();
+      startDisplay = parsedDt.toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+
+    const selectedLlm = getSelectedStockLlm(false);
+
+    try {
+      const res = await fetch('/api/ai/watchlist-schedules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tickers: selectedTickers,
+          provider: selectedLlm.provider,
+          model: selectedLlm.model,
+          frequency: 'ONCE',
+          startAt: startIso,
+          intervalMinutes: intervalVal,
+          executionMode: 'TIMED_BATCH'
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Impossibile creare la schedulazione batch.');
+      }
+
+      const msg = `${selectedTickers.join(', ')} • Batch (${data.count} titoli, inizio ${startDisplay}, ogni ${intervalVal} min) • ${data.model || selectedLlm.model} — Esito: SCHEDULATA`;
+      openAiConsole({
+        title: `🖥️ Console Esito Analisi AI`,
+        status: 'running',
+        badgeText: 'BATCH SCHEDULATO',
+        clearLogs: false
+      });
+      logAiConsoleSingleLine(`batch-create-${Date.now()}`, msg, 'step');
+      showPromptFeedback(`✓ Schedulati ${data.count} titoli in modalità batch (inizio ${startDisplay}, ogni ${intervalVal} min).`);
+      await Promise.all([loadWatchlistSchedules(), loadStockAnalysesHistory()]);
+      return data;
+    } catch (err) {
+      openAiConsole({ title: `🖥️ Console Esito Analisi AI`, status: 'error', badgeText: 'ERRORE', clearLogs: false });
+      logAiConsoleSingleLine(`batch-err-${Date.now()}`, `Schedulazione Batch — Esito: ERRORE (${err.message})`, 'error');
+      showPromptFeedback(err.message, true);
+      return null;
     }
   }
 
@@ -1902,6 +2130,10 @@
     const freqSelect = document.getElementById('scheduleFrequencySelect');
     const timeRow = document.getElementById('scheduleTimeConfigRow');
     const dowRow = document.getElementById('scheduleDowRow');
+    const dtInput = document.getElementById('batchStartDateTimeInput');
+    if (dtInput && !dtInput.value) {
+      dtInput.value = getLocalDateTimeInputValue(new Date());
+    }
 
     const updateFreqVisibility = () => {
       const v = freqSelect?.value || 'ONCE';
@@ -1909,6 +2141,33 @@
       if (dowRow) dowRow.classList.toggle('hidden', v !== 'WEEKLY');
     };
     freqSelect?.addEventListener('change', updateFreqVisibility);
+
+    document.getElementById('btnFlagAllWatchlist')?.addEventListener('click', () => {
+      selectedWatchlistFlags.clear();
+      cachedWatchlistStocks.filter(s => s.inWatchlist).forEach(s => selectedWatchlistFlags.add(String(s.ticker).toUpperCase()));
+      renderWatchlistStocksChecklist(cachedWatchlistStocks);
+    });
+    document.getElementById('btnFlagAllStocks')?.addEventListener('click', () => {
+      selectedWatchlistFlags.clear();
+      cachedWatchlistStocks.forEach(s => selectedWatchlistFlags.add(String(s.ticker).toUpperCase()));
+      renderWatchlistStocksChecklist(cachedWatchlistStocks);
+    });
+    document.getElementById('btnClearFlagStocks')?.addEventListener('click', () => {
+      selectedWatchlistFlags.clear();
+      renderWatchlistStocksChecklist(cachedWatchlistStocks);
+    });
+
+    document.getElementById('btnBatchDateTimePicker')?.addEventListener('click', () => {
+      const inp = document.getElementById('batchStartDateTimeInput');
+      if (!inp) return;
+      if (!inp.value) inp.value = getLocalDateTimeInputValue(new Date());
+      if (typeof inp.showPicker === 'function') {
+        try { inp.showPicker(); } catch { inp.focus(); }
+      } else {
+        inp.focus();
+      }
+    });
+    document.getElementById('btnScheduleBatchSelected')?.addEventListener('click', submitSelectedBatchSchedule);
 
     document.getElementById('btnPreviewWatchlistPrompt')?.addEventListener('click', openWatchlistPromptPreviewModal);
     document.getElementById('btnClosePromptPreviewModal')?.addEventListener('click', () => previewModal?.classList.add('hidden'));
@@ -3480,6 +3739,7 @@
     applyAiAdvisorSectionLayout,
     openAiConsole,
     logAiConsole,
+    logAiConsoleSingleLine,
     setAiConsoleOutput,
     clearAiConsole,
     closeAiConsole,
@@ -3489,6 +3749,9 @@
     resetChatHistory,
     renderMarkdown,
     loadWatchlistStocksForAi,
+    renderWatchlistStocksChecklist,
+    getSelectedWatchlistTickers,
+    submitSelectedBatchSchedule,
     loadConfiguredStockLlms,
     getSelectedStockLlm,
     prepareWatchlistStockPrompt,

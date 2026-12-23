@@ -25,6 +25,8 @@ const {
 const STOCK_ANALYSIS_MODEL = DEFAULT_STOCK_ANALYSIS_MODEL || 'gemini-flash-latest';
 const VALID_FREQUENCIES = ['ONCE', 'DAILY', 'WEEKLY', 'MONTHLY'];
 const RETRY_DELAY_MINUTES = [2, 5, 15];
+const MIN_BATCH_INTERVAL_MINUTES = 1;
+const MAX_BATCH_INTERVAL_MINUTES = 120;
 
 let isQueueProcessing = false;
 
@@ -152,7 +154,9 @@ function createOrQueueStockSchedules({
   dayOfWeek = null,
   delaySeconds = 0,
   staggerSeconds = 20,
-  maxAttempts = 3
+  maxAttempts = 3,
+  startAt = null,
+  intervalMinutes = null
 }) {
   const freq = VALID_FREQUENCIES.includes(String(frequency || '').toUpperCase())
     ? String(frequency).toUpperCase()
@@ -173,15 +177,36 @@ function createOrQueueStockSchedules({
   const resolvedModel = String(model || fallbackSlot.model || STOCK_ANALYSIS_MODEL).trim();
   const resolvedProvider = String(provider || fallbackSlot.provider || inferProviderForModel(resolvedModel, 'gemini')).trim().toLowerCase();
 
-  const h = Math.min(23, Math.max(0, parseInt(runHour, 10) || 22));
-  const m = Math.min(59, Math.max(0, parseInt(runMinute, 10) || 0));
+  let baseDate = new Date();
+  let hasExplicitStart = false;
+  if (startAt) {
+    const parsedStart = (startAt instanceof Date) ? startAt : new Date(startAt);
+    if (!isNaN(parsedStart.getTime())) {
+      baseDate = parsedStart;
+      hasExplicitStart = true;
+    }
+  }
+
+  const hasIntervalMinutes = intervalMinutes !== null && intervalMinutes !== undefined && intervalMinutes !== '';
+  const clampedIntervalMinutes = hasIntervalMinutes
+    ? Math.min(MAX_BATCH_INTERVAL_MINUTES, Math.max(MIN_BATCH_INTERVAL_MINUTES, parseInt(intervalMinutes, 10) || MIN_BATCH_INTERVAL_MINUTES))
+    : null;
+  const effectiveStaggerSeconds = clampedIntervalMinutes !== null
+    ? clampedIntervalMinutes * 60
+    : Math.max(0, Number(staggerSeconds) || 0);
+
+  const h = hasExplicitStart
+    ? baseDate.getHours()
+    : Math.min(23, Math.max(0, parseInt(runHour, 10) || 22));
+  const m = hasExplicitStart
+    ? baseDate.getMinutes()
+    : Math.min(59, Math.max(0, parseInt(runMinute, 10) || 0));
   const dow = (dayOfWeek !== null && dayOfWeek !== undefined && dayOfWeek !== '')
     ? ((parseInt(dayOfWeek, 10) % 7) + 7) % 7
     : null;
   const maxAtt = Math.min(5, Math.max(1, parseInt(maxAttempts, 10) || 3));
 
   const created = [];
-  const now = new Date();
 
   const findActiveOnceStmt = dbInstance.prepare(`
     SELECT id FROM ai_stock_schedules
@@ -207,8 +232,8 @@ function createOrQueueStockSchedules({
     if (freq === 'ONCE') {
       nextRunIso = computeNextRunIso({
         frequency: 'ONCE',
-        delaySeconds: (Number(delaySeconds) || 0) + idx * Math.max(0, Number(staggerSeconds) || 0),
-        fromDate: now
+        delaySeconds: (Number(delaySeconds) || 0) + idx * effectiveStaggerSeconds,
+        fromDate: baseDate
       });
     } else {
       const slotDate = new Date(computeNextRunIso({
@@ -216,10 +241,10 @@ function createOrQueueStockSchedules({
         runHour: h,
         runMinute: m,
         dayOfWeek: dow,
-        fromDate: now
+        fromDate: hasExplicitStart ? new Date(baseDate.getTime() - 60000) : baseDate
       }));
       // Stagger recurring items cleanly so batch runs stay paced
-      slotDate.setSeconds(slotDate.getSeconds() + idx * Math.max(0, Number(staggerSeconds) || 20));
+      slotDate.setSeconds(slotDate.getSeconds() + idx * (effectiveStaggerSeconds || 20));
       nextRunIso = slotDate.toISOString();
     }
 
@@ -827,6 +852,8 @@ module.exports = {
   STOCK_ANALYSIS_MODEL,
   VALID_FREQUENCIES,
   RETRY_DELAY_MINUTES,
+  MIN_BATCH_INTERVAL_MINUTES,
+  MAX_BATCH_INTERVAL_MINUTES,
   STOCK_RATINGS,
   computeNextRunIso,
   saveWatchlistStockReport,
