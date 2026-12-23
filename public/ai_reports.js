@@ -2615,11 +2615,14 @@
   function formatCompactDelta(rawDelta) {
     const str = String(rawDelta || '').trim();
     if (!str || /^n\/d$/i.test(str) || str === '-') return '-';
-    const signedPct = str.match(/([+-]\s*\d+(?:[.,]\d+)?\s*%)/);
+    const normalized = str
+      .replace(/[\u2212\u2013\u2014\u2012\u2010\u2011]/g, '-')
+      .replace(/[≈~]/g, '');
+    const signedPct = normalized.match(/([+-]\s*\d+(?:[.,]\d+)?\s*%)/);
     if (signedPct) return signedPct[1].replace(/\s+/g, '');
-    const plainPct = str.match(/(\d+(?:[.,]\d+)?\s*%)/);
+    const plainPct = normalized.match(/(\d+(?:[.,]\d+)?\s*%)/);
     if (plainPct) return plainPct[1].replace(/\s+/g, '');
-    return str;
+    return normalized;
   }
 
   function formatCompactStockDate(dateStr) {
@@ -3077,6 +3080,14 @@
     const cleanTicker = String(ticker || '').trim().toUpperCase();
     if (!cleanTicker) return;
 
+    const matchesExactTicker = (r) => {
+      const storedTicker = String(r?.ticker || '').trim().toUpperCase();
+      if (storedTicker) return storedTicker === cleanTicker;
+      const titleUpper = String(r?.report_title || '').trim().toUpperCase();
+      const titleMatch = titleUpper.match(/^ANALISI\s+AI\s+([A-Z0-9._-]+)(?:\s|$|\()/);
+      return Boolean(titleMatch && titleMatch[1] === cleanTicker);
+    };
+
     let reports = [];
     try {
       const payload = await fetchAiReports(null, {
@@ -3085,14 +3096,12 @@
         includeMeta: true
       });
       if (Array.isArray(payload?.reports)) {
-        reports = payload.reports;
+        reports = payload.reports.filter(matchesExactTicker);
       }
     } catch (_) {}
 
     if (reports.length === 0) {
-      reports = cachedStockHistoryReports.filter(r =>
-        String(r.ticker || '').trim().toUpperCase() === cleanTicker
-      );
+      reports = cachedStockHistoryReports.filter(matchesExactTicker);
     }
 
     if (reports.length === 0) {

@@ -300,8 +300,18 @@ router.get('/reports', (req, res) => {
 
     if (ticker && String(ticker).trim() && String(ticker).trim().toUpperCase() !== 'ALL') {
       const cleanTicker = String(ticker).trim().toUpperCase();
-      conditions.push("(UPPER(COALESCE(ticker, '')) = ? OR UPPER(report_title) LIKE ?)");
-      params.push(cleanTicker, `%${cleanTicker}%`);
+      conditions.push(`(
+        UPPER(TRIM(COALESCE(ticker, ''))) = ?
+        OR (
+          TRIM(COALESCE(ticker, '')) = ''
+          AND (
+            UPPER(TRIM(report_title)) = ?
+            OR UPPER(TRIM(report_title)) = ?
+            OR UPPER(report_title) LIKE ?
+          )
+        )
+      )`);
+      params.push(cleanTicker, cleanTicker, `ANALISI AI ${cleanTicker}`, `ANALISI AI ${cleanTicker} (%`);
     }
 
     if (equityCategory && String(equityCategory).trim() && String(equityCategory).trim().toUpperCase() !== 'ALL') {

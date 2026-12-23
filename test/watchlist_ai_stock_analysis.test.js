@@ -242,6 +242,11 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.ok(vPrompt.includes('Test GARP ("Reasonable Price")'));
     assert.ok(vPrompt.includes('IRR Implicito'));
     assert.ok(vPrompt.includes('circuiti di pagamento, borse e agenzie di rating'));
+
+    const fairValueCellRule = 'Nella colonna Fair Value Stimato della tabella scrivi esclusivamente il singolo valore numerico con valuta (es. $ 149,00), spostando eventuali calcoli o note sotto la tabella.';
+    for (const p of [muBuilt.prompt, msftPrompt, ispPrompt, eniPrompt, enelPrompt, vPrompt]) {
+      assert.ok(p.includes(fairValueCellRule), 'Prompt must enforce single-value Fair Value cell rule');
+    }
   });
 
   test('API /api/ai/watchlist-stocks, /prompts/watchlist-stock, and /watchlist-analyze work end-to-end and archive report', async () => {
@@ -478,6 +483,19 @@ Ottimi margini.
     assert.equal(qData.reports.length, 1);
     assert.equal(qData.reports[0].ticker, 'AAPL');
     assert.equal(qData.reports[0].verdict, 'HOLD');
+
+    // Exact ticker match: filtering for BA must NOT match BABA (even via legacy empty-ticker fallback)
+    ins.run(adminUser.id, 'Watchlist (BA)', 'Analisi AI BA (Ciclico)', 'BA', 'CICLICO', 'HOLD', 'Boeing ciclico in recupero', 'Report Boeing BA');
+    ins.run(adminUser.id, 'Watchlist (BABA)', 'Analisi AI BABA (Growth)', 'BABA', 'GROWTH', 'BUY', 'Alibaba e-commerce e cloud', 'Report Alibaba BABA');
+    ins.run(adminUser.id, 'Watchlist (BABA)', 'Analisi AI BABA (Growth)', '', 'GROWTH', 'BUY', 'Legacy Alibaba senza colonna ticker', 'Legacy BABA');
+
+    const baRes = await fetch(`${baseUrl}/api/ai/reports?reportType=WATCHLIST_STOCK_ANALYSIS&ticker=BA`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(baRes.status, 200);
+    const baData = await baRes.json();
+    assert.equal(baData.reports.length, 1);
+    assert.equal(baData.reports[0].ticker, 'BA');
   });
 
   test('Frontend Desktop & Mobile AI Advisor views and ai_reports.js include watchlist selector, auto-prompt copy preview, scheduler, rating history, and gemini-flash-latest', () => {
@@ -1203,6 +1221,12 @@ Ottimi margini.
 
     assert.equal(formatCompactDelta('$1.672 (+10,8%)'), '+10,8%');
     assert.equal(formatCompactDelta('(-12,4%)'), '-12,4%');
+    assert.equal(formatCompactDelta('−59%'), '-59%');
+    assert.equal(formatCompactDelta('–8%'), '-8%');
+    assert.equal(formatCompactDelta('~-84%'), '-84%');
+    assert.equal(formatCompactDelta('- ~19%'), '-19%');
+    assert.equal(formatCompactDelta('~−92%'), '-92%');
+    assert.equal(formatCompactDelta('(- 20%)'), '-20%');
 
     const html = renderCompactSensitivityMatrix(parsed7);
     assert.ok(html.includes('$ 1.672') && html.includes('+10,8%'));

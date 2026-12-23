@@ -1799,10 +1799,13 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
     `- Storico Ricavi & Utili Annuali (ultimi anni):\n  | Anno | Ricavi | Utile Netto | Profit Margin |\n  | :--- | :--- | :--- | :--- |\n${revHistLines}`
   ].join('\n');
 
+  const FAIR_VALUE_CELL_RULE = 'Nella colonna Fair Value Stimato della tabella scrivi esclusivamente il singolo valore numerico con valuta (es. $ 149,00), spostando eventuali calcoli o note sotto la tabella.';
+
   const dedicatedBuilder = DEDICATED_STYLE_PROMPT_BUILDERS[cat];
   if (dedicatedBuilder) {
+    const dedicatedPrompt = dedicatedBuilder(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines });
     return {
-      prompt: dedicatedBuilder(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines }),
+      prompt: `${dedicatedPrompt}\n\n- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}`,
       ticker: ctx.ticker,
       name: ctx.name,
       currency: cur,
@@ -1857,7 +1860,9 @@ ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
      | **🐂 Bull Case** | *(piena esecuzione stime consenso)* | ...x | ${sym} ... | ...% |
    - **Giudizio Esplicito sul Prezzo:** **[SOTTOVALUTATO / PREZZO EQUO (FAIR) / SOPRAVVALUTATO]** — Spiega chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} il titolo è sottovalutato *solo* nel Base/Bull oppure anche nello stress test Bear.
    - **Esecuzione Tecnica & Livelli Watchlist:** Commenta il posizionamento rispetto a SMA 50/200gg (eventuale strategia PAC/tranche vs attesa inversione) e la coerenza di Stop Loss, Take Profit e Alert Watchlist.
-6. **Rischi Principali & Verifiche 10-Q/Guidance (3-4 punti concreti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).`;
+6. **Rischi Principali & Verifiche 10-Q/Guidance (3-4 punti concreti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).
+
+- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}`;
 
   return {
     prompt,
