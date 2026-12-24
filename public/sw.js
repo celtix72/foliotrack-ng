@@ -3,7 +3,7 @@
  * Handles offline caching, PWA installability criteria, and native Web Push Notifications.
  */
 
-const CACHE_NAME = 'foliotrack-pwa-v4';
+const CACHE_NAME = 'foliotrack-pwa-v5';
 
 // Core static assets to pre-cache on install (exclude authenticated HTML views)
 const PRECACHE_ASSETS = [
@@ -101,7 +101,11 @@ self.addEventListener('fetch', (event) => {
       }).catch(async () => {
         const cached = await caches.match(req);
         if (cached) return cached;
-        throw new Error('Offline asset unavailable');
+        return new Response('Offline - risorsa non disponibile.', {
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
       })
     );
     return;
@@ -127,6 +131,13 @@ self.addEventListener('fetch', (event) => {
         const resClone = networkRes.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(req, resClone));
         return networkRes;
+      }).catch(async () => {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        return new Response('', {
+          status: 503,
+          statusText: 'Service Unavailable'
+        });
       });
     })
   );

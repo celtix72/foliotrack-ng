@@ -308,8 +308,9 @@ describe('Currency Conversion & Performance Chart Congruency Checks', () => {
     const cashFlowsJs = fs.readFileSync(path.join(__dirname, '../public/chart_cashflows.js'), 'utf8');
     const rangeSelectorJs = fs.readFileSync(path.join(__dirname, '../public/chart_range_selector.js'), 'utf8');
 
-    assert.ok(sw.includes("const CACHE_NAME = 'foliotrack-pwa-v4'"), 'SW cache version must be bumped');
+    assert.ok(sw.includes("const CACHE_NAME = 'foliotrack-pwa-v5'"), 'SW cache version must be bumped');
     assert.ok(sw.includes('isAppScriptOrStyle'), 'SW must serve app JS/CSS network-first');
+    assert.ok(!sw.includes("throw new Error('Offline asset unavailable')"), 'SW must return graceful Response instead of throwing unhandled rejections');
     assert.ok(htmlDesktop.includes('/dashboard.js?v=20261221_03') && htmlDesktop.includes('/chart_range_selector.js?v=20261205_02'));
     assert.ok(htmlMobile.includes('/dashboard.js?v=20261221_03') && htmlMobile.includes('/chart_range_selector.js?v=20261205_02'));
     assert.ok(dashJs.includes('perfChartRequestSeq'), 'renderPerformanceChart must guard against out-of-order responses');
