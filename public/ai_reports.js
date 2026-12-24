@@ -2975,6 +2975,7 @@
             <span class="text-gray-700 dark:text-gray-200 font-semibold whitespace-nowrap" title="${escapeHtml(fullDt)}">${escapeHtml(shortDt)}</span>
             <div class="flex items-center space-x-1 shrink-0">
               ${getCompactVerdictBadge(r.verdict)}
+              <button type="button" class="btn-complete-stock-pdf p-0.5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-950/50 text-indigo-600 dark:text-indigo-300 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Report Completo PDF (Input + Fonti + Prompt + Analisi IA)">📄</button>
               ${resolveAiAdvisorSectionMode() !== 'asset' ? `<button type="button" class="btn-recall-stock-analysis p-0.5 rounded hover:bg-violet-100 dark:hover:bg-violet-950/50 text-violet-600 dark:text-violet-300 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Richiama in chat">💬</button>` : ''}
               <button type="button" class="btn-delete-stock-analysis p-0.5 rounded hover:bg-rose-100 dark:hover:bg-rose-950/40 text-rose-500 text-[10px] leading-none cursor-pointer" data-report-id="${r.id}" title="Elimina analisi">🗑️</button>
             </div>
@@ -3092,6 +3093,12 @@
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         exportAssetAnalysesToPdf(btn.getAttribute('data-ticker'));
+      });
+    });
+    listEl.querySelectorAll('.btn-complete-stock-pdf').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        exportSingleStockReportPdf(btn.getAttribute('data-report-id'), { complete: true });
       });
     });
     listEl.querySelectorAll('.btn-recall-stock-analysis').forEach(btn => {
@@ -3286,6 +3293,235 @@
     const prevTitle = document.title;
     const dateStamp = new Date().toISOString().slice(0, 10);
     document.title = `FolioTrack_Analisi_${cleanTicker}_${dateStamp}`;
+    document.body.classList.add('printing-stock-asset-pdf');
+
+    const cleanup = () => {
+      document.body.classList.remove('printing-stock-asset-pdf');
+      document.title = prevTitle;
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    setTimeout(cleanup, 15000);
+
+    if (typeof window.print === 'function') {
+      window.print();
+    }
+  }
+
+  function extractInlinePromptInputSections(promptText) {
+    const raw = String(promptText || '');
+    if (!raw.trim()) return [];
+    const stripMd = (s) => String(s || '').replace(/\*\*/g, '').replace(/`/g, '').replace(/\s+/g, ' ').trim();
+    const inferSrc = (field, val) => {
+      const fLow = field.toLowerCase();
+      const vLow = val.toLowerCase();
+      if (/finviz/i.test(vLow)) return 'Finviz (PEG) / yF';
+      if (/peter lynch/i.test(vLow)) return 'Calc (da yF)';
+      if (/watchlist|stop loss|take profit|alert utente|note tesi/i.test(fLow)) return 'DB (Watchlist Utente)';
+      if (/sedute|storico disponibile/i.test(fLow)) return 'DB (asset_quotes da yF)';
+      if (/performance|chiusure annuali|reazione post-trimestrale/i.test(fLow)) return 'DB (asset_quotes da yF) + Calc';
+      if (/fcf|pfn|ev\/|p\/fcf|medie mobili|range 52|crescita|margini/i.test(fLow)) return 'yF + Calc';
+      return 'yF (Yahoo Finance)';
+    };
+    const matchers = [
+      { title: '1. Prezzo, Posizionamento & Contesto Tecnico', re: /####?\s*1\.\s*PREZZO[^\n]*\n([\s\S]*?)(?=\n####?\s*2\.|\n###\s|$)/i },
+      { title: '2. Fondamentali, Multipli & Consenso', re: /####?\s*2\.\s*FONDAMENTALI[^\n]*\n([\s\S]*?)(?=\n####?\s*3\.|\n###\s|$)/i },
+      { title: '3. Ultima Trimestrale', re: /####?\s*3\.\s*(?:ULTIMA TRIMESTRALE|ANDAMENTO RISPETTO)[^\n]*\n([\s\S]*?)(?=\n####?\s*4\.|\n###\s|$)/i },
+      { title: '4. Storico Multi-Periodo & Bilanci Annuali', re: /####?\s*4\.\s*STORICO[^\n]*\n([\s\S]*?)(?=\n---\n|\n###\s|$)/i }
+    ];
+    const sections = [];
+    for (const sm of matchers) {
+      const m = raw.match(sm.re);
+      if (!m || !m[1]) continue;
+      const rows = [];
+      for (const line of m[1].split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t.startsWith('- ')) continue;
+        const clean = stripMd(t.slice(2));
+        const cIdx = clean.indexOf(':');
+        if (cIdx > 0) {
+          const field = clean.slice(0, cIdx).trim();
+          const value = clean.slice(cIdx + 1).trim();
+          if (field && value) rows.push({ field, value, source: inferSrc(field, value) });
+        }
+      }
+      if (rows.length > 0) sections.push({ title: sm.title, rows });
+    }
+    return sections;
+  }
+
+  function buildSingleReportCompletePdfHtml(report, { includeInputsAndPrompt = true } = {}) {
+    const r = report || {};
+    const cleanTicker = String(r.ticker || (r.report_title || '').replace(/^Analisi AI\s+/i, '').split(/\s+/)[0] || 'ASSET').trim().toUpperCase();
+    const generatedAt = new Date().toLocaleString('it-IT', {
+      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    });
+    const reportDt = formatReportDate(r.created_at);
+    const llmLabel = `${r.model || '-'}${r.provider ? ` (${r.provider})` : ''}`;
+    const catKey = String(r.equity_category || '').toUpperCase();
+    const catLabel = WATCHLIST_STYLE_META[catKey]?.label || catKey || '-';
+
+    let snap = r.inputSnapshot || null;
+    if (!snap && r.metadata) {
+      try {
+        const meta = typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata;
+        if (meta && meta.inputSnapshot) snap = meta.inputSnapshot;
+      } catch {}
+    }
+    if (!snap && r.prompt) {
+      const fallbackSecs = extractInlinePromptInputSections(r.prompt);
+      if (fallbackSecs.length > 0) {
+        snap = {
+          generatedAt: reportDt,
+          sourcesLegend: [
+            { code: 'yF', label: 'Yahoo Finance (quotazioni live, fondamentali, trimestrali, bilanci, consenso analisti)' },
+            { code: 'Finviz', label: 'Finviz Quote (fallback consenso Wall Street per PEG Ratio)' },
+            { code: 'DB', label: 'Database locale FolioTrack (serie storiche sedute, livelli Watchlist)' },
+            { code: 'Calc', label: 'Metrica derivata/normalizzata localmente dai dati yF/DB' }
+          ],
+          sections: fallbackSecs
+        };
+      }
+    }
+
+    const orU = r.openrouterUsage;
+    const openrouterHtml = orU ? `
+      <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:#eef2ff;border:1px solid #c7d2fe;font-size:10px;font-family:monospace;color:#1e1b4b;">
+        <strong>OpenRouter Audit:</strong> Costo addebitato: <strong>${escapeHtml(formatUsdCost(orU.costUsd))}</strong>
+        ${orU.standardEstimatedCostUsd !== null ? ` (Listino Std: ${escapeHtml(formatUsdCost(orU.standardEstimatedCostUsd))})` : ''}
+        • Stato: <strong>${orU.isDiscounted ? `Sconto applicato (${escapeHtml(orU.servedTier || 'discounted')})` : `Tariffa Standard (${escapeHtml(orU.servedTier || 'standard')})`}</strong>
+        ${orU.totalTokens ? ` • Token Tot: ${Number(orU.totalTokens).toLocaleString('it-IT')}` : ''}
+        ${orU.upstreamProvider ? ` • Provider: ${escapeHtml(orU.upstreamProvider)}` : ''}
+        ${orU.generationId ? ` • ID: ${escapeHtml(orU.generationId)}` : ''}
+      </div>
+    ` : '';
+
+    const legendItems = (snap?.sourcesLegend && Array.isArray(snap.sourcesLegend))
+      ? snap.sourcesLegend
+      : [
+          { code: 'yF', label: 'Yahoo Finance' },
+          { code: 'Finviz', label: 'Finviz Quote (PEG fallback)' },
+          { code: 'DB', label: 'Database FolioTrack (storico sedute & Watchlist)' },
+          { code: 'Calc', label: 'Calcolato localmente dai dati yF/DB' }
+        ];
+
+    const inputsSectionHtml = includeInputsAndPrompt ? `
+      <section style="margin-bottom:18px;">
+        <h2 style="font-size:13px;font-weight:800;text-transform:uppercase;margin:0 0 6px 0;color:#0f172a;border-bottom:1.5px solid #cbd5e1;padding-bottom:4px;">
+          1. Dati di Input &amp; Fonti di Provenienza
+        </h2>
+        <div style="font-size:9.5px;font-family:monospace;color:#334155;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;margin-bottom:10px;">
+          <strong>Legenda Fonti:</strong>
+          ${legendItems.map(l => `<span style="margin-right:10px;"><strong>[${escapeHtml(l.code)}]</strong> ${escapeHtml(l.label)}</span>`).join(' ')}
+        </div>
+        ${snap && Array.isArray(snap.sections) && snap.sections.length > 0 ? snap.sections.map(sec => `
+          <div style="margin-bottom:10px;page-break-inside:avoid;break-inside:avoid;">
+            <h3 style="font-size:11px;font-weight:700;margin:0 0 4px 0;color:#1e293b;">${escapeHtml(sec.title)}</h3>
+            <table style="width:100%;border-collapse:collapse;font-size:9.5px;font-family:monospace;">
+              <thead>
+                <tr style="background:#f1f5f9;">
+                  <th style="padding:4px 6px;border:1px solid #cbd5e1;text-align:left;width:26%;">Parametro Input</th>
+                  <th style="padding:4px 6px;border:1px solid #cbd5e1;text-align:left;width:54%;">Valore Snapshot</th>
+                  <th style="padding:4px 6px;border:1px solid #cbd5e1;text-align:left;width:20%;">Fonte Dati</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${(sec.rows || []).map(row => `
+                  <tr>
+                    <td style="padding:4px 6px;border:1px solid #cbd5e1;font-weight:700;vertical-align:top;">${escapeHtml(row.field)}</td>
+                    <td style="padding:4px 6px;border:1px solid #cbd5e1;vertical-align:top;word-break:break-word;">${escapeHtml(row.value)}</td>
+                    <td style="padding:4px 6px;border:1px solid #cbd5e1;vertical-align:top;font-weight:700;color:#3730a3;">${escapeHtml(row.source || 'yF')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `).join('') : '<p style="font-size:11px;font-family:monospace;color:#64748b;">Dettagli snapshot input estratti dal prompt nella sezione successiva.</p>'}
+      </section>
+
+      <section style="margin-bottom:18px;page-break-before:always;break-before:page;">
+        <h2 style="font-size:13px;font-weight:800;text-transform:uppercase;margin:0 0 6px 0;color:#0f172a;border-bottom:1.5px solid #cbd5e1;padding-bottom:4px;">
+          2. Prompt IA Completo Inviato al Modello
+        </h2>
+        <pre style="white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;line-height:1.42;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px;color:#0f172a;margin:0;">${escapeHtml(r.prompt || 'Prompt non archiviato per questo report.')}</pre>
+      </section>
+    ` : '';
+
+    const outputHeadingNum = includeInputsAndPrompt ? '3. ' : '';
+    const outputPageBreak = includeInputsAndPrompt ? 'page-break-before:always;break-before:page;' : '';
+    const docTypeLabel = includeInputsAndPrompt
+      ? 'Report Completo di Analisi IA (Dati di Input + Fonti + Prompt + Output IA)'
+      : 'Report Standard di Analisi IA';
+
+    return `
+      <div style="font-family:system-ui,-apple-system,sans-serif;color:#111827;background:#ffffff;padding:8px;">
+        <header style="border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;">
+            <h1 style="font-size:18px;font-weight:800;margin:0;">FolioTrack AI • ${escapeHtml(r.report_title || `Analisi AI ${cleanTicker}`)}</h1>
+            <span style="font-size:10px;font-family:monospace;color:#475569;">Esportato il ${escapeHtml(generatedAt)}</span>
+          </div>
+          <div style="font-size:11px;font-family:monospace;color:#334155;margin-top:4px;display:flex;flex-wrap:wrap;gap:12px;">
+            <span><strong>Tipo:</strong> ${escapeHtml(docTypeLabel)}</span>
+            <span><strong>Titolo:</strong> ${escapeHtml(cleanTicker)}</span>
+            <span><strong>Categoria:</strong> ${escapeHtml(catLabel)}</span>
+            <span><strong>Rating:</strong> ${escapeHtml(r.verdict || '-')}</span>
+            <span><strong>Data Analisi:</strong> ${escapeHtml(reportDt)}</span>
+            <span><strong>LLM:</strong> ${escapeHtml(llmLabel)}</span>
+          </div>
+          ${openrouterHtml}
+        </header>
+
+        ${inputsSectionHtml}
+
+        <section style="${outputPageBreak}">
+          <h2 style="font-size:13px;font-weight:800;text-transform:uppercase;margin:0 0 8px 0;color:#0f172a;border-bottom:1.5px solid #cbd5e1;padding-bottom:4px;">
+            ${outputHeadingNum}Output Completo dell'Analisi IA
+          </h2>
+          <div class="ai-markdown-body" style="font-size:11.5px;line-height:1.5;color:#111827;">
+            ${renderMarkdown(r.content || '')}
+          </div>
+        </section>
+
+        <footer style="margin-top:18px;padding-top:8px;border-top:1px solid #e2e8f0;font-size:10px;font-family:monospace;color:#64748b;text-align:center;">
+          FolioTrack AI Advisor • Documento generato il ${escapeHtml(generatedAt)} — Scopo informativo ed educativo, non costituisce consulenza finanziaria personalizzata.
+        </footer>
+      </div>
+    `;
+  }
+
+  async function exportSingleStockReportPdf(reportOrId, { complete = true } = {}) {
+    let report = (typeof reportOrId === 'object' && reportOrId !== null) ? reportOrId : null;
+    const reportId = report ? report.id : reportOrId;
+
+    if (!report || !report.prompt || !report.content || (complete && !report.inputSnapshot)) {
+      if (!reportId) return;
+      try {
+        const res = await fetch(`/api/ai/reports/${reportId}`);
+        const data = await res.json();
+        if (data.success && data.report) {
+          report = data.report;
+        }
+      } catch (_) {}
+    }
+
+    if (!report) {
+      showPromptFeedback('Impossibile caricare i dati completi del report per il PDF.', true);
+      return;
+    }
+
+    ensureAssetPdfPrintStyle();
+    let container = document.getElementById('stockAssetPdfPrintContainer');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'stockAssetPdfPrintContainer';
+      document.body.appendChild(container);
+    }
+    container.innerHTML = buildSingleReportCompletePdfHtml(report, { includeInputsAndPrompt: complete });
+
+    const prevTitle = document.title;
+    const cleanTicker = String(report.ticker || 'REPORT').trim().toUpperCase();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    document.title = `FolioTrack_${complete ? 'Completo' : 'Standard'}_${cleanTicker}_${dateStamp}`;
     document.body.classList.add('printing-stock-asset-pdf');
 
     const cleanup = () => {
@@ -4092,6 +4328,7 @@
     const copyViewerBtn = document.getElementById('viewerCopyBtn');
     const deleteViewerBtn = document.getElementById('viewerDeleteBtn');
     const printViewerBtn = document.getElementById('viewerPrintBtn');
+    const completePdfViewerBtn = document.getElementById('viewerCompletePdfBtn');
 
     const hideViewer = () => {
       if (!viewerModal) return;
@@ -4121,7 +4358,17 @@
     });
 
     printViewerBtn?.addEventListener('click', () => {
-      window.print();
+      if (currentViewedReport?.id) {
+        exportSingleStockReportPdf(currentViewedReport, { complete: false });
+      } else {
+        window.print();
+      }
+    });
+
+    completePdfViewerBtn?.addEventListener('click', () => {
+      if (currentViewedReport?.id) {
+        exportSingleStockReportPdf(currentViewedReport, { complete: true });
+      }
     });
   }
 
@@ -4372,6 +4619,8 @@
     openReservedBatchViewer,
     buildAssetAnalysesPdfHtml,
     exportAssetAnalysesToPdf,
+    buildSingleReportCompletePdfHtml,
+    exportSingleStockReportPdf,
     recallStockAnalysisIntoChat,
     fetchAiReports,
     loadSavedReportsCount,

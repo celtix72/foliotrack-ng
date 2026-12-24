@@ -1816,11 +1816,14 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
     `- Storico Ricavi & Utili Annuali (ultimi anni):\n  | Anno | Ricavi | Utile Netto | Profit Margin |\n  | :--- | :--- | :--- | :--- |\n${revHistLines}`
   ].join('\n');
 
+  const inputSnapshot = buildStockInputSnapshot(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines });
+
   const dedicatedBuilder = DEDICATED_STYLE_PROMPT_BUILDERS[cat];
   if (dedicatedBuilder) {
     const dedicatedPrompt = dedicatedBuilder(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines });
     return {
       prompt: `${dedicatedPrompt}\n\n- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}\n- **Formato Numeri & Segni Matrice:** ${SENSITIVITY_OUTPUT_FORMAT_RULE}`,
+      inputSnapshot,
       ticker: ctx.ticker,
       name: ctx.name,
       currency: cur,
@@ -1883,6 +1886,7 @@ ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
 
   return {
     prompt,
+    inputSnapshot,
     ticker: ctx.ticker,
     name: ctx.name,
     currency: cur,
@@ -2177,6 +2181,218 @@ function extractStockSensitivityMatrix(markdownText) {
   };
 }
 
+function resolvePriceSourceLabel(asset) {
+  const ds = String(asset?.dataSource || 'YAHOO').trim().toUpperCase();
+  if (ds === 'BORSA_ITALIANA') return 'Borsa Italiana';
+  if (ds === 'GOOGLE_FINANCE') return 'Google Finance';
+  if (ds === 'MANUAL') return 'Manuale DB';
+  return 'yF (Yahoo Finance)';
+}
+
+function resolveFundamentalsSourceLabel(ctx, f) {
+  const src = String(ctx?.fundamentalsSource || 'NONE').trim().toUpperCase();
+  let label = 'yF (Yahoo Finance)';
+  if (src === 'LIVE') label = 'yF (Yahoo Finance Live)';
+  else if (src === 'CACHE') label = 'yF (Yahoo Finance Cache)';
+  else if (src === 'STALE_CACHE') label = 'yF (Yahoo Finance Cache)';
+  else if (src === 'NONE') label = 'DB Locale';
+  if (f?.fxNormalized && f?.financialCurrency && f?.currency) {
+    label += ` • FX ${f.financialCurrency}→${f.currency}`;
+  }
+  return label;
+}
+
+function resolvePegSourceTag(f) {
+  const raw = String(f?.pegSource || '').trim();
+  if (!raw) return f?.pegRatio !== null && f?.pegRatio !== undefined ? 'yF' : 'N/D';
+  if (/finviz/i.test(raw)) return 'Finviz';
+  if (/lynch|formula/i.test(raw)) return 'Calc (Peter Lynch da yF)';
+  if (/yahoo/i.test(raw)) return 'yF (Key Stats)';
+  return raw;
+}
+
+/**
+ * Builds a complete, audited snapshot of every input datum used to construct the AI stock prompt
+ * together with its explicit origin source (`yF`, `Finviz`, `Borsa Italiana`, `DB`, `Calc`).
+ */
+function buildStockInputSnapshot(ctx, base) {
+  const { f = {}, pc = {}, qp = null, cur = 'USD', acctCur, hasCurrencyMismatch, sym = '$', peTrail, peFwd, divYield, beta, peHistLines } = base || {};
+  const s = buildPromptSnapshotMetrics(ctx, base || {});
+  const ac = acctCur || cur;
+  const priceSrc = resolvePriceSourceLabel(ctx?.asset);
+  const fundSrc = resolveFundamentalsSourceLabel(ctx, f);
+  const dbQuotesSrc = ctx?.asset?.dataSource === 'BORSA_ITALIANA' ? 'DB (asset_quotes da Borsa Italiana)' : 'DB (asset_quotes da yF)';
+  const pegSrc = resolvePegSourceTag(f);
+
+  const periodsSummary = Object.entries(ctx?.historicalPeriods || {})
+    .map(([lbl, info]) => `${lbl}: ${fmtPct(info.changePct)}${info.refPrice ? ` (${sym} ${fmtNum(info.refPrice)})` : ''}`)
+    .join(' | ') || 'N/D';
+
+  const yearlyQuoteLines = (Array.isArray(ctx?.yearlyPriceHistory) && ctx.yearlyPriceHistory.length > 0)
+    ? ctx.yearlyPriceHistory.map(y => `${y.year} (${y.date}): ${sym} ${fmtNum(y.close)} (${fmtPct(y.yoyPct)})`).join(' • ')
+    : 'N/D';
+
+  const revHistRows = (Array.isArray(f.revenueHistory) && f.revenueHistory.length > 0)
+    ? f.revenueHistory.map(r => `${r.year}: Ricavi ${fmtBigMoney(r.revenue, ac)} | Utile ${fmtBigMoney(r.earnings, ac)} | Margine ${r.profitMargin !== null && r.profitMargin !== undefined ? `${fmtNum(r.profitMargin, 2)}%` : 'N/D'}`).join(' • ')
+    : 'N/D';
+
+  return {
+    generatedAt: s.todayStr,
+    ticker: ctx?.ticker || '-',
+    currency: cur,
+    accountingCurrency: ac,
+    priceSource: priceSrc,
+    fundamentalsSource: fundSrc,
+    sourcesLegend: [
+      { code: 'yF', label: 'Yahoo Finance (quotazioni live, fondamentali, trimestrali, bilanci, consenso analisti)' },
+      { code: 'Finviz', label: 'Finviz Quote (fallback consenso Wall Street per PEG Ratio)' },
+      { code: 'DB', label: 'Database locale FolioTrack (serie storiche sedute, livelli Watchlist, classificazione)' },
+      { code: 'Calc', label: 'Metrica derivata/normalizzata localmente dai dati yF/DB' }
+    ],
+    sections: [
+      {
+        title: '1. Prezzo, Posizionamento & Contesto Tecnico',
+        rows: [
+          { field: `Prezzo Odierno (${s.todayStr})`, value: `${sym} ${fmtNum(pc.currentPrice)} (1D: ${fmtPct(pc.dayChangePercent)} | Prec: ${sym} ${fmtNum(pc.previousClose)})`, source: priceSrc },
+          { field: 'Range 52 Settimane', value: `Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)}) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)})`, source: 'yF + Calc' },
+          { field: 'Medie Mobili (SMA 50gg / 200gg)', value: `SMA50 ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA200 ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})`, source: 'yF + Calc' },
+          { field: 'Storico Sedute Disponibile in DB', value: `${ctx?.quotesCount || 0} sedute`, source: dbQuotesSrc },
+          { field: 'Livelli Watchlist (SL / TP / Alert)', value: `SL: ${s.stopLossStr} | TP: ${s.takeProfitStr} | Alert: ${s.alertStr}`, source: 'DB (Watchlist Utente)' }
+        ]
+      },
+      {
+        title: '2. Fondamentali, Multipli & Consenso Analisti',
+        rows: [
+          { field: 'Profilo & Settore', value: `${ctx?.sector || 'N/D'} | ${ctx?.industry || 'N/D'} | ${ctx?.country || 'N/D'}`, source: fundSrc },
+          { field: 'Classificazione Azionaria', value: `${ctx?.equityCategory || 'VALUE'} (${s.classNote})`, source: ctx?.equityCategorySource === 'MANUAL' ? 'DB (Manuale Utente)' : 'Algoritmo Cascata + yF' },
+          { field: 'Market Cap & Enterprise Value', value: `MCap ${fmtBigMoney(f.marketCap, cur)} | EV ${fmtBigMoney(f.enterpriseValue, cur)}`, source: fundSrc },
+          { field: 'Multipli P/E & P/B & P/S', value: `P/E TTM ${fmtNum(peTrail, 2)}x | P/E Fwd ${fmtNum(peFwd, 2)}x | P/B ${fmtNum(f.priceToBook, 2)}x | P/S ${fmtNum(f.priceToSales, 2)}x`, source: fundSrc },
+          { field: 'PEG Ratio', value: `${fmtNum(f.pegRatio, 2)}x${f.pegSource ? ` (${f.pegSource})` : ''}`, source: pegSrc },
+          { field: 'Multipli EV & Cash Flow', value: `EV/EBITDA ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Rev ${fmtNum(f.enterpriseToRevenue, 2)}x | EV/FCF ${s.evFcfRatio} | P/FCF ${s.pFcfRatio} | FCF Yield ${s.fcfYieldStr}`, source: 'yF + Calc' },
+          { field: 'Crescita & Margini (TTM)', value: `Ricavi YoY ${s.revGrowthYoY} | Gross ${fmtRatioPct(f.grossMargins)} | Op ${fmtRatioPct(f.operatingMargins)} | Profit ${fmtRatioPct(f.profitMargins)} | FCF Margin ${s.fcfMarginVal}`, source: 'yF + Calc' },
+          { field: 'Ritorni sul Capitale & Beta', value: `ROE ${fmtRatioPct(f.returnOnEquity)} | ROA ${fmtRatioPct(f.returnOnAssets)} | ROIC ${s.roicVal} | Beta ${fmtNum(beta, 2)}`, source: fundSrc },
+          { field: 'Dividendi & Remunerazione', value: `Yield ${divYield ? fmtPct(divYield, false) : '0.00%'} | Rate ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Payout FCF ${s.payoutFcfStr} | Avg 5Y ${s.yield5yStr}`, source: 'yF + Calc' },
+          { field: 'Consenso Analisti', value: `${(f.recommendationKey || 'N/D').toUpperCase()} (${f.numberOfAnalystOpinions || 0} analisti) | Target ${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)} (${fmtPct(pc.upsideToMeanTargetPct)})` : 'N/D'} | Range ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'}–${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}`, source: fundSrc }
+        ]
+      },
+      {
+        title: '3. Conto Economico, Bilancio & Ultima Trimestrale',
+        rows: [
+          { field: `Conto Economico TTM (${ac})`, value: `Ricavi ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit ${fmtBigMoney(f.grossProfits, ac)} | EBITDA ${fmtBigMoney(f.ebitda, ac)} | Utile Netto ${fmtBigMoney(f.netIncome, ac)} | EPS TTM ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Fwd ${sym} ${fmtNum(f.forwardEps, 2)}${hasCurrencyMismatch ? ' (valuta bilancio separata)' : ''}`, source: fundSrc },
+          { field: `Bilancio & Cassa (${ac})`, value: `Cassa ${fmtBigMoney(f.totalCash, ac)} | Debito Tot ${fmtBigMoney(f.totalDebt, ac)} | PFN ${s.netDebtStr} | D/E ${fmtNum(f.debtToEquity, 2)} | NetDebt/EBITDA ${s.netDebtEbitdaStr}`, source: 'yF + Calc' },
+          { field: `Flussi di Cassa (${ac})`, value: `OCF ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx ${s.capexStr} | FCF ${fmtBigMoney(f.freeCashflow, ac)} | FCF Conv ${s.fcfConversionStr}`, source: 'yF + Calc' },
+          { field: 'Ultima Trimestrale (Periodo & EPS)', value: qp ? `${qp.quarter || 'N/D'} (chius. ${qp.periodEndDate || 'N/D'}, pubb. ${qp.reportedDate || 'N/D'}) | EPS ${qp.epsActual ?? 'N/D'} vs stima ${qp.epsEstimate ?? 'N/D'} (${fmtPct(qp.surprisePercent)})` : 'N/D', source: fundSrc },
+          { field: 'Risultati Q & Reazione Mercato', value: qp ? `Ricavi Q ${fmtBigMoney(qp.revenue, ac)} (Run-rate ${s.runRateRev ? fmtBigMoney(s.runRateRev, ac) : 'N/D'}) | Utile Q ${fmtBigMoney(qp.earnings, ac)} | Reazione post-Q (${qp.priceDateUsed || 'N/D'}): ${qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} → ${sym} ${fmtNum(pc.currentPrice)} (${fmtPct(qp.changeSinceQuarterPct)})` : 'N/D', source: 'yF + DB + Calc' }
+        ]
+      },
+      {
+        title: '4. Storico Multi-Periodo & Bilanci Annuali',
+        rows: [
+          { field: 'Performance Prezzo Multi-Periodo', value: periodsSummary, source: `${dbQuotesSrc} + Calc` },
+          { field: 'Chiusure Annuali Storiche', value: yearlyQuoteLines, source: dbQuotesSrc },
+          { field: 'Storico Multiplo P/E', value: peHistLines || 'N/D', source: fundSrc },
+          { field: 'Serie Annuale Ricavi & Utili', value: revHistRows, source: fundSrc }
+        ]
+      }
+    ]
+  };
+}
+
+/**
+ * Fallback input reconstructor for historical ai_reports archived before `metadata.inputSnapshot` existed.
+ * Parses the snapshot sections directly from the stored prompt text and tags provenance (`yF`, `Finviz`, `DB`, `Calc`).
+ */
+function extractInputSnapshotFromPromptText(promptText, reportRow = null) {
+  const raw = String(promptText || '');
+  if (!raw.trim()) return null;
+
+  const stripMd = (s) => String(s || '')
+    .replace(/\*\*/g, '')
+    .replace(/`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const dateMatch = raw.match(/SNAPSHOT\s+AL\s+([^\s)]+)/i);
+  const generatedAt = dateMatch ? dateMatch[1] : (reportRow?.created_at || '');
+
+  const inferSourceFromLine = (field, val) => {
+    const fLow = field.toLowerCase();
+    const vLow = val.toLowerCase();
+    if (/finviz/i.test(vLow)) return 'Finviz (PEG) / yF';
+    if (/peter lynch/i.test(vLow)) return 'Calc (da yF)';
+    if (/watchlist|stop loss|take profit|alert utente|note tesi/i.test(fLow)) return 'DB (Watchlist Utente)';
+    if (/sedute|storico disponibile/i.test(fLow)) return 'DB (asset_quotes da yF)';
+    if (/performance|chiusure annuali|reazione post-trimestrale/i.test(fLow)) return 'DB (asset_quotes da yF) + Calc';
+    if (/fcf|pfn|ev\/|p\/fcf|medie mobili|range 52|crescita|margini/i.test(fLow)) return 'yF + Calc';
+    return 'yF (Yahoo Finance)';
+  };
+
+  const sectionMatchers = [
+    { title: '1. Prezzo, Posizionamento & Contesto Tecnico', re: /####?\s*1\.\s*PREZZO[^\n]*\n([\s\S]*?)(?=\n####?\s*2\.|\n###\s|$)/i },
+    { title: '2. Fondamentali, Multipli & Consenso', re: /####?\s*2\.\s*FONDAMENTALI[^\n]*\n([\s\S]*?)(?=\n####?\s*3\.|\n###\s|$)/i },
+    { title: '3. Ultima Trimestrale', re: /####?\s*3\.\s*(?:ULTIMA TRIMESTRALE|ANDAMENTO RISPETTO)[^\n]*\n([\s\S]*?)(?=\n####?\s*4\.|\n###\s|$)/i },
+    { title: '4. Storico Multi-Periodo & Bilanci Annuali', re: /####?\s*4\.\s*STORICO[^\n]*\n([\s\S]*?)(?=\n---\n|\n###\s|$)/i }
+  ];
+
+  const sections = [];
+  for (const sm of sectionMatchers) {
+    const m = raw.match(sm.re);
+    if (!m || !m[1]) continue;
+    const blockLines = m[1].split(/\r?\n/);
+    const rows = [];
+    const tableLines = [];
+
+    for (const line of blockLines) {
+      const t = line.trim();
+      if (!t) continue;
+      if (t.startsWith('|')) {
+        if (!/^\|[\s:|-]+\|$/.test(t)) tableLines.push(t);
+        continue;
+      }
+      if (t.startsWith('- ')) {
+        const clean = stripMd(t.slice(2));
+        const colonIdx = clean.indexOf(':');
+        if (colonIdx > 0) {
+          const field = clean.slice(0, colonIdx).trim();
+          const value = clean.slice(colonIdx + 1).trim();
+          if (field && value) {
+            rows.push({ field, value, source: inferSourceFromLine(field, value) });
+          }
+        }
+      }
+    }
+
+    if (tableLines.length > 1) {
+      const parsedAnnual = tableLines.slice(1).map(rowLine => {
+        const cells = rowLine.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => stripMd(c));
+        return cells.length >= 4 ? `${cells[0]}: Ricavi ${cells[1]} | Utile ${cells[2]} | Margine ${cells[3]}` : cells.join(' | ');
+      }).join(' • ');
+      if (parsedAnnual) {
+        rows.push({ field: 'Serie Annuale Ricavi & Utili', value: parsedAnnual, source: 'yF (Yahoo Finance)' });
+      }
+    }
+
+    if (rows.length > 0) {
+      sections.push({ title: sm.title, rows });
+    }
+  }
+
+  if (sections.length === 0) return null;
+
+  return {
+    generatedAt,
+    ticker: reportRow?.ticker || '',
+    reconstructedFromPrompt: true,
+    sourcesLegend: [
+      { code: 'yF', label: 'Yahoo Finance (quotazioni live, fondamentali, trimestrali, bilanci, consenso analisti)' },
+      { code: 'Finviz', label: 'Finviz Quote (fallback consenso Wall Street per PEG Ratio)' },
+      { code: 'DB', label: 'Database locale FolioTrack (serie storiche sedute, livelli Watchlist)' },
+      { code: 'Calc', label: 'Metrica derivata/normalizzata localmente dai dati yF/DB' }
+    ],
+    sections
+  };
+}
+
 module.exports = {
   STYLE_CONFIG,
   STOCK_RATINGS,
@@ -2187,5 +2403,7 @@ module.exports = {
   getWatchlistEquitiesList,
   buildWatchlistStockContext,
   buildWatchlistStockAnalysisPrompt,
+  buildStockInputSnapshot,
+  extractInputSnapshotFromPromptText,
   generateHeuristicWatchlistStockAssessment
 };

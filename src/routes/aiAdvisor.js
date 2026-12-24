@@ -51,7 +51,8 @@ const {
   extractStockSensitivityMatrix,
   getWatchlistEquitiesList,
   buildWatchlistStockContext,
-  buildWatchlistStockAnalysisPrompt
+  buildWatchlistStockAnalysisPrompt,
+  extractInputSnapshotFromPromptText
 } = require('../utils/watchlistAiPrompt');
 
 const router = express.Router();
@@ -398,28 +399,35 @@ router.get('/reports', (req, res) => {
       } catch {}
     }
 
-    const extractOpenrouterUsageFromMeta = (r) => {
-      const txRow = txByReportId.get(r.id) || null;
-      let metaUsage = null;
+    const extractMetaParsed = (r) => {
       try {
-        const parsedMeta = r.metadata ? JSON.parse(r.metadata) : null;
-        if (parsedMeta && parsedMeta.openrouterUsage) metaUsage = parsedMeta.openrouterUsage;
-      } catch {}
+        return r.metadata ? JSON.parse(r.metadata) : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const extractOpenrouterUsageFromMeta = (r, parsedMeta) => {
+      const txRow = txByReportId.get(r.id) || null;
+      const metaUsage = parsedMeta && parsedMeta.openrouterUsage ? parsedMeta.openrouterUsage : null;
       return txRow || metaUsage || null;
     };
 
     const enrichedRows = rows.map(r => {
-      const openrouterUsage = extractOpenrouterUsageFromMeta(r);
+      const parsedMeta = extractMetaParsed(r);
+      const openrouterUsage = extractOpenrouterUsageFromMeta(r, parsedMeta);
       if (r.report_type !== 'WATCHLIST_STOCK_ANALYSIS') {
         return { ...r, sensitivityMatrix: null, openrouterUsage };
       }
       const explicit = r.content ? extractExplicitSection5Verdict(r.content) : null;
+      const inputSnapshot = parsedMeta?.inputSnapshot || extractInputSnapshotFromPromptText(r.prompt, r);
       return {
         ...r,
         verdict: explicit?.verdict || r.verdict,
         verdict_summary: r.verdict_summary || explicit?.verdictSummary || '',
         sensitivityMatrix: extractStockSensitivityMatrix(r.content),
-        openrouterUsage
+        openrouterUsage,
+        inputSnapshot
       };
     });
 
@@ -472,13 +480,17 @@ router.get('/reports/:id', (req, res) => {
       const txRow = db.prepare('SELECT * FROM openrouter_transactions WHERE report_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1').get(row.id, req.user.id);
       if (txRow) openrouterUsage = formatTransactionRowForClient(txRow);
     } catch {}
-    if (!openrouterUsage && row.metadata) {
-      try {
-        const parsedMeta = JSON.parse(row.metadata);
-        if (parsedMeta?.openrouterUsage) openrouterUsage = parsedMeta.openrouterUsage;
-      } catch {}
+    let parsedMeta = null;
+    if (row.metadata) {
+      try { parsedMeta = JSON.parse(row.metadata); } catch {}
+    }
+    if (!openrouterUsage && parsedMeta?.openrouterUsage) {
+      openrouterUsage = parsedMeta.openrouterUsage;
     }
     row.openrouterUsage = openrouterUsage;
+    if (row.report_type === 'WATCHLIST_STOCK_ANALYSIS') {
+      row.inputSnapshot = parsedMeta?.inputSnapshot || extractInputSnapshotFromPromptText(row.prompt, row);
+    }
     return res.json({ success: true, report: row });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });

@@ -1922,4 +1922,83 @@ Ottimi margini.
     }
     assert.ok(thrownErr && /OpenRouter Batch API \(400\)/.test(thrownErr.message));
   });
+
+  test('Single-asset Complete PDF export includes audited inputSnapshot with yF/Finviz/DB/Calc sources, full AI prompt, and full AI output', async () => {
+    const db = getDb();
+    const {
+      buildWatchlistStockContext,
+      buildWatchlistStockAnalysisPrompt,
+      extractInputSnapshotFromPromptText
+    } = require('../src/utils/watchlistAiPrompt');
+    const { saveWatchlistStockReport } = require('../src/services/aiStockSchedulerService');
+
+    const ctx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'MU', skipLive: true });
+    const built = buildWatchlistStockAnalysisPrompt(ctx);
+    assert.ok(built.inputSnapshot && Array.isArray(built.inputSnapshot.sections) && built.inputSnapshot.sections.length === 4);
+    assert.ok(built.inputSnapshot.sourcesLegend.some(s => s.code === 'yF'));
+    assert.ok(built.inputSnapshot.sourcesLegend.some(s => s.code === 'Finviz'));
+    assert.ok(built.inputSnapshot.sourcesLegend.some(s => s.code === 'DB'));
+
+    const saved = saveWatchlistStockReport({
+      dbInstance: db,
+      userId: 1,
+      ticker: 'MU',
+      result: {
+        provider: 'openrouter',
+        model: 'google/gemini-3-flash-preview',
+        equityCategory: built.equityCategory,
+        equityCategorySource: built.equityCategorySource,
+        styleLabel: built.styleLabel,
+        prompt: built.prompt,
+        inputSnapshot: built.inputSnapshot,
+        message: '#### 5. Verdetto Finale & Sintesi Operativa\n- **Rating Operativo:** **BUY** — Analisi completa test.'
+      },
+      stockContext: ctx
+    });
+
+    const singleRes = await fetch(`${baseUrl}/api/ai/reports/${saved.reportId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(singleRes.status, 200);
+    const singleData = await singleRes.json();
+    assert.ok(singleData.report.inputSnapshot && singleData.report.inputSnapshot.sections.length === 4);
+    assert.ok(singleData.report.prompt.includes('DATI IN INGRESSO'));
+
+    // Also test legacy reconstruction from prompt text when metadata.inputSnapshot is absent
+    const legacySnap = extractInputSnapshotFromPromptText(built.prompt, { ticker: 'MU', created_at: '2026-12-23' });
+    assert.ok(legacySnap && legacySnap.sections.length >= 3);
+    assert.ok(JSON.stringify(legacySnap).includes('yF'));
+
+    // Verify Desktop & Mobile HTML include both Standard & Complete PDF viewer buttons
+    const deskHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor.html'), 'utf8');
+    const mobHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor_mobile.html'), 'utf8');
+    for (const html of [deskHtml, mobHtml]) {
+      assert.ok(html.includes('id="viewerPrintBtn"'));
+      assert.ok(html.includes('id="viewerCompletePdfBtn"'));
+    }
+
+    // Verify frontend builds complete PDF HTML vs standard PDF HTML cleanly
+    const vm = require('vm');
+    const aiJs = fs.readFileSync(path.join(__dirname, '../public/ai_reports.js'), 'utf8');
+    const sandbox = {
+      window: {},
+      document: { addEventListener: () => {}, getElementById: () => null },
+      console,
+      escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+      URLSearchParams
+    };
+    vm.runInNewContext(aiJs, sandbox);
+
+    const completeHtml = sandbox.window.AiReportsController.buildSingleReportCompletePdfHtml(singleData.report, { includeInputsAndPrompt: true });
+    assert.ok(completeHtml.includes('1. Dati di Input &amp; Fonti di Provenienza'));
+    assert.ok(completeHtml.includes('[yF]') && completeHtml.includes('[Finviz]') && completeHtml.includes('[DB]') && completeHtml.includes('[Calc]'));
+    assert.ok(completeHtml.includes('2. Prompt IA Completo Inviato al Modello'));
+    assert.ok(completeHtml.includes('3. Output Completo dell\'Analisi IA'));
+    assert.ok(completeHtml.includes('MU'));
+
+    const standardHtml = sandbox.window.AiReportsController.buildSingleReportCompletePdfHtml(singleData.report, { includeInputsAndPrompt: false });
+    assert.ok(!standardHtml.includes('1. Dati di Input'));
+    assert.ok(!standardHtml.includes('2. Prompt IA Completo'));
+    assert.ok(standardHtml.includes('Output Completo dell\'Analisi IA'));
+  });
 });

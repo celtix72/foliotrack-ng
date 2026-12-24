@@ -126,6 +126,7 @@ function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result
     currency: stockContext?.currency || 'USD',
     verdict: cleanVerdict,
     verdictSummary: cleanSummary,
+    ...(result.inputSnapshot ? { inputSnapshot: result.inputSnapshot } : {}),
     ...(openrouterSummaryPre ? { openrouterUsage: openrouterSummaryPre } : {})
   };
 
@@ -675,6 +676,7 @@ async function submitWatchlistBatchJob({
       currentPrice: ctx?.priceContext?.currentPrice || null,
       currency: ctx?.currency || 'USD',
       prompt: built.prompt,
+      inputSnapshot: built.inputSnapshot || null,
       status: 'PENDING',
       reportId: null
     });
@@ -859,6 +861,7 @@ async function pollPendingBatchJobs({
               equityCategorySource: item.equityCategorySource,
               styleLabel: item.styleLabel,
               prompt: item.prompt,
+              inputSnapshot: item.inputSnapshot || null,
               message: text
             },
             stockContext: {
