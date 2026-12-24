@@ -85,6 +85,14 @@ CONCEPT_GROUPS = {
         "ShortTermBorrowings",
         "DebtCurrent",
         "LongTermDebtAndCapitalLeaseObligationsCurrent",
+        "SeniorNotesCurrent",
+    ],
+    "debtSpecializedNoncurrent": [
+        "LongTermLoansFromBank",
+        "SeniorLongTermNotes",
+        "ConvertibleDebtNoncurrent",
+        "ConvertibleNotesPayable",
+        "UnsecuredLongTermDebt",
     ],
     "cash": [
         "CashAndCashEquivalentsAtCarryingValue",
@@ -321,7 +329,7 @@ def _derive_standalone_quarters(records: List[Dict[str, Any]]) -> List[Dict[str,
 def _compute_quarterly_yoy(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     quarters = _derive_standalone_quarters(records)
     if not quarters:
-        # Fallback to semi-annual / FY YoY if no 3M quarters (e.g. certain 20-F/6-K filers)
+        # Non-quarterly (e.g. semi-annual 6M or annual FY from 20-F): tag isQuarterly = False explicitly
         facts = _dedup_duration_facts(records)
         if not facts:
             return None
@@ -332,6 +340,7 @@ def _compute_quarterly_yoy(records: List[Dict[str, Any]]) -> Optional[Dict[str, 
             and abs(latest["dur"] - r["dur"]) <= 15
         ]
         yoy = ((latest["val"] - prior[-1]["val"]) / abs(prior[-1]["val"])) * 100.0 if prior and prior[-1]["val"] != 0 else None
+        p_kind = "FY" if latest["dur"] >= 330 else ("6M" if 165 <= latest["dur"] <= 205 else "OTHER")
         return {
             "latestValue": latest["val"],
             "priorValue": prior[-1]["val"] if prior else None,
@@ -339,6 +348,8 @@ def _compute_quarterly_yoy(records: List[Dict[str, Any]]) -> Optional[Dict[str, 
             "periodStart": latest["start_str"],
             "periodEnd": latest["end_str"],
             "durationDays": latest["dur"],
+            "isQuarterly": False,
+            "periodKind": p_kind,
             "form": latest["form"],
             "filingDate": latest["filed_str"],
             "derived": False,
@@ -361,6 +372,8 @@ def _compute_quarterly_yoy(records: List[Dict[str, Any]]) -> Optional[Dict[str, 
         "periodStart": latest_q["start_str"],
         "periodEnd": latest_q["end_str"],
         "durationDays": latest_q["dur"],
+        "isQuarterly": True,
+        "periodKind": "Q",
         "form": latest_q["form"],
         "filingDate": latest_q["filed_str"],
         "derived": bool(latest_q.get("derived")),
@@ -476,8 +489,27 @@ def _compute_debt_series(
     lt_nc_map, lt_nc_unit = get_map("debtLongTermNoncurrent")
     curr_map, curr_unit = get_map("debtCurrent")
 
+    # Component-level debt map for filers like FPI 20-F (e.g. BABA: SeniorLongTermNotes + LongTermLoansFromBank + ConvertibleDebtNoncurrent)
+    spec_nc_by_concept: Dict[str, Tuple[Dict[str, Dict[str, Any]], Optional[str]]] = {}
+    for concept in CONCEPT_GROUPS["debtSpecializedNoncurrent"]:
+        c_recs = [r for r in df_rows if r["concept"] == concept]
+        if not c_recs:
+            continue
+        picked_c, unit_c = _pick_preferred_unit_records(c_recs, preferred_currency=preferred_currency)
+        if not picked_c:
+            continue
+        c_max = max(r["end_dt"] for r in picked_c)
+        if company_max_dt and (company_max_dt - c_max).days > max_stale_days:
+            continue
+        dedup_c = _dedup_instant_facts(picked_c)
+        spec_nc_by_concept[concept] = ({r["end_str"]: r for r in dedup_c}, unit_c)
+
+    spec_dates: set = set()
+    for cmap, _ in spec_nc_by_concept.values():
+        spec_dates.update(cmap.keys())
+
     # Gather all candidate balance sheet dates across debt maps
-    all_dates = sorted(set(direct_map) | set(lt_all_map) | set(lt_nc_map) | set(curr_map))
+    all_dates = sorted(set(direct_map) | set(lt_all_map) | set(lt_nc_map) | set(curr_map) | spec_dates)
     if not all_dates:
         return None
 
@@ -495,11 +527,37 @@ def _compute_debt_series(
                 r_nc["form"],
                 r_nc["filed_str"],
             )
-        elif d in lt_all_map:
+        elif d in lt_all_map and (lt_all_unit == preferred_currency or d not in spec_dates):
             r_lt = lt_all_map[d]
             r_c = curr_map.get(d) if (curr_unit == lt_all_unit) else None
             # Add short-term/current borrowings only when not already identical and unit matches
-            extra = (r_c["val"] if (r_c and r_c["concept"] in ("ShortTermBorrowings", "DebtCurrent")) else 0.0)
+            extra = (r_c["val"] if (r_c and r_c["concept"] in ("ShortTermBorrowings", "DebtCurrent", "SeniorNotesCurrent")) else 0.0)
+            totals_by_date[d] = (r_lt["val"] + extra, lt_all_unit or "USD", r_lt["form"], r_lt["filed_str"])
+        elif d in spec_dates:
+            comp_vals = []
+            comp_unit = None
+            comp_form = "20-F"
+            comp_filed = "1900-01-01"
+            for cmap, cu in spec_nc_by_concept.values():
+                if d in cmap and (comp_unit is None or cu == comp_unit):
+                    comp_unit = cu
+                    r = cmap[d]
+                    comp_vals.append(r["val"])
+                    comp_form = r["form"]
+                    if r["filed_str"] > comp_filed:
+                        comp_filed = r["filed_str"]
+            if comp_vals and comp_unit:
+                r_c = curr_map.get(d) if (curr_unit == comp_unit) else None
+                totals_by_date[d] = (
+                    sum(comp_vals) + (r_c["val"] if r_c else 0.0),
+                    comp_unit,
+                    comp_form,
+                    comp_filed,
+                )
+        elif d in lt_all_map:
+            r_lt = lt_all_map[d]
+            r_c = curr_map.get(d) if (curr_unit == lt_all_unit) else None
+            extra = (r_c["val"] if (r_c and r_c["concept"] in ("ShortTermBorrowings", "DebtCurrent", "SeniorNotesCurrent")) else 0.0)
             totals_by_date[d] = (r_lt["val"] + extra, lt_all_unit or "USD", r_lt["form"], r_lt["filed_str"])
         elif d in curr_map:
             r_c = curr_map[d]
@@ -623,9 +681,11 @@ def extract_with_edgartools(ticker: str, identity: str) -> Dict[str, Any]:
     dilution = _compute_share_dilution_yoy(rows)
     debt = _compute_debt_series(rows, preferred_currency="USD", company_max_dt=company_max_dt)
 
-    # Latest cash + equity instants for ROIC
-    cash_recs, cash_unit, _ = _extract_group_records(rows, "cash", preferred_currency="USD", company_max_dt=company_max_dt)
+    # Latest cash + short-term investments + equity instants for ROIC (net of cash & ST marketable securities)
+    cash_recs, cash_unit, cash_concept = _extract_group_records(rows, "cash", preferred_currency="USD", company_max_dt=company_max_dt)
     cash_latest = _dedup_instant_facts(cash_recs)[-1] if cash_recs else None
+    sti_recs, sti_unit, _ = _extract_group_records(rows, "shortTermInvestments", preferred_currency="USD", company_max_dt=company_max_dt)
+    sti_latest = _dedup_instant_facts(sti_recs)[-1] if sti_recs else None
     eq_recs, eq_unit, _ = _extract_group_records(rows, "equity", preferred_currency="USD", company_max_dt=company_max_dt)
     eq_latest = _dedup_instant_facts(eq_recs)[-1] if eq_recs else None
 
@@ -638,8 +698,9 @@ def extract_with_edgartools(ticker: str, identity: str) -> Dict[str, Any]:
             "method": f"OCF({ocf['method']})-CapEx({capex['method']})",
         }
 
-    # Compute ROIC = NOPAT / Invested Capital when units align cleanly
+    # Compute ROIC = NOPAT / Invested Capital excluding excess Cash & ST Investments
     roic_val = None
+    roic_components = None
     if op_income and eq_latest and cash_latest:
         u = op_income.get("unit")
         if u and u == eq_latest.get("unit") == cash_latest.get("unit"):
@@ -648,9 +709,38 @@ def extract_with_edgartools(ticker: str, identity: str) -> Dict[str, Any]:
                 eff_tax = max(0.0, min(0.45, tax_exp["value"] / pretax["value"]))
             nopat = op_income["value"] * (1.0 - eff_tax)
             debt_for_ic = debt["totalDebt"] if (debt and debt.get("unit") == u) else 0.0
-            invested_cap = eq_latest["val"] + debt_for_ic - cash_latest["val"]
+
+            sti_for_ic = 0.0
+            if sti_latest and cash_concept != "ShortTermInvestments":
+                if sti_unit == u:
+                    sti_for_ic = sti_latest["val"]
+                elif sti_unit and cash_concept:
+                    # Convert local-unit ShortTermInvestments (e.g. BABA CNY) via implied filing FX rate from same-concept Cash
+                    same_end_local = [
+                        r for r in rows
+                        if r["concept"] == cash_concept and r["unit"] == sti_unit and r["end_str"] == cash_latest["end_str"] and r["val"] > 0
+                    ]
+                    if same_end_local:
+                        fx_implied = cash_latest["val"] / same_end_local[-1]["val"]
+                        sti_for_ic = sti_latest["val"] * fx_implied
+
+            total_cash_deducted = cash_latest["val"] + sti_for_ic
+            invested_cap = eq_latest["val"] + debt_for_ic - total_cash_deducted
             if invested_cap > 0:
                 roic_val = round(nopat / invested_cap, 4)
+                roic_components = {
+                    "nopat": round(nopat),
+                    "operatingIncome": round(op_income["value"]),
+                    "effectiveTaxRate": round(eff_tax, 4),
+                    "investedCapital": round(invested_cap),
+                    "equity": round(eq_latest["val"]),
+                    "totalDebt": round(debt_for_ic),
+                    "cashAndStInvestments": round(total_cash_deducted),
+                    "includesShortTermInvestments": sti_for_ic > 0,
+                    "unit": u,
+                    "periodEnd": op_income.get("periodEnd"),
+                    "form": op_income.get("form"),
+                }
 
     # Identify newest filing info across extracted facts
     latest_filing = max(
@@ -694,6 +784,7 @@ def extract_with_edgartools(ticker: str, identity: str) -> Dict[str, Any]:
                 "periodEnd": eq_latest["end_str"],
             } if eq_latest else None,
             "returnOnInvestedCapital": roic_val,
+            "roicComponents": roic_components,
         },
     }
 

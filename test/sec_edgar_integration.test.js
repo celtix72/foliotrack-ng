@@ -506,4 +506,162 @@ describe('SEC EDGAR (edgartools & XBRL CompanyFacts) Integration', () => {
     assert.ok(aiReportsJs.includes('resolvePdfDataSourceTag'));
     assert.ok(aiReportsJs.includes('Fonti Dati: SEC EDGAR'));
   });
+
+  test('FPI Form 20-F safeguards: prevents FY vs TTM OCF/FCF cross-mixing, separates annual FY YoY from Q3, extracts 20-F Debt YoY, and excludes cash+STI from ROIC denominator', () => {
+    const { extractMetricsFromCompanyFactsJson, mergeSecEdgarIntoFundamentals } = secEdgarService;
+
+    // 1. Comparative 2-year 20-F XBRL extraction (BABA-like specialized debt + Cash + ShortTermInvestments)
+    const fpiFacts = {
+      cik: 1577552,
+      entityName: 'Foreign ADR Holding Ltd',
+      facts: {
+        'us-gaap': {
+          Revenues: {
+            units: {
+              USD: [
+                { form: '20-F', start: '2024-04-01', end: '2025-03-31', filed: '2025-05-20', val: 137.3e9 },
+                { form: '20-F', start: '2025-04-01', end: '2026-03-31', filed: '2026-05-20', val: 148.401e9 }
+              ]
+            }
+          },
+          NetCashProvidedByUsedInOperatingActivities: {
+            units: {
+              USD: [
+                { form: '20-F', start: '2024-04-01', end: '2025-03-31', filed: '2025-05-20', val: 22.532e9 },
+                { form: '20-F', start: '2025-04-01', end: '2026-03-31', filed: '2026-05-20', val: 11.049e9 }
+              ]
+            }
+          },
+          OperatingIncomeLoss: {
+            units: {
+              USD: [
+                { form: '20-F', start: '2024-04-01', end: '2025-03-31', filed: '2025-05-20', val: 19.417e9 },
+                { form: '20-F', start: '2025-04-01', end: '2026-03-31', filed: '2026-05-20', val: 7.270e9 }
+              ]
+            }
+          },
+          IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest: {
+            units: { USD: [{ form: '20-F', start: '2025-04-01', end: '2026-03-31', filed: '2026-05-20', val: 18.757e9 }] }
+          },
+          IncomeTaxExpenseBenefit: {
+            units: { USD: [{ form: '20-F', start: '2025-04-01', end: '2026-03-31', filed: '2026-05-20', val: 4.356e9 }] }
+          },
+          InterestExpense: {
+            units: { USD: [{ form: '20-F', start: '2025-04-01', end: '2026-03-31', filed: '2026-05-20', val: 1.420e9 }] }
+          },
+          AllocatedShareBasedCompensationExpense: {
+            units: { USD: [{ form: '20-F', start: '2025-04-01', end: '2026-03-31', filed: '2026-05-20', val: 1.621e9 }] }
+          },
+          WeightedAverageNumberOfDilutedSharesOutstanding: {
+            units: {
+              shares: [
+                { form: '20-F', start: '2024-04-01', end: '2025-03-31', filed: '2025-05-20', val: 19.318e9 },
+                { form: '20-F', start: '2025-04-01', end: '2026-03-31', filed: '2026-05-20', val: 19.235e9 }
+              ]
+            }
+          },
+          SeniorLongTermNotes: {
+            units: {
+              USD: [
+                { form: '20-F', end: '2025-03-31', filed: '2026-05-20', val: 16.867e9 },
+                { form: '20-F', end: '2026-03-31', filed: '2026-05-20', val: 17.032e9 }
+              ]
+            }
+          },
+          LongTermLoansFromBank: {
+            units: {
+              USD: [
+                { form: '20-F', end: '2025-03-31', filed: '2026-05-20', val: 6.878e9 },
+                { form: '20-F', end: '2026-03-31', filed: '2026-05-20', val: 6.879e9 }
+              ]
+            }
+          },
+          ConvertibleDebtNoncurrent: {
+            units: {
+              USD: [
+                { form: '20-F', end: '2025-03-31', filed: '2026-05-20', val: 4.938e9 },
+                { form: '20-F', end: '2026-03-31', filed: '2026-05-20', val: 8.098e9 }
+              ]
+            }
+          },
+          CashAndCashEquivalentsAtCarryingValue: {
+            units: { USD: [{ form: '20-F', end: '2026-03-31', filed: '2026-05-20', val: 19.068e9 }] }
+          },
+          ShortTermInvestments: {
+            units: { USD: [{ form: '20-F', end: '2026-03-31', filed: '2026-05-20', val: 22.515e9 }] }
+          },
+          StockholdersEquity: {
+            units: { USD: [{ form: '20-F', end: '2026-03-31', filed: '2026-05-20', val: 153.796e9 }] }
+          }
+        }
+      }
+    };
+
+    const extracted = extractMetricsFromCompanyFactsJson(fpiFacts, 'BABA');
+    assert.equal(extracted.success, true);
+    assert.equal(extracted.metrics.quarterlyRevenue.isQuarterly, false);
+    assert.equal(extracted.metrics.quarterlyRevenue.periodKind, 'FY');
+    assert.equal(extracted.metrics.quarterlyRevenue.yoyPct, 8.09);
+    // Specialized 20-F debt: 28.683B (2025) -> 32.009B (2026) = +11.60%
+    assert.equal(extracted.metrics.debt.totalDebt, 32009000000);
+    assert.equal(extracted.metrics.debt.debtGrowthYoY, 11.6);
+    // ROIC excludes Cash + ShortTermInvestments (153.796B + 32.009B - (19.068B + 22.515B) = 144.222B)
+    assert.equal(extracted.metrics.roicComponents.includesShortTermInvestments, true);
+    assert.ok(extracted.metrics.roicComponents.investedCapital < 145e9 && extracted.metrics.roicComponents.investedCapital > 143e9);
+
+    // 2. Merging 20-F (2026-03-31) with newer Yahoo TTM (2026-09-30): must NOT overwrite TTM OCF/FCF or inject annual +8.09% into Q3!
+    const yfSepTtm = {
+      ticker: 'BABA',
+      companyName: 'Alibaba Group Holding Ltd',
+      currency: 'USD',
+      financialCurrency: 'USD',
+      country: 'China',
+      sector: 'Consumer Cyclical',
+      industry: 'Internet Retail',
+      currentPrice: 95,
+      marketCap: 225e9,
+      totalRevenue: 160e9,
+      totalCash: 64.07e9,
+      totalDebt: 32.01e9,
+      operatingCashflow: 14.2e9, // Yahoo TTM as of 2026-09-30
+      freeCashflow: -11.88e9, // Yahoo TTM FCF as of 2026-09-30
+      latestQuarter: { quarter: 'Q2 2027', periodEndDate: '2026-09-30', reportedDate: '2026-11-15', revenue: 38.5e9, epsActual: 1.9, epsEstimate: 1.8, surprisePercent: 5.5 }
+    };
+
+    const merged = mergeSecEdgarIntoFundamentals(yfSepTtm, extracted);
+    assert.equal(merged.edgar.is20fStaleVsYfTtm, true);
+    // Newer Yahoo TTM OCF & FCF remain untouched (no 20-F FY OCF minus TTM FCF mixing!)
+    assert.equal(merged.operatingCashflow, 14.2e9);
+    assert.equal(merged.freeCashflow, -11.88e9);
+    // Annual +8.09% YoY must NOT pollute latestQuarter.gaapRevenueYoY
+    assert.equal(merged.latestQuarter.gaapRevenueYoY, undefined);
+    assert.equal(merged.edgar.annualRevenueYoY.yoyPct, 8.09);
+    assert.equal(merged.edgar.annualRevenueYoY.periodKind, 'FY');
+    // FY 20-F metrics are explicitly preserved in fyReference + debtYoY is filled
+    assert.equal(merged.debtGrowthYoY, 11.6);
+    assert.equal(merged.edgar.fyReference.operatingCashflow, 11.049e9);
+    assert.equal(merged.edgar.fyReference.interestCoverage, 5.12);
+
+    // 3. Prompt output shows explicit [FY 2026-03-31 · 20-F] labels & keeps Section 3 clean
+    const promptObj = watchlistAiPrompt.buildWatchlistStockAnalysisPrompt({
+      ticker: 'BABA',
+      name: 'Alibaba Group Holding Ltd',
+      currency: 'USD',
+      sector: 'Consumer Cyclical',
+      industry: 'Internet Retail',
+      country: 'China',
+      equityCategory: 'GROWTH',
+      equityCategorySource: 'AUTO',
+      fundamentalsSource: 'LIVE',
+      fundamentals: merged,
+      priceContext: { currentPrice: 95, previousClose: 94, dayChangePercent: 1.06 },
+      quarterlyPerformance: merged.latestQuarter,
+      historicalPeriods: {},
+      quotesCount: 250
+    });
+    assert.ok(promptObj.prompt.includes('Crescita Ricavi FY GAAP (20-F al 2026-03-31): **+8.09%**'));
+    assert.ok(promptObj.prompt.includes('Riferimento Comparativo Form 20-F (FY 2026-03-31'));
+    assert.ok(!promptObj.prompt.includes('| GAAP YoY: +8.09%'), 'Annual 20-F YoY must not appear on Section 3 Quarterly line');
+    assert.ok(!promptObj.prompt.includes('$ 22.93 B'), 'Cross-window OCF(20-F)-FCF(TTM) $22.93B CapEx artifact must never occur');
+  });
 });

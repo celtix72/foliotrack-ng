@@ -966,12 +966,27 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
     }
   }
 
-  const roicVal = (f.returnOnInvestedCapital !== null && f.returnOnInvestedCapital !== undefined)
-    ? fmtRatioPct(f.returnOnInvestedCapital)
-    : 'N/D';
+  const isFyLaggingTtm = Boolean(f?.edgar?.is20fStaleVsYfTtm);
+  const fyTag = (isFyLaggingTtm && f?.edgar?.periodEndDate)
+    ? ` [FY ${f.edgar.periodEndDate} · ${f.edgar.form || '20-F'}]`
+    : '';
+
+  let roicVal = 'N/D';
+  if (f.returnOnInvestedCapital !== null && f.returnOnInvestedCapital !== undefined) {
+    const rc = f.roicComponents;
+    if (rc && rc.investedCapital > 0) {
+      const cashNote = rc.includesShortTermInvestments ? 'netto cassa+inv. ST' : 'netto cassa';
+      const icNote = `IC ${fmtBigMoney(rc.investedCapital, rc.unit || effectiveAcctCur)}, ${cashNote}`;
+      roicVal = isFyLaggingTtm
+        ? `${fmtRatioPct(f.returnOnInvestedCapital)} [${rc.form || '20-F'} ${rc.periodEnd || f.edgar.periodEndDate} · ${icNote}]`
+        : `${fmtRatioPct(f.returnOnInvestedCapital)} (${icNote})`;
+    } else {
+      roicVal = `${fmtRatioPct(f.returnOnInvestedCapital)}${fyTag}`;
+    }
+  }
 
   const shareDilutionVal = (f.shareDilutionYoY !== null && f.shareDilutionYoY !== undefined)
-    ? fmtPct(f.shareDilutionYoY)
+    ? `${fmtPct(f.shareDilutionYoY)}${fyTag}`
     : filingRef.ndHint;
 
   let sbcStr = filingRef.ndHint;
@@ -980,24 +995,43 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
     const revN = Number(f.totalRevenue);
     const ocfN = Number(f.operatingCashflow);
     const parts = [];
-    if (revN > 0) parts.push(`${fmtNum((sbcVal / revN) * 100, 1)}% Ricavi`);
-    if (ocfN > 0) parts.push(`${fmtNum((sbcVal / ocfN) * 100, 1)}% OCF`);
+    if (!isFyLaggingTtm) {
+      if (revN > 0) parts.push(`${fmtNum((sbcVal / revN) * 100, 1)}% Ricavi`);
+      if (ocfN > 0) parts.push(`${fmtNum((sbcVal / ocfN) * 100, 1)}% OCF`);
+    }
     sbcStr = parts.length
       ? `${fmtBigMoney(sbcVal, effectiveAcctCur)} (${parts.join(' | ')})`
-      : fmtBigMoney(sbcVal, effectiveAcctCur);
+      : `${fmtBigMoney(sbcVal, effectiveAcctCur)}${fyTag}`;
   }
 
   const interestExpenseStr = (f.interestExpense !== null && f.interestExpense !== undefined && isFinite(Number(f.interestExpense)))
-    ? fmtBigMoney(Math.abs(Number(f.interestExpense)), effectiveAcctCur)
+    ? `${fmtBigMoney(Math.abs(Number(f.interestExpense)), effectiveAcctCur)}${fyTag}`
     : 'N/D';
 
   const qRevYoYStr = (qp && qp.gaapRevenueYoY !== null && qp.gaapRevenueYoY !== undefined && isFinite(Number(qp.gaapRevenueYoY)))
     ? ` | GAAP YoY: ${fmtPct(qp.gaapRevenueYoY)}`
     : '';
 
-  const edgarProvenanceLine = (f?.edgar && f.edgar.form)
-    ? `\n- Fonte Contabile SEC EDGAR (${f.edgar.engine || 'edgartools'}): **Form ${f.edgar.form}** (Chiusura ${f.edgar.periodEndDate || 'N/D'} | Pubb. ${f.edgar.filingDate || 'N/D'} | CIK ${f.edgar.cik || 'N/D'})${Array.isArray(f.edgar.metricsApplied) && f.edgar.metricsApplied.length ? ` — Campi GAAP: ${f.edgar.metricsApplied.join(', ')}` : ''}`
-    : '';
+  let edgarProvenanceLine = '';
+  if (f?.edgar && f.edgar.form) {
+    edgarProvenanceLine = `\n- Fonte Contabile SEC EDGAR (${f.edgar.engine || 'edgartools'}): **Form ${f.edgar.form}** (Chiusura ${f.edgar.periodEndDate || 'N/D'} | Pubb. ${f.edgar.filingDate || 'N/D'} | CIK ${f.edgar.cik || 'N/D'})${Array.isArray(f.edgar.metricsApplied) && f.edgar.metricsApplied.length ? ` — Campi GAAP: ${f.edgar.metricsApplied.join(', ')}` : ''}`;
+    if (f.edgar.annualRevenueYoY && f.edgar.annualRevenueYoY.yoyPct !== null) {
+      const ann = f.edgar.annualRevenueYoY;
+      edgarProvenanceLine += `\n- Crescita Ricavi ${ann.periodKind || 'FY'} GAAP (${ann.form || f.edgar.form} al ${ann.periodEnd || f.edgar.periodEndDate}): **${fmtPct(ann.yoyPct)}**`;
+    }
+    if (f.edgar.fyReference) {
+      const ref = f.edgar.fyReference;
+      const refParts = [];
+      if (ref.operatingCashflow !== null && ref.operatingCashflow !== undefined) refParts.push(`OCF ${fmtBigMoney(ref.operatingCashflow, effectiveAcctCur)}`);
+      if (ref.capitalExpenditures !== null && ref.capitalExpenditures !== undefined) refParts.push(`CapEx ${fmtBigMoney(ref.capitalExpenditures, effectiveAcctCur)}`);
+      if (ref.operatingIncome !== null && ref.operatingIncome !== undefined) refParts.push(`EBIT ${fmtBigMoney(ref.operatingIncome, effectiveAcctCur)}`);
+      if (ref.interestExpense !== null && ref.interestExpense !== undefined) refParts.push(`Interessi ${fmtBigMoney(ref.interestExpense, effectiveAcctCur)}`);
+      if (ref.interestCoverage !== null && ref.interestCoverage !== undefined) refParts.push(`Coverage ${fmtNum(ref.interestCoverage, 2)}x`);
+      if (refParts.length > 0) {
+        edgarProvenanceLine += `\n- Riferimento Comparativo Form ${ref.form || '20-F'} (FY ${ref.periodEndDate || 'N/D'}${ref.lagDaysVsYfTtm ? `, sfalsato di ${ref.lagDaysVsYfTtm}gg rispetto al TTM Yahoo` : ''}): ${refParts.join(' | ')} *(flusso TTM Yahoo preservato senza mix di periodi su OCF/CapEx/FCF)*`;
+      }
+    }
+  }
 
   const netDebtVal = (f.totalDebt !== null && f.totalDebt !== undefined && f.totalCash !== null && f.totalCash !== undefined)
     ? (Number(f.totalDebt) - Number(f.totalCash))
@@ -1006,9 +1040,10 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
     ? `${fmtBigMoney(netDebtVal, effectiveAcctCur)} (${netDebtVal < 0 ? 'Cassa Netta' : 'Debito Netto'})`
     : 'N/D';
 
+  const sameCashFlowWindow = !f.operatingCashflowPeriod || !f.freeCashflowPeriod || f.operatingCashflowPeriod === f.freeCashflowPeriod;
   const derivedCapex = (f.capitalExpenditures !== null && f.capitalExpenditures !== undefined)
     ? Number(f.capitalExpenditures)
-    : ((f.operatingCashflow !== null && f.operatingCashflow !== undefined && f.freeCashflow !== null && f.freeCashflow !== undefined)
+    : ((sameCashFlowWindow && f.operatingCashflow !== null && f.operatingCashflow !== undefined && f.freeCashflow !== null && f.freeCashflow !== undefined)
       ? Math.max(0, Number(f.operatingCashflow) - Number(f.freeCashflow))
       : null);
   const capexStr = derivedCapex !== null
@@ -1027,7 +1062,7 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
   }
 
   const debtYoYStr = (f.debtGrowthYoY !== null && f.debtGrowthYoY !== undefined)
-    ? fmtPct(f.debtGrowthYoY)
+    ? `${fmtPct(f.debtGrowthYoY)}${f?.edgar?.fieldMeta?.debtYoY ? ` [${f.edgar.fieldMeta.debtYoY}]` : fyTag}`
     : filingRef.ndHint;
 
   const inventoryTrendStr = f.inventoryTrend
@@ -1069,8 +1104,9 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
   const capitalRatioStr = formatOptionalFinancialKpi(f.capitalRatio ?? f.cet1Ratio ?? f.solvencyRatio);
   const efficiencyRatioStr = formatOptionalFinancialKpi(f.efficiencyRatio ?? f.costToIncomeRatio ?? f.combinedRatio);
   const creditQualityStr = formatOptionalFinancialKpi(f.creditQuality ?? f.nplRatio ?? f.costOfRisk);
+  const covSuffix = f?.edgar?.fieldMeta?.interestCoverage ? ` [${f.edgar.fieldMeta.interestCoverage}]` : '';
   const interestCoverageStr = (f.interestCoverage !== null && f.interestCoverage !== undefined && isFinite(Number(f.interestCoverage)))
-    ? `${fmtNum(f.interestCoverage, 2)}x`
+    ? `${fmtNum(f.interestCoverage, 2)}x${covSuffix}`
     : ((f.operatingIncome !== null && f.operatingIncome !== undefined && f.interestExpense && Number(f.interestExpense) !== 0)
       ? `${fmtNum(Math.abs(Number(f.operatingIncome) / Number(f.interestExpense)), 2)}x`
       : 'N/D');

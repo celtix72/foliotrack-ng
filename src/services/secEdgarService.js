@@ -70,8 +70,10 @@ const CONCEPT_GROUPS = {
   debtTotalDirect: ['DebtAndCapitalLeaseObligations', 'LongTermDebtAndCapitalLeaseObligations'],
   debtLongTermAll: ['LongTermDebt'],
   debtLongTermNoncurrent: ['LongTermDebtNoncurrent', 'LongTermDebtAndCapitalLeaseObligationsNoncurrent'],
-  debtCurrent: ['LongTermDebtCurrent', 'ShortTermBorrowings', 'DebtCurrent', 'LongTermDebtAndCapitalLeaseObligationsCurrent'],
+  debtCurrent: ['LongTermDebtCurrent', 'ShortTermBorrowings', 'DebtCurrent', 'LongTermDebtAndCapitalLeaseObligationsCurrent', 'SeniorNotesCurrent'],
+  debtSpecializedNoncurrent: ['LongTermLoansFromBank', 'SeniorLongTermNotes', 'ConvertibleDebtNoncurrent', 'ConvertibleNotesPayable', 'UnsecuredLongTermDebt'],
   cash: ['CashAndCashEquivalentsAtCarryingValue', 'CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents', 'Cash'],
+  shortTermInvestments: ['ShortTermInvestments', 'MarketableSecuritiesCurrent', 'AvailableForSaleSecuritiesDebtSecuritiesCurrent'],
   equity: ['StockholdersEquity', 'StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest']
 };
 
@@ -377,6 +379,7 @@ function computeQuarterlyYoy(records) {
     });
     const prev = prior.length ? prior[prior.length - 1] : null;
     const yoy = (prev && prev.val !== 0) ? ((latest.val - prev.val) / Math.abs(prev.val)) * 100 : null;
+    const periodKind = latest.dur >= 330 ? 'FY' : (latest.dur >= 165 && latest.dur <= 205 ? '6M' : 'OTHER');
     return {
       latestValue: latest.val,
       priorValue: prev ? prev.val : null,
@@ -384,6 +387,8 @@ function computeQuarterlyYoy(records) {
       periodStart: latest.startStr,
       periodEnd: latest.endStr,
       durationDays: latest.dur,
+      isQuarterly: false,
+      periodKind,
       form: latest.form,
       filingDate: latest.filedStr,
       derived: false
@@ -403,6 +408,8 @@ function computeQuarterlyYoy(records) {
     periodStart: latestQ.startStr,
     periodEnd: latestQ.endStr,
     durationDays: latestQ.dur,
+    isQuarterly: true,
+    periodKind: 'Q',
     form: latestQ.form,
     filingDate: latestQ.filedStr,
     derived: Boolean(latestQ.derived)
@@ -580,7 +587,26 @@ function extractMetricsFromCompanyFactsJson(companyFactsJson, ticker) {
     const ltAll = getMap('debtLongTermAll');
     const ltNc = getMap('debtLongTermNoncurrent');
     const curr = getMap('debtCurrent');
-    const allDates = Array.from(new Set([...direct.map.keys(), ...ltAll.map.keys(), ...ltNc.map.keys(), ...curr.map.keys()])).sort();
+
+    const specNcByConcept = new Map();
+    const specDates = new Set();
+    for (const concept of (CONCEPT_GROUPS.debtSpecializedNoncurrent || [])) {
+      const subset = rows.filter(r => r.concept === concept);
+      if (!subset.length) continue;
+      const { records: pickedC, unit: unitC } = pickPreferredUnitRecords(subset, 'USD');
+      if (!pickedC.length) continue;
+      const cMax = pickedC.reduce((m, r) => (r.endMs > m ? r.endMs : m), 0);
+      if (companyMaxMs && diffDays(companyMaxMs, cMax) > MAX_STALE_DAYS) continue;
+      const dedupC = dedupInstantFacts(pickedC);
+      const cmap = new Map();
+      for (const r of dedupC) {
+        cmap.set(r.endStr, r);
+        specDates.add(r.endStr);
+      }
+      specNcByConcept.set(concept, { map: cmap, unit: unitC });
+    }
+
+    const allDates = Array.from(new Set([...direct.map.keys(), ...ltAll.map.keys(), ...ltNc.map.keys(), ...curr.map.keys(), ...specDates])).sort();
     if (!allDates.length) return null;
 
     const totals = new Map();
@@ -592,10 +618,37 @@ function extractMetricsFromCompanyFactsJson(companyFactsJson, ticker) {
         const rNc = ltNc.map.get(d);
         const rC = curr.map.get(d);
         totals.set(d, { val: rNc.val + (rC ? rC.val : 0), unit: ltNc.unit || 'USD', form: rNc.form, filedStr: rNc.filedStr, endMs: rNc.endMs });
+      } else if (ltAll.map.has(d) && (ltAll.unit === 'USD' || !specDates.has(d))) {
+        const rLt = ltAll.map.get(d);
+        const rC = (curr.unit === ltAll.unit) ? curr.map.get(d) : null;
+        const extra = (rC && ['ShortTermBorrowings', 'DebtCurrent', 'SeniorNotesCurrent'].includes(rC.concept)) ? rC.val : 0;
+        totals.set(d, { val: rLt.val + extra, unit: ltAll.unit || 'USD', form: rLt.form, filedStr: rLt.filedStr, endMs: rLt.endMs });
+      } else if (specDates.has(d)) {
+        let compSum = 0;
+        let compCount = 0;
+        let compUnit = null;
+        let compForm = '20-F';
+        let compFiled = '1900-01-01';
+        let compEndMs = 0;
+        for (const { map: cmap, unit: cu } of specNcByConcept.values()) {
+          if (cmap.has(d) && (!compUnit || cu === compUnit)) {
+            compUnit = cu;
+            const r = cmap.get(d);
+            compSum += r.val;
+            compCount += 1;
+            compForm = r.form;
+            compEndMs = r.endMs;
+            if (r.filedStr > compFiled) compFiled = r.filedStr;
+          }
+        }
+        if (compCount > 0 && compUnit) {
+          const rC = (curr.unit === compUnit) ? curr.map.get(d) : null;
+          totals.set(d, { val: compSum + (rC ? rC.val : 0), unit: compUnit, form: compForm, filedStr: compFiled, endMs: compEndMs });
+        }
       } else if (ltAll.map.has(d)) {
         const rLt = ltAll.map.get(d);
         const rC = (curr.unit === ltAll.unit) ? curr.map.get(d) : null;
-        const extra = (rC && (rC.concept === 'ShortTermBorrowings' || rC.concept === 'DebtCurrent')) ? rC.val : 0;
+        const extra = (rC && ['ShortTermBorrowings', 'DebtCurrent', 'SeniorNotesCurrent'].includes(rC.concept)) ? rC.val : 0;
         totals.set(d, { val: rLt.val + extra, unit: ltAll.unit || 'USD', form: rLt.form, filedStr: rLt.filedStr, endMs: rLt.endMs });
       } else if (curr.map.has(d)) {
         const rC = curr.map.get(d);
@@ -653,6 +706,10 @@ function extractMetricsFromCompanyFactsJson(companyFactsJson, ticker) {
   const cashDedup = dedupInstantFacts(cashGroup.records);
   const cashLatest = cashDedup.length ? cashDedup[cashDedup.length - 1] : null;
 
+  const stiGroup = extractGroupRecords('shortTermInvestments');
+  const stiDedup = dedupInstantFacts(stiGroup.records);
+  const stiLatest = stiDedup.length ? stiDedup[stiDedup.length - 1] : null;
+
   const eqGroup = extractGroupRecords('equity');
   const eqDedup = dedupInstantFacts(eqGroup.records);
   const eqLatest = eqDedup.length ? eqDedup[eqDedup.length - 1] : null;
@@ -662,16 +719,46 @@ function extractMetricsFromCompanyFactsJson(companyFactsJson, ticker) {
     : null;
 
   let roicVal = null;
+  let roicComponents = null;
   if (operatingIncome && eqLatest && cashLatest && operatingIncome.unit && operatingIncome.unit === eqGroup.unit && operatingIncome.unit === cashGroup.unit) {
+    const u = operatingIncome.unit;
     let effTax = 0.21;
-    if (pretax && taxExpense && pretax.unit === operatingIncome.unit && taxExpense.unit === operatingIncome.unit && pretax.value > 0) {
+    if (pretax && taxExpense && pretax.unit === u && taxExpense.unit === u && pretax.value > 0) {
       effTax = Math.max(0, Math.min(0.45, taxExpense.value / pretax.value));
     }
     const nopat = operatingIncome.value * (1 - effTax);
-    const debtForIc = (debt && debt.unit === operatingIncome.unit) ? debt.totalDebt : 0;
-    const investedCap = eqLatest.val + debtForIc - cashLatest.val;
+    const debtForIc = (debt && debt.unit === u) ? debt.totalDebt : 0;
+
+    let stiForIc = 0;
+    if (stiLatest && cashGroup.concept !== 'ShortTermInvestments') {
+      if (stiGroup.unit === u) {
+        stiForIc = stiLatest.val;
+      } else if (stiGroup.unit && cashGroup.concept) {
+        const sameEndLocal = rows.filter(r => r.concept === cashGroup.concept && r.unit === stiGroup.unit && r.endStr === cashLatest.endStr && r.val > 0);
+        if (sameEndLocal.length) {
+          const fxImplied = cashLatest.val / sameEndLocal[sameEndLocal.length - 1].val;
+          stiForIc = stiLatest.val * fxImplied;
+        }
+      }
+    }
+
+    const totalCashDeducted = cashLatest.val + stiForIc;
+    const investedCap = eqLatest.val + debtForIc - totalCashDeducted;
     if (investedCap > 0) {
       roicVal = Number((nopat / investedCap).toFixed(4));
+      roicComponents = {
+        nopat: Math.round(nopat),
+        operatingIncome: Math.round(operatingIncome.value),
+        effectiveTaxRate: Number(effTax.toFixed(4)),
+        investedCapital: Math.round(investedCap),
+        equity: Math.round(eqLatest.val),
+        totalDebt: Math.round(debtForIc),
+        cashAndStInvestments: Math.round(totalCashDeducted),
+        includesShortTermInvestments: stiForIc > 0,
+        unit: u,
+        periodEnd: operatingIncome.periodEnd || null,
+        form: operatingIncome.form || null
+      };
     }
   }
 
@@ -706,7 +793,8 @@ function extractMetricsFromCompanyFactsJson(companyFactsJson, ticker) {
       quarterlyRevenue,
       cashAndEquivalents: cashLatest ? { value: cashLatest.val, unit: cashGroup.unit, periodEnd: cashLatest.endStr } : null,
       stockholdersEquity: eqLatest ? { value: eqLatest.val, unit: eqGroup.unit, periodEnd: eqLatest.endStr } : null,
-      returnOnInvestedCapital: roicVal
+      returnOnInvestedCapital: roicVal,
+      roicComponents
     }
   };
 }
@@ -839,6 +927,7 @@ function mergeSecEdgarIntoFundamentals(yfFundamentals, edgarData, { fxRate = 1 }
   const targetCur = String(out.currency || 'USD').trim().toUpperCase();
   const finCur = String(out.financialCurrency || targetCur).trim().toUpperCase();
   const metricsApplied = [];
+  const fieldMeta = {};
 
   const toTargetCurrency = (val, unit) => {
     if (val === null || val === undefined || !Number.isFinite(Number(val))) return null;
@@ -850,85 +939,158 @@ function mergeSecEdgarIntoFundamentals(yfFundamentals, edgarData, { fxRate = 1 }
 
   const edgarOcf = m.operatingCashflow ? toTargetCurrency(m.operatingCashflow.value, m.operatingCashflow.unit) : null;
   const edgarCapex = m.capitalExpenditures ? toTargetCurrency(m.capitalExpenditures.value, m.capitalExpenditures.unit) : null;
+  const edgarOpInc = m.operatingIncome ? toTargetCurrency(m.operatingIncome.value, m.operatingIncome.unit) : null;
+  const edgarSbc = m.stockBasedCompensation ? toTargetCurrency(m.stockBasedCompensation.value, m.stockBasedCompensation.unit) : null;
+  const edgarInt = m.interestExpense ? toTargetCurrency(m.interestExpense.value, m.interestExpense.unit) : null;
+
+  const yfQEndStr = out.latestQuarter?.periodEndDate ? String(out.latestQuarter.periodEndDate).slice(0, 10) : null;
+  const yfQEndMs = parseIsoDateMs(yfQEndStr);
+  const edgarOcfEndStr = m.operatingCashflow?.periodEnd || edgarData.latestFiling?.periodEndDate || null;
+  const edgarOcfEndMs = parseIsoDateMs(edgarOcfEndStr);
+  const edgarOcfMethod = m.operatingCashflow?.method || '';
+  const isAnnualOnlyOcf = edgarOcfMethod === 'LatestFY';
+  const lagDaysVsYfTtm = (yfQEndMs && edgarOcfEndMs) ? diffDays(yfQEndMs, edgarOcfEndMs) : 0;
+  const is20fStaleVsYfTtm = isAnnualOnlyOcf && lagDaysVsYfTtm > 60;
+
+  const edgarWindowTag = (item) => {
+    if (!item) return null;
+    const kind = item.method === 'LatestFY' ? 'FY' : 'TTM';
+    const pe = item.periodEnd ? ` ${item.periodEnd}` : '';
+    const fm = item.form ? ` · ${item.form}` : '';
+    return `${kind}${pe}${fm}`.trim();
+  };
+
   const prevYfFcf = Number(out.freeCashflow);
   const prevYfOcf = Number(out.operatingCashflow);
-  const hadBrokenYfFcf = Number.isFinite(prevYfFcf) && Number.isFinite(prevYfOcf) && prevYfFcf > prevYfOcf;
+  const hasCompleteYfCashFlow = Number.isFinite(prevYfOcf) && Number.isFinite(prevYfFcf);
+  const hadBrokenYfFcf = hasCompleteYfCashFlow && prevYfFcf > prevYfOcf;
 
-  if (edgarOcf !== null) {
+  // Build explicit FY reference object when 20-F FY lags behind Yahoo TTM (or CapEx is missing)
+  let fyReference = null;
+  if (isAnnualOnlyOcf && (is20fStaleVsYfTtm || edgarCapex === null)) {
+    const refCoverage = (edgarOpInc !== null && edgarInt && edgarInt > 0)
+      ? Number((Math.abs(edgarOpInc) / Math.abs(edgarInt)).toFixed(2))
+      : null;
+    fyReference = {
+      form: m.operatingCashflow?.form || edgarData.latestFiling?.form || '20-F',
+      periodEndDate: edgarOcfEndStr,
+      lagDaysVsYfTtm: lagDaysVsYfTtm > 0 ? lagDaysVsYfTtm : 0,
+      operatingCashflow: edgarOcf !== null ? Math.round(edgarOcf) : null,
+      capitalExpenditures: edgarCapex !== null ? Math.round(Math.abs(edgarCapex)) : null,
+      freeCashflow: (edgarOcf !== null && edgarCapex !== null) ? Math.round(edgarOcf - Math.abs(edgarCapex)) : null,
+      operatingIncome: edgarOpInc !== null ? Math.round(edgarOpInc) : null,
+      interestExpense: edgarInt !== null ? Math.round(Math.abs(edgarInt)) : null,
+      interestCoverage: refCoverage,
+      stockBasedCompensation: edgarSbc !== null ? Math.round(Math.abs(edgarSbc)) : null,
+      returnOnInvestedCapital: (m.returnOnInvestedCapital !== null && m.returnOnInvestedCapital !== undefined) ? Number(m.returnOnInvestedCapital) : null,
+      roicComponents: m.roicComponents || null
+    };
+  }
+
+  // Rule 1: Never overwrite newer Yahoo TTM OCF/FCF with stale FY 20-F OR overwrite OCF without CapEx when Yahoo has OCF+FCF
+  if (!is20fStaleVsYfTtm && edgarOcf !== null && edgarCapex !== null) {
     out.operatingCashflow = Math.round(edgarOcf);
-    metricsApplied.push('OCF');
-  }
-  if (edgarCapex !== null) {
     out.capitalExpenditures = Math.round(Math.abs(edgarCapex));
-    metricsApplied.push('CapEx');
-  }
-  if (edgarOcf !== null && edgarCapex !== null) {
     out.freeCashflow = Math.round(edgarOcf - Math.abs(edgarCapex));
     out.edgarFcfFixed = hadBrokenYfFcf || out.freeCashflow !== prevYfFcf;
-    metricsApplied.push('FCF (OCF-CapEx)');
+    out.operatingCashflowPeriod = edgarWindowTag(m.operatingCashflow);
+    out.freeCashflowPeriod = out.operatingCashflowPeriod;
+    fieldMeta.ocf = out.operatingCashflowPeriod;
+    fieldMeta.capex = out.operatingCashflowPeriod;
+    fieldMeta.fcf = out.operatingCashflowPeriod;
+    metricsApplied.push('OCF', 'CapEx', 'FCF (OCF-CapEx)');
+  } else if (!is20fStaleVsYfTtm && edgarOcf !== null && edgarCapex === null && !hasCompleteYfCashFlow) {
+    // Only fill missing OCF when Yahoo has no OCF/FCF pair to clash with; never subtract stale FCF from EDGAR OCF
+    out.operatingCashflow = Math.round(edgarOcf);
+    out.operatingCashflowPeriod = edgarWindowTag(m.operatingCashflow);
+    if (!Number.isFinite(prevYfFcf)) out.freeCashflowPeriod = null;
+    else out.freeCashflow = null;
+    fieldMeta.ocf = out.operatingCashflowPeriod;
+    metricsApplied.push('OCF');
+  } else if (edgarCapex !== null && !is20fStaleVsYfTtm) {
+    out.capitalExpenditures = Math.round(Math.abs(edgarCapex));
+    fieldMeta.capex = edgarWindowTag(m.capitalExpenditures);
+    metricsApplied.push('CapEx');
   }
 
-  const edgarSbc = m.stockBasedCompensation ? toTargetCurrency(m.stockBasedCompensation.value, m.stockBasedCompensation.unit) : null;
   if (edgarSbc !== null) {
     out.stockBasedCompensation = Math.round(Math.abs(edgarSbc));
+    fieldMeta.sbc = edgarWindowTag(m.stockBasedCompensation);
     metricsApplied.push('SBC');
   }
 
   if (m.shareDilutionYoY && m.shareDilutionYoY.yoyPct !== null && Number.isFinite(Number(m.shareDilutionYoY.yoyPct))) {
     out.shareDilutionYoY = Number(m.shareDilutionYoY.yoyPct);
+    fieldMeta.shareDilution = `${m.shareDilutionYoY.periodEnd || ''} (${m.shareDilutionYoY.form || 'XBRL'})`.trim();
     metricsApplied.push('Azioni Diluite YoY');
   }
 
   if (m.debt && m.debt.debtGrowthYoY !== null && Number.isFinite(Number(m.debt.debtGrowthYoY))) {
     out.debtGrowthYoY = Number(m.debt.debtGrowthYoY);
+    fieldMeta.debtYoY = `${m.debt.periodEnd || ''} vs ${m.debt.priorPeriodEnd || ''} (${m.debt.form || 'XBRL'})`.trim();
     metricsApplied.push('Debito YoY');
   }
 
-  const edgarInt = m.interestExpense ? toTargetCurrency(m.interestExpense.value, m.interestExpense.unit) : null;
   if (edgarInt !== null) {
     out.interestExpense = Math.round(Math.abs(edgarInt));
+    fieldMeta.interestExpense = edgarWindowTag(m.interestExpense);
     metricsApplied.push('Interessi Passivi');
   }
 
-  const edgarOpInc = m.operatingIncome ? toTargetCurrency(m.operatingIncome.value, m.operatingIncome.unit) : null;
-  if (edgarOpInc !== null) {
+  if (!is20fStaleVsYfTtm && edgarOpInc !== null) {
     out.operatingIncome = Math.round(edgarOpInc);
+    fieldMeta.operatingIncome = edgarWindowTag(m.operatingIncome);
     metricsApplied.push('Operating Income');
-  }
-
-  if (out.operatingIncome !== null && out.operatingIncome !== undefined && out.interestExpense > 0) {
-    out.interestCoverage = Number((Math.abs(Number(out.operatingIncome)) / Number(out.interestExpense)).toFixed(2));
+    if (out.interestExpense > 0) {
+      out.interestCoverage = Number((Math.abs(Number(out.operatingIncome)) / Number(out.interestExpense)).toFixed(2));
+      fieldMeta.interestCoverage = fieldMeta.operatingIncome;
+    }
+  } else if (edgarOpInc !== null && out.interestExpense > 0 && (out.operatingIncome === null || out.operatingIncome === undefined)) {
+    // When 20-F lags Yahoo TTM, compute Coverage strictly using same-period 20-F EBIT / 20-F Interest Expense and tag period explicitly
+    out.interestCoverage = Number((Math.abs(edgarOpInc) / Number(out.interestExpense)).toFixed(2));
+    fieldMeta.interestCoverage = edgarWindowTag(m.operatingIncome) + ' (EBIT/Interessi stesso periodo)';
   }
 
   if (m.returnOnInvestedCapital !== null && m.returnOnInvestedCapital !== undefined && Number.isFinite(Number(m.returnOnInvestedCapital))) {
-    // Guard against distorted negative-equity ROIC spikes when equity <= 0
     const eqRaw = m.stockholdersEquity?.value;
     if (eqRaw === undefined || eqRaw === null || Number(eqRaw) > 0) {
       out.returnOnInvestedCapital = Number(m.returnOnInvestedCapital);
+      out.roicComponents = m.roicComponents || null;
+      fieldMeta.roic = m.roicComponents?.periodEnd ? `${m.roicComponents.form || 'XBRL'} ${m.roicComponents.periodEnd} (al netto cassa)` : 'XBRL (al netto cassa)';
       metricsApplied.push('ROIC');
     }
   }
 
+  let annualRevenueYoY = null;
   if (m.quarterlyRevenue && m.quarterlyRevenue.latestValue !== null) {
     const qRevTarget = toTargetCurrency(m.quarterlyRevenue.latestValue, m.quarterlyRevenue.unit);
     const revTtm = Number(out.totalRevenue);
-    // Sanity guard against bank/hybrid partial fee-revenue concepts (<20% of expected quarterly rev)
     const passesSanity = qRevTarget !== null && qRevTarget > 0 && (!revTtm || qRevTarget >= (revTtm / 4) * 0.35);
-    const isTrueQuarterly = m.quarterlyRevenue.durationDays >= 70 && m.quarterlyRevenue.durationDays <= 115;
+    const durDays = Number(m.quarterlyRevenue.durationDays);
+    const isTrueQuarterly = (m.quarterlyRevenue.isQuarterly === true) || (durDays >= 70 && durDays <= 115);
 
-    out.latestQuarter = {
-      ...(out.latestQuarter || {}),
-      gaapRevenue: passesSanity ? Math.round(qRevTarget) : (out.latestQuarter?.gaapRevenue || null),
-      gaapRevenueYoY: (passesSanity && m.quarterlyRevenue.yoyPct !== null) ? Number(m.quarterlyRevenue.yoyPct) : null,
-      edgarForm: m.quarterlyRevenue.form || edgarData.latestFiling?.form || null,
-      edgarPeriodEndDate: m.quarterlyRevenue.periodEnd || edgarData.latestFiling?.periodEndDate || null,
-      edgarFilingDate: m.quarterlyRevenue.filingDate || edgarData.latestFiling?.filingDate || null
-    };
-    if (passesSanity && isTrueQuarterly) {
-      out.latestQuarter.revenue = Math.round(qRevTarget);
-      metricsApplied.push('Ricavi Q GAAP YoY');
-    } else if (m.quarterlyRevenue.yoyPct !== null && passesSanity) {
-      metricsApplied.push('Ricavi GAAP YoY');
+    if (isTrueQuarterly) {
+      out.latestQuarter = {
+        ...(out.latestQuarter || {}),
+        gaapRevenue: passesSanity ? Math.round(qRevTarget) : (out.latestQuarter?.gaapRevenue || null),
+        gaapRevenueYoY: (passesSanity && m.quarterlyRevenue.yoyPct !== null) ? Number(m.quarterlyRevenue.yoyPct) : null,
+        edgarForm: m.quarterlyRevenue.form || edgarData.latestFiling?.form || null,
+        edgarPeriodEndDate: m.quarterlyRevenue.periodEnd || edgarData.latestFiling?.periodEndDate || null,
+        edgarFilingDate: m.quarterlyRevenue.filingDate || edgarData.latestFiling?.filingDate || null
+      };
+      if (passesSanity) {
+        out.latestQuarter.revenue = Math.round(qRevTarget);
+        metricsApplied.push('Ricavi Q GAAP YoY');
+      }
+    } else if (m.quarterlyRevenue.yoyPct !== null) {
+      // Annual / Semi-annual YoY from Form 20-F must NEVER pollute Section 3 Latest Quarter
+      annualRevenueYoY = {
+        yoyPct: Number(m.quarterlyRevenue.yoyPct),
+        periodKind: m.quarterlyRevenue.periodKind || (durDays >= 330 ? 'FY' : '6M'),
+        periodEnd: m.quarterlyRevenue.periodEnd || null,
+        form: m.quarterlyRevenue.form || edgarData.latestFiling?.form || null
+      };
+      metricsApplied.push(`Ricavi ${annualRevenueYoY.periodKind} GAAP YoY`);
     }
   }
 
@@ -940,6 +1102,10 @@ function mergeSecEdgarIntoFundamentals(yfFundamentals, edgarData, { fxRate = 1 }
     filingDate: edgarData.latestFiling?.filingDate || null,
     periodEndDate: edgarData.latestFiling?.periodEndDate || null,
     fromCache: Boolean(edgarData.fromCache),
+    is20fStaleVsYfTtm,
+    fieldMeta,
+    fyReference,
+    annualRevenueYoY,
     metricsApplied
   };
 
