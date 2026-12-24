@@ -222,7 +222,7 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.ok(eniPrompt.includes('FCF Yield'));
     assert.ok(eniPrompt.includes('Net Debt/EBITDA'));
     assert.ok(eniPrompt.includes('Relazione Finanziaria Trimestrale/Annuale'));
-    assert.ok(eniPrompt.includes('Margine di Sicurezza'));
+    assert.ok(eniPrompt.includes('margine di sicurezza'));
 
     const enelCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'ENEL.MI', skipLive: true });
     const enelPrompt = buildWatchlistStockAnalysisPrompt(enelCtx).prompt;
@@ -251,6 +251,10 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
       assert.ok(p.includes('Formato Numeri & Segni Matrice:'), 'Prompt must include strict numeric/sign rule');
       assert.ok(p.includes('segno meno ASCII standard `-`') && p.includes('`-30,05%`'), 'Prompt must mandate ASCII minus sign for negative deltas');
       assert.ok(p.includes('senza `~`, `≈`') || p.includes('vietando `~`, `≈`'), 'Prompt must forbid tilde/approx chars in Fair Value & Scarto cells');
+      assert.ok(p.includes('Valore Atteso Ponderato') && p.includes('25% Bear + 50% Base + 25% Bull'), 'Section 5 must include 25/50/25 weighted expected value');
+      assert.ok(p.includes('Rubrica Obbligatoria di Rating Fondamentale'), 'Section 5 must enforce fundamental rating rubric');
+      assert.ok(p.includes('Regola Anti-Paralisi da `N/D`'), 'Section 5 must include anti-paralysis rule for secondary N/D fields');
+      assert.ok(p.includes('Modalità di Esecuzione Tecnica:'), 'Section 5 must separate technical execution mode from fundamental rating');
     }
   });
 

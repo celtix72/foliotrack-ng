@@ -31,7 +31,7 @@ const STYLE_CONFIG = {
       '**Struttura Finanziaria, Debito & Off-Balance-Sheet:** Valuta Posizione Finanziaria Netta, trend del `Debito Totale` (eventuali nuove emissioni o rifinanziamenti a tassi più alti), `Debt/Equity`, ROE/ROA e potenziali passività o impegni fuori bilancio / capex di mantenimento.',
       '**Sostenibilità del Cash Flow & Remunerazione:** Esamina `Operating Cash Flow`, `Free Cash Flow`, `Dividend Yield` e `Payout Ratio`. Il FCF copre dividendi, buyback e servizio del debito anche in uno scenario operativo più debole (-20% utili)?',
       '**Lettura Critica dell\'Ultima Trimestrale:** Confronta ricavi, margini, sorpresa EPS e andamento post-trimestrale. Identifica eventuali red flag (compressione margini, guidance debole, svalutazioni) che spiegano la diffidenza del mercato.',
-      '**Sensibilità Bear / Base / Bull & Timing Operativo:** Verifica se il prezzo odierno offre un reale Margine di Sicurezza anche nello scenario Bear e definisci un piano d\'ingresso prudente in base al trend rispetto a SMA 50/200gg.'
+      '**Sensibilità Bear / Base / Bull & Timing Operativo:** Verifica Asimmetria Bull/Bear e Valore Atteso Ponderato (25% Bear / 50% Base / 25% Bull) separando il rating fondamentale dal piano d\'ingresso tecnico rispetto a SMA 50/200gg.'
     ]
   },
   FINANCIAL_SERVICES: {
@@ -234,9 +234,11 @@ function extractExplicitSection5Verdict(responseText) {
       || tryExtractFromList(section5Lines, genericRatingRegex, { skipConsenso: true, reverse: true });
     if (s5Explicit) return s5Explicit;
 
-    // Pass 1b: Section 5 canonical token on lines other than "Giudizio sul Prezzo"
+    // Pass 1b: Section 5 canonical token on lines other than "Giudizio sul Prezzo", "Modalità di Esecuzione", or rubric instructions
     for (const line of section5Lines) {
-      if (/^[-•\s]*Giudizio\b/i.test(line)) continue;
+      if (/^[-•*\s]*(?:Giudizio|Modalità)\b/i.test(line)) continue;
+      if (/^[-•*\s]*(?:STRONG[\s_-]*BUY|BUY|ACCUMULATE|HOLD|WATCHLIST|SELL)\s*:\s*Upside/i.test(line)) continue;
+      if (/^[-•*\s]*\(?Nota:|Regola\s+Anti-Paralisi|Rubrica\s+Obbligatoria/i.test(line)) continue;
       const tok = extractExactCanonicalRatingToken(line);
       if (tok) {
         let summary = extractRatingSummaryText(line);
@@ -1043,6 +1045,22 @@ function buildSensitivityTableFormatNote(sym) {
   return `*(Formato celle obbligatorio: mantieni esattamente le 5 colonne e i nomi \`Bear Case\`, \`Base Case\`, \`Bull Case\`; in \`Fair Value Stimato\` scrivi solo \`${sym} <valore>\` es. \`${sym} 112,63\` senza \`~\`, \`≈\`, parentesi o formule; in \`Scarto\` usa SEMPRE e SOLO il meno ASCII \`-\` per i negativi es. \`-30,05%\` e \`+\` per i positivi es. \`+9,89%\`, MAI \`−\`, \`–\`, \`~\`, \`≈\` o parentesi.)*`;
 }
 
+const SECTION_5_VERDICT_BLOCK = `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+*Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
+
+* **Rubrica Obbligatoria di Rating Fondamentale (separata dal timing tecnico):**
+  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, bilancio solido e rischio Value Trap basso.
+  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, fondamentali e generazione di cassa sani. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
+  * **ACCUMULATE:** Upside Base \`+10% / +20%\`, oppure sconto elevato (\`>= +20%\`) ma con **red flag fondamentali concreti** nei dati (es. margini in contrazione, leva elevata, FCF da confermare) che impongono cautela.
+  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda sana, senza catalizzatori immediati.
+  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro oppure per rischio Value Trap / cash burn / anomalie contabili gravi ancora irrisolte.
+  * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato**) oppure deterioramento strutturale confermato (Value Trap conclamata).
+  * *Regola Anti-Paralisi da \`N/D\`*: non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
+
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
+- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200 e livelli Watchlist.`;
+
 function buildGrowthWatchlistPrompt(ctx, base) {
   const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
   const s = buildPromptSnapshotMetrics(ctx, base);
@@ -1143,9 +1161,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Posizionamento rispetto alle sole medie mobili statisticamente valide (evitando ingressi all-in in downtrend o su estensioni paraboliche; valuta ingressi a tranche/PAC o attesa di conferma).
 - Coerenza operativa dei livelli Watchlist impostati (Stop Loss, Take Profit, Alert) rispetto al profilo di volatilità e agli scenari della matrice.
 
-#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Specifica chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} esiste margine di sicurezza anche nel Bear Case oppure solo nel Base/Bull Case.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintetizza in 2-3 frasi nette la conclusione operativa, integrando valutazione, qualità dei dati e timing tecnico.
+${SECTION_5_VERDICT_BLOCK}
 
 #### 6. Verifiche Critiche (Form 10-Q / Earnings Call) & Disclaimer
 - Elenca **3-4 verifiche puntuali** indispensabili prima di allocare capitale (es. capex/lease commitments, breakdown SBC, concentrazione clienti, guidance margini).
@@ -1258,9 +1274,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta autonomamente il regime tecnico rispetto a SMA 50gg e SMA 200gg (se statisticamente valide): se il titolo è sotto entrambe le medie, gestisci il rischio di ingresso prematuro (tranche/PAC o attesa di stabilizzazione/inversione) senza dogmatismi.
 - Valuta l'adeguatezza dei livelli Watchlist (Stop Loss, Take Profit, Alert) rispetto al Beta (${fmtNum(beta, 2)}) e ai livelli Bear/Base.
 
-#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Dichiara se a ${sym} ${fmtNum(pc.currentPrice)} il titolo offre margine di sicurezza anche nel Bear Case (scenario di contrazione ciclica) oppure solo nel Base/Bull Case.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi secca in 2-3 frasi che integra valutazione mid-cycle, qualità dei flussi di cassa e timing tecnico.
+${SECTION_5_VERDICT_BLOCK}
 
 #### 6. Verifiche Critiche (Form 10-Q / Earnings Call) & Disclaimer
 - **3-4 verifiche puntuali** (es. supply/capex commitments off-balance-sheet, concentrazione top clienti, dinamica inventari/backlog, guidance Gross Margin prossimo trimestre).
@@ -1364,9 +1378,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg (distinguendo tra normale consolidamento/pullback e downtrend strutturale) e definisci la strategia d'ingresso (tranche/PAC vs attesa supporti/conferme).
 - Commenta la gestione dei livelli Watchlist (Stop Loss, Take Profit, Alert) tenendo conto del Beta (${fmtNum(beta, 2)}) e dello stacco cedola (Dividend Yield ${divYield ? fmtPct(divYield, false) : '0.00%'}).
 
-#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Specifica se a ${sym} ${fmtNum(pc.currentPrice)} il titolo offre un **Margine di Sicurezza** anche nel Bear Case (compressione ROE/tassi) oppure solo nel Base/Bull.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi secca in 2-3 frasi che integra valutazione \`P/E\` e \`P/B vs ROE\`, sostenibilità del dividendo e contesto tecnico.
+${SECTION_5_VERDICT_BLOCK}
 
 #### 6. Verifiche Critiche (Bilancio / Pillar 3 / Guidance) & Disclaimer
 - **3-4 verifiche puntuali** calibrate sul sotto-settore (es. per Banche: CET1 Ratio fully loaded, Cost/Income, Costo del Rischio e NPL Ratio, sensibilità NII a -100 bps di tassi, autorizzazioni BCE su buyback; per Assicurazioni: Solvency II, Combined Ratio, duration bond portfolio).
@@ -1473,9 +1485,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg (distinguendo tra consolidamento/pullback contenuto e downtrend profondo) e definisci la modalità d'ingresso (tranche/PAC vs attesa supporti/inversione).
 - Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto al Beta (${fmtNum(beta, 2)}) e al rendimento da dividendo.
 
-#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Specifica se a ${sym} ${fmtNum(pc.currentPrice)} esiste un **Margine di Sicurezza** già nello scenario Bear oppure solo nel Base/Bull.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi netta in 2-3 frasi che integra valore intrinseco, rischio Value Trap, sostenibilità del dividendo e timing tecnico.
+${SECTION_5_VERDICT_BLOCK}
 
 #### 6. Verifiche Critiche (Bilancio / Guidance) & Disclaimer
 - **3-4 verifiche puntuali** (es. scadenze e costo medio del debito, CapEx di mantenimento vs crescita, trend quota di mercato, passività potenziali/off-balance-sheet, guidance margini).
@@ -1589,9 +1599,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta il posizionamento rispetto a SMA 50gg e SMA 200gg rapportandolo al Beta (${fmtNum(beta, 2)}): sui titoli difensivi a bassa volatilità, uno scarto moderato dalle medie segnala spesso consolidamento o rotazione sui tassi più che un crollo strutturale. Definisci una strategia di accumulo coerente (tranche/PAC su supporti o yield target).
 - Valuta la coerenza di Stop Loss, Take Profit e Alert Watchlist tenendo conto del profilo difensivo e dello stacco cedole.
 
-#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Specifica chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} il titolo offre margine di sicurezza anche in uno scenario di compressione dei multipli (Bear Case) oppure se si sta pagando un premio eccessivo per la stabilità.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi netta in 2-3 frasi che integra valutazione, sicurezza del dividendo, solidità del bilancio e ruolo in portafoglio.
+${SECTION_5_VERDICT_BLOCK}
 
 #### 6. Verifiche Critiche (Bilancio / Piano Industriale) & Disclaimer
 - **3-4 verifiche puntuali** calibrate sul sotto-settore (es. profilo scadenze debito e quota a tasso fisso; split crescita organica volumi vs prezzi; CapEx di mantenimento vs sviluppo e quadro regolatorio/WACC; scadenze brevetti/pipeline R&D).
@@ -1699,9 +1707,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg: sui Quality Compounder i pullback controllati verso o sotto la SMA 200 rappresentano spesso finestre di accumulo a tranche/PAC, purché la tesi fondamentale e i margini restino intatti.
 - Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto a Beta (${fmtNum(beta, 2)}) e volatilità storica.
 
-#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Specifica chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} il prezzo rispetta il criterio *Reasonable Price* (rendimento atteso adeguato anche con lieve compressione del multiplo) oppure sconta già perfezione esecutiva.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Sintesi netta in 2-3 frasi che integra qualità del moat, prezzo/multiplo e timing tecnico.
+${SECTION_5_VERDICT_BLOCK}
 
 #### 6. Verifiche Critiche (Bilancio / Earnings Call) & Disclaimer
 - **3-4 verifiche puntuali** (es. incidenza SBC su FCF e buyback netto reale; split crescita organica vs M&A/cambi; traiettoria CapEx e ROIC incrementale; rischi competitivi/regolatori o esposizione geografica).
@@ -1877,9 +1883,12 @@ ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
      | **🐻 Bear Case (Stress)** | *(es. rallentamento capex / compressione margini)* | ...x | ${sym} ... | -...% |
      | **⚖️ Base Case** | *(scenario centrale normalizzato)* | ...x | ${sym} ... | ...% |
      | **🐂 Bull Case** | *(piena esecuzione stime consenso)* | ...x | ${sym} ... | +...% |
-   - **Giudizio Esplicito sul Prezzo:** **[SOTTOVALUTATO / PREZZO EQUO (FAIR) / SOPRAVVALUTATO]** — Spiega chiaramente se a ${sym} ${fmtNum(pc.currentPrice)} il titolo è sottovalutato *solo* nel Base/Bull oppure anche nello stress test Bear.
    - **Esecuzione Tecnica & Livelli Watchlist:** Commenta il posizionamento rispetto a SMA 50/200gg (eventuale strategia PAC/tranche vs attesa inversione) e la coerenza di Stop Loss, Take Profit e Alert Watchlist.
-6. **Rischi Principali & Verifiche 10-Q/Guidance (3-4 punti concreti)** & breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).
+
+${SECTION_5_VERDICT_BLOCK}
+
+#### 6. Rischi Principali & Verifiche 10-Q/Guidance (3-4 punti concreti) & Disclaimer
+- Breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).
 
 - **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}
 - **Formato Numeri & Segni Matrice:** ${SENSITIVITY_OUTPUT_FORMAT_RULE}`;
