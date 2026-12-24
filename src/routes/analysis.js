@@ -3,6 +3,7 @@ const router = express.Router();
 const { getDb } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const yahooFinance = require('../services/yahooFinance');
+const secEdgarService = require('../services/secEdgarService');
 const marketService = require('../services/marketService');
 const { checkWatchlistPriceAlerts } = require('../services/notificationService');
 const {
@@ -454,7 +455,30 @@ router.get('/:ticker/fundamentals', async (req, res) => {
 
     if (cached && cached.data && cached.ageHours < 4) {
       try {
-        const parsed = JSON.parse(cached.data);
+        let parsed = JSON.parse(cached.data);
+        if (!parsed.edgar && secEdgarService.isSecEdgarEligible(ticker, parsed.country, parsed.currency)) {
+          const edgarData = await secEdgarService.getSecEdgarFundamentals({
+            ticker,
+            dbInstance: db,
+            userId: req.user?.id || null,
+            country: parsed.country,
+            currency: parsed.currency
+          });
+          if (edgarData) {
+            parsed = secEdgarService.mergeSecEdgarIntoFundamentals(parsed, edgarData, {
+              fxRate: Number(parsed.fxRateToTradingCurrency) || 1
+            });
+            try {
+              db.prepare(`
+                INSERT INTO analysis_fundamentals_cache (ticker, data, updatedAt)
+                VALUES (?, ?, datetime('now'))
+                ON CONFLICT(ticker) DO UPDATE SET
+                  data = excluded.data,
+                  updatedAt = datetime('now')
+              `).run(ticker, JSON.stringify(parsed));
+            } catch {}
+          }
+        }
         return res.json({
           success: true,
           ticker,
@@ -465,10 +489,29 @@ router.get('/:ticker/fundamentals', async (req, res) => {
       } catch { }
     }
 
-    // Fetch live from Yahoo Finance
-    const liveFundamentals = await yahooFinance.getFundamentals(ticker);
+    // Fetch live from Yahoo Finance + SEC EDGAR XBRL (for US stocks & SEC ADRs)
+    let liveFundamentals = await yahooFinance.getFundamentals(ticker);
 
     if (liveFundamentals) {
+      if (secEdgarService.isSecEdgarEligible(ticker, liveFundamentals.country, liveFundamentals.currency)) {
+        try {
+          const edgarData = await secEdgarService.getSecEdgarFundamentals({
+            ticker,
+            dbInstance: db,
+            userId: req.user?.id || null,
+            country: liveFundamentals.country,
+            currency: liveFundamentals.currency,
+            forceRefresh: req.query.refresh === '1'
+          });
+          if (edgarData) {
+            liveFundamentals = secEdgarService.mergeSecEdgarIntoFundamentals(liveFundamentals, edgarData, {
+              fxRate: Number(liveFundamentals.fxRateToTradingCurrency) || 1
+            });
+          }
+        } catch (edgarErr) {
+          console.warn('[Analysis] SEC EDGAR enrichment skipped:', edgarErr.message);
+        }
+      }
       // Upsert into cache
       try {
         db.prepare(`

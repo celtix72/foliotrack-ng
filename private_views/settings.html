@@ -1089,6 +1089,32 @@
                 </div>
               </div>
             </div>
+
+            <!-- 6. SEC EDGAR XBRL (edgartools) -->
+            <div class="p-4 rounded-2xl bg-gray-50/70 dark:bg-black/20 border border-gray-200/70 dark:border-white/5 flex flex-col justify-between space-y-3 lg:col-span-2">
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center space-x-2">
+                    <span class="text-base">🏛️</span>
+                    <h4 class="text-xs font-bold text-gray-900 dark:text-white uppercase tracking-wider">SEC EDGAR XBRL (edgartools)</h4>
+                  </div>
+                  <span class="px-2 py-0.5 text-[10px] font-mono font-semibold rounded-md bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
+                    Gratuito • Zero API Key • 10-K / 10-Q / 20-F
+                  </span>
+                </div>
+                <p class="text-[11px] text-gray-600 dark:text-gray-300 leading-relaxed">
+                  <strong>Bilanci Ufficiali USA &amp; ADR SEC (PYPL, CRM, BABA, JD, MELI, META, NVDA, BA, SOFI):</strong> legge i dati XBRL ufficiali per fornire OCF, CapEx reale (risolve FCF &gt; OCF), SBC, Azioni Diluite YoY, Debito YoY, Interessi Passivi, ROIC e Ricavi Trimestrali YoY 100% GAAP.
+                </p>
+              </div>
+              <div class="space-y-2 pt-2 border-t border-gray-200/50 dark:border-white/5">
+                <div class="flex items-center justify-between text-[11px]">
+                  <label for="edgar_identity" class="font-mono font-medium text-gray-700 dark:text-gray-300">Identità Fair Access SEC (set_identity)</label>
+                  <span class="text-[10px] font-mono text-gray-400">Richiesta solo email valida</span>
+                </div>
+                <input type="text" id="edgar_identity" placeholder="NomeCognome email@esempio.it"
+                  class="w-full text-xs font-mono px-3 py-2 bg-white dark:bg-[#141416] border border-gray-300 dark:border-white/10 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/50">
+              </div>
+            </div>
           </div>
 
           <!-- Configurazione Max 10 LLM Selezionabili per Analisi Titoli -->

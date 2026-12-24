@@ -805,6 +805,7 @@ router.get('/prompts/watchlist-stock', async (req, res) => {
       ticker,
       yahooFinance,
       marketService,
+      userId: req.user?.id || null,
       skipLive
     });
     const built = buildWatchlistStockAnalysisPrompt(stockContext);
@@ -880,6 +881,7 @@ router.post('/watchlist-analyze', async (req, res) => {
       ticker: cleanTicker,
       yahooFinance,
       marketService,
+      userId: req.user?.id || null,
       skipLive: Boolean(skipLive)
     });
 

@@ -1,0 +1,373 @@
+const { describe, test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const TEST_DB = path.join(__dirname, 'tmp_sec_edgar_test.db');
+process.env.DB_PATH = TEST_DB;
+process.env.JWT_SECRET = 'test-secret-sec-edgar-integration-123';
+process.env.ADMIN_USERNAME = 'admin';
+process.env.ADMIN_PASSWORD = 'adminSecEdgar123!';
+
+const { initDb, closeDb, getDb, setSetting } = require('../src/db');
+const secEdgarService = require('../src/services/secEdgarService');
+const watchlistAiPrompt = require('../src/utils/watchlistAiPrompt');
+
+let db;
+
+describe('SEC EDGAR (edgartools & XBRL CompanyFacts) Integration', () => {
+  before(async () => {
+    for (const f of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`]) {
+      try { fs.unlinkSync(f); } catch {}
+    }
+    db = await initDb();
+  });
+
+  after(() => {
+    try { closeDb(); } catch {}
+    for (const f of [TEST_DB, `${TEST_DB}-wal`, `${TEST_DB}-shm`]) {
+      try { fs.unlinkSync(f); } catch {}
+    }
+  });
+
+  test('isSecEdgarEligible recognizes US equities and SEC ADRs while excluding EU/Asian exchange suffixes', () => {
+    const { isSecEdgarEligible } = secEdgarService;
+    for (const sym of ['PYPL', 'CRM', 'BABA', 'JD', 'MELI', 'META', 'NVDA', 'BA', 'SOFI', 'BRK-B']) {
+      assert.equal(isSecEdgarEligible(sym, sym === 'BABA' ? 'China' : 'United States', 'USD'), true, `${sym} should be eligible`);
+    }
+    for (const nonUs of ['ENI.MI', 'ENEL.MI', 'NOV.DE', 'MC.PA', '0700.HK', 'BTC-USD', '^GSPC']) {
+      assert.equal(isSecEdgarEligible(nonUs, 'Italy', 'EUR'), false, `${nonUs} must not be eligible`);
+    }
+  });
+
+  test('resolveEdgarIdentity honors per-user edgar_identity setting before fallback', () => {
+    const { resolveEdgarIdentity } = secEdgarService;
+    const fallback = resolveEdgarIdentity(db, 1);
+    assert.ok(fallback.includes('@'), 'Fallback identity should contain email');
+
+    setSetting(1, 'edgar_identity', 'MauroRossi mauro.rossi@example.com', false);
+    assert.equal(resolveEdgarIdentity(db, 1), 'MauroRossi mauro.rossi@example.com');
+  });
+
+  test('extractMetricsFromCompanyFactsJson computes GAAP TTM OCF, CapEx, FCF, SBC, Dilution YoY, Debt YoY, ROIC, and Q Rev YoY', () => {
+    const { extractMetricsFromCompanyFactsJson } = secEdgarService;
+    const mockFacts = {
+      cik: 1108524,
+      entityName: 'Mock Cloud Corp',
+      facts: {
+        'us-gaap': {
+          Revenues: {
+            units: {
+              USD: [
+                { form: '10-K', start: '2025-01-01', end: '2025-12-31', filed: '2026-02-20', val: 1000 },
+                { form: '10-Q', start: '2025-01-01', end: '2025-09-30', filed: '2025-11-01', val: 720 },
+                { form: '10-Q', start: '2025-07-01', end: '2025-09-30', filed: '2025-11-01', val: 250 },
+                { form: '10-Q', start: '2026-01-01', end: '2026-09-30', filed: '2026-11-01', val: 840 },
+                { form: '10-Q', start: '2026-07-01', end: '2026-09-30', filed: '2026-11-01', val: 300 }
+              ]
+            }
+          },
+          NetCashProvidedByUsedInOperatingActivities: {
+            units: {
+              USD: [
+                { form: '10-K', start: '2025-01-01', end: '2025-12-31', filed: '2026-02-20', val: 400 },
+                { form: '10-Q', start: '2025-01-01', end: '2025-09-30', filed: '2025-11-01', val: 280 },
+                { form: '10-Q', start: '2026-01-01', end: '2026-09-30', filed: '2026-11-01', val: 340 }
+              ]
+            }
+          },
+          PaymentsToAcquirePropertyPlantAndEquipment: {
+            units: {
+              USD: [
+                { form: '10-K', start: '2025-01-01', end: '2025-12-31', filed: '2026-02-20', val: 100 },
+                { form: '10-Q', start: '2025-01-01', end: '2025-09-30', filed: '2025-11-01', val: 70 },
+                { form: '10-Q', start: '2026-01-01', end: '2026-09-30', filed: '2026-11-01', val: 90 }
+              ]
+            }
+          },
+          ShareBasedCompensation: {
+            units: {
+              USD: [
+                { form: '10-K', start: '2025-01-01', end: '2025-12-31', filed: '2026-02-20', val: 80 },
+                { form: '10-Q', start: '2025-01-01', end: '2025-09-30', filed: '2025-11-01', val: 60 },
+                { form: '10-Q', start: '2026-01-01', end: '2026-09-30', filed: '2026-11-01', val: 65 }
+              ]
+            }
+          },
+          WeightedAverageNumberOfDilutedSharesOutstanding: {
+            units: {
+              shares: [
+                { form: '10-Q', start: '2025-07-01', end: '2025-09-30', filed: '2025-11-01', val: 1000 },
+                { form: '10-Q', start: '2026-07-01', end: '2026-09-30', filed: '2026-11-01', val: 950 }
+              ]
+            }
+          },
+          LongTermDebtNoncurrent: {
+            units: {
+              USD: [
+                { form: '10-Q', end: '2025-09-30', filed: '2025-11-01', val: 400 },
+                { form: '10-Q', end: '2026-09-30', filed: '2026-11-01', val: 500 }
+              ]
+            }
+          },
+          LongTermDebtCurrent: {
+            units: {
+              USD: [
+                { form: '10-Q', end: '2025-09-30', filed: '2025-11-01', val: 100 },
+                { form: '10-Q', end: '2026-09-30', filed: '2026-11-01', val: 50 }
+              ]
+            }
+          },
+          InterestExpenseNonoperating: {
+            units: {
+              USD: [
+                { form: '10-K', start: '2025-01-01', end: '2025-12-31', filed: '2026-02-20', val: 25 },
+                { form: '10-Q', start: '2025-01-01', end: '2025-09-30', filed: '2025-11-01', val: 18 },
+                { form: '10-Q', start: '2026-01-01', end: '2026-09-30', filed: '2026-11-01', val: 23 }
+              ]
+            }
+          },
+          OperatingIncomeLoss: {
+            units: {
+              USD: [
+                { form: '10-K', start: '2025-01-01', end: '2025-12-31', filed: '2026-02-20', val: 220 },
+                { form: '10-Q', start: '2025-01-01', end: '2025-09-30', filed: '2025-11-01', val: 150 },
+                { form: '10-Q', start: '2026-01-01', end: '2026-09-30', filed: '2026-11-01', val: 180 }
+              ]
+            }
+          },
+          IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest: {
+            units: { USD: [{ form: '10-K', start: '2025-01-01', end: '2025-12-31', filed: '2026-02-20', val: 200 }] }
+          },
+          IncomeTaxExpenseBenefit: {
+            units: { USD: [{ form: '10-K', start: '2025-01-01', end: '2025-12-31', filed: '2026-02-20', val: 40 }] }
+          },
+          CashAndCashEquivalentsAtCarryingValue: {
+            units: { USD: [{ form: '10-Q', end: '2026-09-30', filed: '2026-11-01', val: 250 }] }
+          },
+          StockholdersEquity: {
+            units: { USD: [{ form: '10-Q', end: '2026-09-30', filed: '2026-11-01', val: 700 }] }
+          }
+        }
+      }
+    };
+
+    const parsed = extractMetricsFromCompanyFactsJson(mockFacts, 'CRM');
+    assert.equal(parsed.success, true);
+    assert.equal(parsed.cik, '0001108524');
+    assert.equal(parsed.metrics.operatingCashflow.value, 460); // 400 + 340 - 280
+    assert.equal(parsed.metrics.capitalExpenditures.value, 120); // 100 + 90 - 70
+    assert.equal(parsed.metrics.freeCashflow.value, 340); // 460 - 120
+    assert.equal(parsed.metrics.stockBasedCompensation.value, 85); // 80 + 65 - 60
+    assert.equal(parsed.metrics.shareDilutionYoY.yoyPct, -5.0); // 950 vs 1000
+    assert.equal(parsed.metrics.debt.totalDebt, 550); // 500 + 50
+    assert.equal(parsed.metrics.debt.debtGrowthYoY, 10.0); // 550 vs 500
+    assert.equal(parsed.metrics.interestExpense.value, 30); // 25 + 23 - 18
+    assert.equal(parsed.metrics.operatingIncome.value, 250); // 220 + 180 - 150
+    // NOPAT = 250 * (1 - 40/200) = 200; IC = 700 + 550 - 250 = 1000 => ROIC = 0.2
+    assert.equal(parsed.metrics.returnOnInvestedCapital, 0.2);
+    assert.equal(parsed.metrics.quarterlyRevenue.latestValue, 300);
+    assert.equal(parsed.metrics.quarterlyRevenue.yoyPct, 20.0); // 300 vs 250
+  });
+
+  test('mergeSecEdgarIntoFundamentals resolves Yahoo FCF > OCF bug, enriches SBC/ROIC/Dilution, and protects mixed currencies', () => {
+    const { mergeSecEdgarIntoFundamentals } = secEdgarService;
+    const brokenYf = {
+      ticker: 'CRM',
+      currency: 'USD',
+      financialCurrency: 'USD',
+      totalRevenue: 40e9,
+      operatingCashflow: 10e9,
+      freeCashflow: 14e9, // Broken Yahoo anomaly: FCF > OCF!
+      latestQuarter: { quarter: 'Q3 2026', revenue: 9.5e9, epsActual: 2.5 }
+    };
+    const edgarData = {
+      success: true,
+      engine: 'edgartools',
+      cik: '0001108524',
+      latestFiling: { form: '10-Q', filingDate: '2026-12-03', periodEndDate: '2026-10-31' },
+      metrics: {
+        operatingCashflow: { value: 15e9, unit: 'USD' },
+        capitalExpenditures: { value: 0.625e9, unit: 'USD' },
+        stockBasedCompensation: { value: 3.8e9, unit: 'USD' },
+        shareDilutionYoY: { yoyPct: -13.55 },
+        debt: { debtGrowthYoY: 12.4 },
+        interestExpense: { value: 0.32e9, unit: 'USD' },
+        operatingIncome: { value: 9.2e9, unit: 'USD' },
+        returnOnInvestedCapital: 0.0952,
+        quarterlyRevenue: { latestValue: 11.63e9, yoyPct: 13.36, unit: 'USD', durationDays: 92, form: '10-Q', periodEnd: '2026-10-31', filingDate: '2026-12-03' }
+      }
+    };
+
+    const merged = mergeSecEdgarIntoFundamentals(brokenYf, edgarData);
+    assert.equal(merged.edgarFcfFixed, true);
+    assert.equal(merged.operatingCashflow, 15e9);
+    assert.equal(merged.capitalExpenditures, 0.625e9);
+    assert.equal(merged.freeCashflow, 14.375e9);
+    assert.ok(merged.freeCashflow < merged.operatingCashflow);
+    assert.equal(merged.stockBasedCompensation, 3.8e9);
+    assert.equal(merged.shareDilutionYoY, -13.55);
+    assert.equal(merged.debtGrowthYoY, 12.4);
+    assert.equal(merged.interestExpense, 0.32e9);
+    assert.equal(merged.returnOnInvestedCapital, 0.0952);
+    assert.equal(merged.latestQuarter.revenue, 11.63e9);
+    assert.equal(merged.latestQuarter.gaapRevenueYoY, 13.36);
+
+    // Mixed currency without FX rate must not overwrite USD cash flow with raw CNY, while still keeping dimensionless YoY %
+    const mixedMerged = mergeSecEdgarIntoFundamentals(
+      { ticker: 'BABA', currency: 'USD', financialCurrency: 'USD', operatingCashflow: 11e9 },
+      {
+        success: true,
+        engine: 'edgartools',
+        latestFiling: { form: '20-F', filingDate: '2026-05-20', periodEndDate: '2026-03-31' },
+        metrics: {
+          operatingCashflow: { value: 76e9, unit: 'CNY' },
+          shareDilutionYoY: { yoyPct: -0.43 }
+        }
+      },
+      { fxRate: 1 }
+    );
+    assert.equal(mixedMerged.operatingCashflow, 11e9);
+    assert.equal(mixedMerged.shareDilutionYoY, -0.43);
+  });
+
+  test('getSecEdgarFundamentals prioritizes edgartools Python bridge, falls back to REST, and caches in SQLite', async () => {
+    const { getSecEdgarFundamentals } = secEdgarService;
+    let pyCalls = 0;
+    let restCalls = 0;
+
+    const res1 = await getSecEdgarFundamentals({
+      ticker: 'NVDA',
+      dbInstance: db,
+      userId: 1,
+      country: 'United States',
+      currency: 'USD',
+      pythonFetcher: async () => {
+        pyCalls++;
+        return {
+          success: true,
+          engine: 'edgartools',
+          cik: '0001045810',
+          latestFiling: { form: '10-Q', filingDate: '2026-12-09', periodEndDate: '2026-10-25' },
+          metrics: { operatingCashflow: { value: 158e9, unit: 'USD' } }
+        };
+      },
+      restFetcher: async () => {
+        restCalls++;
+        return null;
+      }
+    });
+    assert.equal(pyCalls, 1);
+    assert.equal(restCalls, 0);
+    assert.equal(res1.fromCache, false);
+    assert.equal(res1.engine, 'edgartools');
+
+    // Second call uses SQLite cache
+    const res2 = await getSecEdgarFundamentals({
+      ticker: 'NVDA',
+      dbInstance: db,
+      userId: 1,
+      pythonFetcher: async () => {
+        pyCalls++;
+        return null;
+      }
+    });
+    assert.equal(pyCalls, 1);
+    assert.equal(res2.fromCache, true);
+    assert.equal(res2.cik, '0001045810');
+
+    // Fallback to REST when Python fetcher returns null
+    const resRest = await getSecEdgarFundamentals({
+      ticker: 'PYPL',
+      dbInstance: db,
+      userId: 1,
+      pythonFetcher: async () => null,
+      restFetcher: async () => {
+        restCalls++;
+        return {
+          success: true,
+          engine: 'sec-edgar-xbrl-rest',
+          cik: '0001633917',
+          latestFiling: { form: '10-Q', filingDate: '2026-10-27', periodEndDate: '2026-09-30' },
+          metrics: { operatingCashflow: { value: 7.09e9, unit: 'USD' } }
+        };
+      }
+    });
+    assert.equal(restCalls, 1);
+    assert.equal(resRest.engine, 'sec-edgar-xbrl-rest');
+  });
+
+  test('buildWatchlistStockContext & prompt/inputSnapshot expose SBC, ROIC, Interest Expense, GAAP Q YoY, and SEC EDGAR provenance', async () => {
+    db.prepare(`
+      INSERT OR REPLACE INTO assets (ticker, name, type, currency, currentPrice, sector, industry, country, equityCategory, equityCategorySource)
+      VALUES ('CRM', 'Salesforce Inc.', 'EQUITY', 'USD', 280, 'Technology', 'Software - Application', 'United States', 'GROWTH', 'MANUAL')
+    `).run();
+
+    const insertQ = db.prepare("INSERT OR REPLACE INTO asset_quotes (ticker, date, close, volume, source) VALUES (?, ?, ?, ?, 'YAHOO')");
+    for (let i = 10; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 86400000).toISOString().split('T')[0];
+      insertQ.run('CRM', d, 270 + (10 - i), 1000000);
+    }
+
+    const mockYahoo = {
+      getFundamentals: async () => ({
+        ticker: 'CRM',
+        companyName: 'Salesforce Inc.',
+        currency: 'USD',
+        financialCurrency: 'USD',
+        sector: 'Technology',
+        industry: 'Software - Application',
+        country: 'United States',
+        currentPrice: 280,
+        marketCap: 260e9,
+        enterpriseValue: 290e9,
+        totalRevenue: 41.5e9,
+        operatingCashflow: 12e9,
+        freeCashflow: 13e9, // Yahoo broken > OCF!
+        latestQuarter: { quarter: 'Q3 2027', periodEndDate: '2026-10-31', reportedDate: '2026-12-03', epsActual: 3.1, epsEstimate: 2.95, surprisePercent: 5.08, revenue: 11.2e9 },
+        revenueHistory: [{ year: 2025, revenue: 37.9e9, earnings: 6.2e9, profitMargin: 16.3 }]
+      })
+    };
+
+    const mockEdgar = {
+      isSecEdgarEligible: () => true,
+      getSecEdgarFundamentals: async () => ({
+        success: true,
+        engine: 'edgartools',
+        cik: '0001108524',
+        latestFiling: { form: '10-Q', filingDate: '2026-12-03', periodEndDate: '2026-10-31' },
+        metrics: {
+          operatingCashflow: { value: 15.068e9, unit: 'USD' },
+          capitalExpenditures: { value: 0.625e9, unit: 'USD' },
+          stockBasedCompensation: { value: 3.836e9, unit: 'USD' },
+          shareDilutionYoY: { yoyPct: -13.55 },
+          debt: { debtGrowthYoY: 12.0 },
+          interestExpense: { value: 0.324e9, unit: 'USD' },
+          operatingIncome: { value: 9.204e9, unit: 'USD' },
+          returnOnInvestedCapital: 0.0952,
+          quarterlyRevenue: { latestValue: 11.63e9, yoyPct: 13.36, unit: 'USD', durationDays: 92, form: '10-Q', periodEnd: '2026-10-31', filingDate: '2026-12-03' }
+        }
+      }),
+      mergeSecEdgarIntoFundamentals: secEdgarService.mergeSecEdgarIntoFundamentals
+    };
+
+    const ctx = await watchlistAiPrompt.buildWatchlistStockContext({
+      dbInstance: db,
+      ticker: 'CRM',
+      yahooFinance: mockYahoo,
+      secEdgarService: mockEdgar,
+      userId: 1,
+      skipLive: false
+    });
+
+    assert.equal(ctx.fundamentals.freeCashflow, 14443000000);
+    assert.equal(ctx.fundamentals.edgarFcfFixed, true);
+    const built = watchlistAiPrompt.buildWatchlistStockAnalysisPrompt(ctx);
+    assert.ok(built.prompt.includes('Fonte Contabile SEC EDGAR (edgartools): **Form 10-Q**'));
+    assert.ok(built.prompt.includes('SBC = $ 3.84 B'));
+    assert.ok(built.prompt.includes('Interessi Passivi = $ 324.00 M'));
+    assert.ok(built.prompt.includes('GAAP YoY: +13.36%'));
+    assert.ok(built.inputSnapshot.sourcesLegend.some(s => s.code === 'SEC EDGAR'));
+    assert.ok(built.inputSnapshot.sections[2].rows.some(r => r.source.includes('SEC EDGAR')));
+  });
+});

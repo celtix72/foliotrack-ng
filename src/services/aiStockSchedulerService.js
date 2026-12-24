@@ -339,6 +339,7 @@ async function executeScheduleRow(row, {
     ticker: t,
     yahooFinance,
     marketService,
+    userId: row.user_id || null,
     skipLive: false
   }));
 
@@ -657,6 +658,7 @@ async function submitWatchlistBatchJob({
     ticker: t,
     yahooFinance,
     marketService,
+    userId,
     skipLive: false
   }));
 

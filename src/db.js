@@ -368,6 +368,12 @@ function createSchema(database) {
       updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS sec_edgar_cache (
+      ticker TEXT PRIMARY KEY COLLATE NOCASE,
+      data TEXT NOT NULL,
+      updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS dashboard_alerts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL DEFAULT 1,
@@ -573,6 +579,11 @@ function createSchema(database) {
         updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
       );
       CREATE TABLE IF NOT EXISTS analysis_fundamentals_cache (
+        ticker TEXT PRIMARY KEY COLLATE NOCASE,
+        data TEXT NOT NULL,
+        updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS sec_edgar_cache (
         ticker TEXT PRIMARY KEY COLLATE NOCASE,
         data TEXT NOT NULL,
         updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
@@ -1135,6 +1146,7 @@ async function resetFinancialDatabase(options = {}) {
     const delAssets = database.prepare('DELETE FROM assets').run().changes;
     try { database.prepare('DELETE FROM analysis_watchlist').run(); } catch {}
     try { database.prepare('DELETE FROM analysis_fundamentals_cache').run(); } catch {}
+    try { database.prepare('DELETE FROM sec_edgar_cache').run(); } catch {}
 
     // Reset SQLite auto-increment sequences for wiped tables
     try {

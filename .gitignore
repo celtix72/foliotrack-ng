@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+.venv-edgar/
 npm-debug.log*
 
 # Environment & credentials

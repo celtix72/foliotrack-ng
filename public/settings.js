@@ -2655,6 +2655,7 @@ async function loadSettings() {
     setVal('openai_api_key', s.openai_api_key);
     setVal('openrouter_api_key', s.openrouter_api_key);
     setVal('tavily_api_key', s.tavily_api_key);
+    setVal('edgar_identity', s.edgar_identity);
     setVal('gdrive_client_email', s.gdrive_client_email);
     setVal('gdrive_folder_id', s.gdrive_folder_id);
 
@@ -3219,6 +3220,7 @@ async function handleSaveSettings(e) {
     openai_api_key: document.getElementById('openai_api_key')?.value || '',
     openrouter_api_key: document.getElementById('openrouter_api_key')?.value || '',
     tavily_api_key: document.getElementById('tavily_api_key')?.value || '',
+    edgar_identity: document.getElementById('edgar_identity')?.value || '',
     gdrive_client_email: document.getElementById('gdrive_client_email')?.value || '',
     gdrive_folder_id: document.getElementById('gdrive_folder_id')?.value || '',
     stock_analysis_llms: JSON.stringify(stockLlms)
