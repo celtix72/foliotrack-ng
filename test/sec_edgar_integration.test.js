@@ -387,4 +387,123 @@ describe('SEC EDGAR (edgartools & XBRL CompanyFacts) Integration', () => {
     assert.ok(settingsJs.includes('/api/settings/sec-edgar/test'));
     assert.ok(settingsRoute.includes("'/sec-edgar/test'"));
   });
+
+  test('POST /api/analysis/refresh-all updates all Analisi assets (SEC EDGAR first for US/ADR, Yahoo Finance fallback), and UI/PDF show source tags', async () => {
+    const http = require('http');
+    const app = require('../src/app');
+    const marketService = require('../src/services/marketService');
+    const yahooFinance = require('../src/services/yahooFinance');
+
+    // Insert one US ticker (CRM) and one EU ticker (ENI.MI) into analysis_watchlist
+    db.prepare(`
+      INSERT OR REPLACE INTO assets (ticker, name, type, currency, currentPrice, sector, industry, country)
+      VALUES ('ENI.MI', 'Eni SpA', 'EQUITY', 'EUR', 14.2, 'Energy', 'Oil & Gas Integrated', 'Italy')
+    `).run();
+    db.prepare("INSERT OR REPLACE INTO analysis_watchlist (ticker, name, isMonitored) VALUES ('CRM', 'Salesforce Inc.', 1)").run();
+    db.prepare("INSERT OR REPLACE INTO analysis_watchlist (ticker, name, isMonitored) VALUES ('ENI.MI', 'Eni SpA', 1)").run();
+
+    const origFetchQuote = marketService.fetchUnifiedQuote;
+    const origFetchHist = marketService.fetchUnifiedHistorical;
+    const origGetFund = yahooFinance.getFundamentals;
+    const origGetEdgar = secEdgarService.getSecEdgarFundamentals;
+
+    const callOrder = [];
+    marketService.fetchUnifiedQuote = async (sym) => ({ ticker: sym, currentPrice: sym === 'CRM' ? 285 : 14.5 });
+    marketService.fetchUnifiedHistorical = async () => ([{ date: '2026-12-23', close: 100 }]);
+    secEdgarService.getSecEdgarFundamentals = async ({ ticker }) => {
+      callOrder.push(`EDGAR:${ticker}`);
+      return {
+        success: true,
+        engine: 'edgartools',
+        cik: '0001108524',
+        latestFiling: { form: '10-Q', filingDate: '2026-12-03', periodEndDate: '2026-10-31' },
+        metrics: {
+          operatingCashflow: { value: 15e9, unit: 'USD' },
+          capitalExpenditures: { value: 0.6e9, unit: 'USD' },
+          stockBasedCompensation: { value: 3.8e9, unit: 'USD' },
+          shareDilutionYoY: { yoyPct: -5.0 },
+          debt: { debtGrowthYoY: 10.0 },
+          interestExpense: { value: 0.3e9, unit: 'USD' },
+          operatingIncome: { value: 9e9, unit: 'USD' },
+          returnOnInvestedCapital: 0.12,
+          quarterlyRevenue: { latestValue: 11.6e9, yoyPct: 13.0, unit: 'USD', durationDays: 92, form: '10-Q', periodEnd: '2026-10-31', filingDate: '2026-12-03' }
+        }
+      };
+    };
+    yahooFinance.getFundamentals = async (sym) => {
+      callOrder.push(`YF:${sym}`);
+      return {
+        ticker: sym,
+        companyName: sym === 'CRM' ? 'Salesforce Inc.' : 'Eni SpA',
+        currency: sym === 'CRM' ? 'USD' : 'EUR',
+        financialCurrency: sym === 'CRM' ? 'USD' : 'EUR',
+        country: sym === 'CRM' ? 'United States' : 'Italy',
+        sector: sym === 'CRM' ? 'Technology' : 'Energy',
+        industry: sym === 'CRM' ? 'Software - Application' : 'Oil & Gas Integrated',
+        currentPrice: sym === 'CRM' ? 285 : 14.5,
+        totalRevenue: 40e9,
+        operatingCashflow: 10e9,
+        freeCashflow: 12e9
+      };
+    };
+
+    const server = http.createServer(app);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD })
+      });
+      const loginJson = await loginRes.json();
+      assert.equal(loginRes.status, 200);
+
+      const refreshRes = await fetch(`${baseUrl}/api/analysis/refresh-all`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${loginJson.token}` },
+        body: JSON.stringify({ forceRefresh: true })
+      });
+      const refreshJson = await refreshRes.json();
+      assert.equal(refreshRes.status, 200);
+      assert.equal(refreshJson.success, true);
+      assert.equal(refreshJson.total >= 2, true);
+      assert.equal(refreshJson.edgarCount >= 1, true);
+      assert.equal(refreshJson.yahooCount >= 1, true);
+
+      // Verify SEC EDGAR was invoked BEFORE Yahoo Finance for CRM, and skipped for ENI.MI
+      const edgarIdx = callOrder.indexOf('EDGAR:CRM');
+      const yfCrmIdx = callOrder.indexOf('YF:CRM');
+      assert.ok(edgarIdx !== -1 && yfCrmIdx !== -1 && edgarIdx < yfCrmIdx, 'SEC EDGAR must run before Yahoo Finance for eligible US stock CRM');
+      assert.equal(callOrder.includes('EDGAR:ENI.MI'), false, 'SEC EDGAR must skip EU .MI stock ENI.MI');
+
+      const crmCached = JSON.parse(db.prepare("SELECT data FROM analysis_fundamentals_cache WHERE ticker = 'CRM'").get().data);
+      assert.equal(crmCached.edgar.form, '10-Q');
+      assert.equal(crmCached.freeCashflow, 14400000000);
+    } finally {
+      marketService.fetchUnifiedQuote = origFetchQuote;
+      marketService.fetchUnifiedHistorical = origFetchHist;
+      yahooFinance.getFundamentals = origGetFund;
+      secEdgarService.getSecEdgarFundamentals = origGetEdgar;
+      server.close();
+    }
+
+    // Verify top source tag on Desktop & Mobile Analysis UI + PDF source badges in ai_reports.js
+    const desktopAnalysisHtml = fs.readFileSync(path.join(__dirname, '../private_views/analysis.html'), 'utf8');
+    const mobileAnalysisHtml = fs.readFileSync(path.join(__dirname, '../private_views/analysis_mobile.html'), 'utf8');
+    const analysisJs = fs.readFileSync(path.join(__dirname, '../public/analysis.js'), 'utf8');
+    const aiReportsJs = fs.readFileSync(path.join(__dirname, '../public/ai_reports.js'), 'utf8');
+
+    for (const html of [desktopAnalysisHtml, mobileAnalysisHtml]) {
+      assert.ok(html.includes('id="modalTopSourceTag"'), 'Fundamentals header must expose top source tag');
+      assert.ok(html.includes('id="analysisRefreshBanner"'), 'Analysis page must expose refresh summary banner');
+    }
+    assert.ok(analysisJs.includes('refreshAllAnalysisAssets'));
+    assert.ok(analysisJs.includes('/api/analysis/refresh-all'));
+    assert.ok(analysisJs.includes('modalTopSourceTag'));
+    assert.ok(aiReportsJs.includes('resolvePdfDataSourceTag'));
+    assert.ok(aiReportsJs.includes('Fonti Dati: SEC EDGAR'));
+  });
 });

@@ -2421,9 +2421,17 @@ function extractInputSnapshotFromPromptText(promptText, reportRow = null) {
   const dateMatch = raw.match(/SNAPSHOT\s+AL\s+([^\s)]+)/i);
   const generatedAt = dateMatch ? dateMatch[1] : (reportRow?.created_at || '');
 
+  const hasEdgarInPrompt = /Fonte Contabile SEC EDGAR|SEC EDGAR/i.test(raw);
+  const edgarFormMatch = raw.match(/Fonte Contabile SEC EDGAR\s*\([^)]*\):\s*\*{0,2}Form\s+([A-Z0-9/-]+)/i);
+  const edgarFormTag = edgarFormMatch ? `Form ${edgarFormMatch[1]}` : 'XBRL';
+
   const inferSourceFromLine = (field, val) => {
     const fLow = field.toLowerCase();
     const vLow = val.toLowerCase();
+    if (/fonte contabile sec edgar/i.test(fLow)) return `SEC EDGAR (${edgarFormTag})`;
+    if (hasEdgarInPrompt && (/\bsbc\s*=|\bdiluizione|\binteressi passivi/i.test(vLow) || /\broic\s*=|flussi|bilancio|sbc|ricavi/i.test(fLow))) {
+      return `SEC EDGAR (${edgarFormTag}) + yF`;
+    }
     if (/finviz/i.test(vLow)) return 'Finviz (PEG) / yF';
     if (/peter lynch/i.test(vLow)) return 'Calc (da yF)';
     if (/watchlist|stop loss|take profit|alert utente|note tesi/i.test(fLow)) return 'DB (Watchlist Utente)';
@@ -2491,6 +2499,7 @@ function extractInputSnapshotFromPromptText(promptText, reportRow = null) {
     reconstructedFromPrompt: true,
     sourcesLegend: [
       { code: 'yF', label: 'Yahoo Finance (quotazioni live, fondamentali, trimestrali, bilanci, consenso analisti)' },
+      ...(hasEdgarInPrompt ? [{ code: 'SEC EDGAR', label: `SEC EDGAR XBRL (${edgarFormTag} — OCF, CapEx, FCF, SBC, Diluizione YoY, Debito YoY, Interessi, ROIC, Ricavi Q GAAP)` }] : []),
       { code: 'Finviz', label: 'Finviz Quote (fallback consenso Wall Street per PEG Ratio)' },
       { code: 'DB', label: 'Database locale FolioTrack (serie storiche sedute, livelli Watchlist)' },
       { code: 'Calc', label: 'Metrica derivata/normalizzata localmente dai dati yF/DB' }

@@ -3115,6 +3115,41 @@
     });
   }
 
+  function resolvePdfDataSourceTag(r, snap = null) {
+    let resolvedSnap = snap || r?.inputSnapshot || null;
+    if (!resolvedSnap && r?.metadata) {
+      try {
+        const meta = typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata;
+        if (meta && meta.inputSnapshot) resolvedSnap = meta.inputSnapshot;
+      } catch {}
+    }
+    const promptTxt = String(r?.prompt || '');
+    const legendHasEdgar = Array.isArray(resolvedSnap?.sourcesLegend) && resolvedSnap.sourcesLegend.some(s => /SEC\s*EDGAR/i.test(String(s?.code || '')));
+    const srcStr = String(resolvedSnap?.fundamentalsSource || '');
+    const promptHasEdgar = /Fonte Contabile SEC EDGAR|SEC EDGAR/i.test(promptTxt);
+    const hasEdgar = legendHasEdgar || /SEC\s*EDGAR/i.test(srcStr) || promptHasEdgar;
+
+    let formTag = '';
+    const formMatch = srcStr.match(/SEC EDGAR\s*\(([^)]+)\)/i)
+      || promptTxt.match(/Fonte Contabile SEC EDGAR\s*\(([^)]+)\):\s*\*{0,2}Form\s+([A-Z0-9/-]+)/i);
+    if (formMatch) {
+      formTag = formMatch[2] ? `Form ${formMatch[2]} · ${formMatch[1]}` : formMatch[1];
+    }
+
+    if (hasEdgar) {
+      return {
+        hasEdgar: true,
+        shortLabel: `🏛️ SEC EDGAR${formTag ? ` (${formTag})` : ''} + Yahoo Finance`,
+        pillHtml: `<span style="display:inline-block;padding:2px 7px;border-radius:999px;background:#ecfdf5;border:1px solid #6ee7b7;color:#065f46;font-size:10px;font-weight:700;font-family:monospace;">🏛️ Fonti Dati: SEC EDGAR${escapeHtml(formTag ? ` (${formTag})` : '')} + Yahoo Finance (+ Finviz/DB)</span>`
+      };
+    }
+    return {
+      hasEdgar: false,
+      shortLabel: '📊 Yahoo Finance (+ Finviz/DB)',
+      pillHtml: `<span style="display:inline-block;padding:2px 7px;border-radius:999px;background:#f0f9ff;border:1px solid #7dd3fc;color:#075985;font-size:10px;font-weight:700;font-family:monospace;">📊 Fonti Dati: Yahoo Finance (+ Finviz/DB)</span>`
+    };
+  }
+
   function buildAssetAnalysesPdfHtml(ticker, reports = []) {
     const cleanTicker = String(ticker || 'TITOLO').trim().toUpperCase();
     const list = Array.isArray(reports) ? reports : [];
@@ -3123,6 +3158,7 @@
     });
     const firstCat = String(list[0]?.equity_category || '').toUpperCase();
     const catLabel = WATCHLIST_STYLE_META[firstCat]?.label || firstCat || '-';
+    const dossierSource = list.map(r => resolvePdfDataSourceTag(r)).find(t => t.hasEdgar) || resolvePdfDataSourceTag(list[0] || {});
 
     const summaryRowsHtml = list.map((r, idx) => {
       const m = (r.sensitivityMatrix && Array.isArray(r.sensitivityMatrix.rows) && r.sensitivityMatrix.rows.length > 0)
@@ -3151,6 +3187,7 @@
     const sectionsHtml = list.map((r, idx) => {
       const dtFull = formatReportDate(r.created_at);
       const llmFull = `${r.model || '-'}${r.provider ? ` (${r.provider})` : ''}`;
+      const srcTag = resolvePdfDataSourceTag(r);
       const pageBreakStyle = idx > 0 ? 'page-break-before: always; break-before: page; padding-top: 4px;' : 'margin-top: 16px;';
       return `
         <article class="asset-pdf-analysis-section" style="${pageBreakStyle}">
@@ -3159,10 +3196,11 @@
               <strong style="font-size:14px;color:#0f172a;">Analisi #${idx + 1} di ${list.length} — ${escapeHtml(r.report_title || `Analisi AI ${cleanTicker}`)}</strong>
               ${r.verdict ? `<span style="padding:2px 8px;border-radius:999px;border:1px solid #94a3b8;font-size:11px;font-weight:700;font-family:monospace;">${escapeHtml(r.verdict)}</span>` : ''}
             </div>
-            <div style="font-size:11px;font-family:monospace;color:#334155;display:flex;flex-wrap:wrap;gap:14px;">
+            <div style="font-size:11px;font-family:monospace;color:#334155;display:flex;flex-wrap:wrap;align-items:center;gap:14px;">
               <span><strong>Data / Ora:</strong> ${escapeHtml(dtFull)}</span>
               <span><strong>LLM utilizzato:</strong> ${escapeHtml(llmFull)}</span>
               ${r.equity_category ? `<span><strong>Categoria:</strong> ${escapeHtml(r.equity_category)}</span>` : ''}
+              ${srcTag.pillHtml}
             </div>
           </div>
           <div class="ai-markdown-body" style="font-size:12px;line-height:1.5;color:#111827;">
@@ -3179,8 +3217,9 @@
             <h1 style="font-size:20px;font-weight:800;margin:0;">FolioTrack AI • Dossier Analisi ${escapeHtml(cleanTicker)}</h1>
             <span style="font-size:11px;font-family:monospace;color:#475569;">Esportato il ${escapeHtml(generatedAt)}</span>
           </div>
-          <div style="font-size:12px;font-family:monospace;color:#334155;margin-top:4px;">
-            Titolo: <strong>${escapeHtml(cleanTicker)}</strong> • Categoria: <strong>${escapeHtml(catLabel)}</strong> • Totale analisi incluse: <strong>${list.length}</strong>
+          <div style="font-size:12px;font-family:monospace;color:#334155;margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+            <span>Titolo: <strong>${escapeHtml(cleanTicker)}</strong> • Categoria: <strong>${escapeHtml(catLabel)}</strong> • Totale analisi incluse: <strong>${list.length}</strong></span>
+            ${dossierSource.pillHtml}
           </div>
         </header>
 
@@ -3370,11 +3409,13 @@
     }
     if (!snap && r.prompt) {
       const fallbackSecs = extractInlinePromptInputSections(r.prompt);
+      const hasEdgarPrompt = /Fonte Contabile SEC EDGAR|SEC EDGAR/i.test(String(r.prompt || ''));
       if (fallbackSecs.length > 0) {
         snap = {
           generatedAt: reportDt,
           sourcesLegend: [
             { code: 'yF', label: 'Yahoo Finance (quotazioni live, fondamentali, trimestrali, bilanci, consenso analisti)' },
+            ...(hasEdgarPrompt ? [{ code: 'SEC EDGAR', label: 'SEC EDGAR XBRL (edgartools — Form 10-K/10-Q/20-F)' }] : []),
             { code: 'Finviz', label: 'Finviz Quote (fallback consenso Wall Street per PEG Ratio)' },
             { code: 'DB', label: 'Database locale FolioTrack (serie storiche sedute, livelli Watchlist)' },
             { code: 'Calc', label: 'Metrica derivata/normalizzata localmente dai dati yF/DB' }
@@ -3383,6 +3424,7 @@
         };
       }
     }
+    const sourceBadgeInfo = resolvePdfDataSourceTag(r, snap);
 
     const orU = r.openrouterUsage;
     const openrouterHtml = orU ? `
@@ -3460,13 +3502,14 @@
             <h1 style="font-size:18px;font-weight:800;margin:0;">FolioTrack AI • ${escapeHtml(r.report_title || `Analisi AI ${cleanTicker}`)}</h1>
             <span style="font-size:10px;font-family:monospace;color:#475569;">Esportato il ${escapeHtml(generatedAt)}</span>
           </div>
-          <div style="font-size:11px;font-family:monospace;color:#334155;margin-top:4px;display:flex;flex-wrap:wrap;gap:12px;">
+          <div style="font-size:11px;font-family:monospace;color:#334155;margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:12px;">
             <span><strong>Tipo:</strong> ${escapeHtml(docTypeLabel)}</span>
             <span><strong>Titolo:</strong> ${escapeHtml(cleanTicker)}</span>
             <span><strong>Categoria:</strong> ${escapeHtml(catLabel)}</span>
             <span><strong>Rating:</strong> ${escapeHtml(r.verdict || '-')}</span>
             <span><strong>Data Analisi:</strong> ${escapeHtml(reportDt)}</span>
             <span><strong>LLM:</strong> ${escapeHtml(llmLabel)}</span>
+            ${sourceBadgeInfo.pillHtml}
           </div>
           ${openrouterHtml}
         </header>

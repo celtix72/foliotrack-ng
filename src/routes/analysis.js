@@ -71,6 +71,267 @@ function computePeriodChanges(db, ticker, currentPrice) {
 }
 
 /**
+ * Fetches live fundamentals prioritizing SEC EDGAR XBRL (edgartools / CompanyFacts) first for eligible US/ADR stocks,
+ * enriched with / falling back to Yahoo Finance for market multiples, consensus, quarterlies, and non-US equities.
+ */
+async function fetchAndEnrichStockFundamentals({
+  db,
+  ticker,
+  userId = null,
+  forceRefresh = false,
+  countryHint = null,
+  currencyHint = null
+}) {
+  const cleanTicker = String(ticker || '').trim().toUpperCase();
+  const assetRow = db.prepare('SELECT * FROM assets WHERE ticker = ?').get(cleanTicker) || null;
+  const effCountry = countryHint || assetRow?.country || null;
+  const effCurrency = currencyHint || assetRow?.currency || null;
+
+  let edgarData = null;
+  if (secEdgarService.isSecEdgarEligible(cleanTicker, effCountry, effCurrency)) {
+    try {
+      edgarData = await secEdgarService.getSecEdgarFundamentals({
+        ticker: cleanTicker,
+        dbInstance: db,
+        userId,
+        country: effCountry,
+        currency: effCurrency,
+        forceRefresh
+      });
+    } catch (edgarErr) {
+      console.warn(`[Analysis] SEC EDGAR fetch failed for ${cleanTicker}:`, edgarErr.message);
+    }
+  }
+
+  let liveFundamentals = null;
+  try {
+    liveFundamentals = await yahooFinance.getFundamentals(cleanTicker);
+  } catch (yfErr) {
+    console.warn(`[Analysis] Yahoo fundamentals fallback failed for ${cleanTicker}:`, yfErr.message);
+  }
+
+  // Retry SEC EDGAR if Yahoo revealed US/ADR eligibility missing from local asset row
+  if (!edgarData && liveFundamentals && secEdgarService.isSecEdgarEligible(cleanTicker, liveFundamentals.country, liveFundamentals.currency)) {
+    try {
+      edgarData = await secEdgarService.getSecEdgarFundamentals({
+        ticker: cleanTicker,
+        dbInstance: db,
+        userId,
+        country: liveFundamentals.country,
+        currency: liveFundamentals.currency,
+        forceRefresh
+      });
+    } catch (edgarErr) {
+      console.warn(`[Analysis] SEC EDGAR secondary fetch skipped for ${cleanTicker}:`, edgarErr.message);
+    }
+  }
+
+  if (liveFundamentals && edgarData) {
+    liveFundamentals = secEdgarService.mergeSecEdgarIntoFundamentals(liveFundamentals, edgarData, {
+      fxRate: Number(liveFundamentals.fxRateToTradingCurrency) || 1
+    });
+    liveFundamentals.primarySource = 'SEC_EDGAR_AND_YAHOO';
+  } else if (!liveFundamentals && edgarData && edgarData.success) {
+    const m = edgarData.metrics || {};
+    const lf = edgarData.latestFiling || {};
+    const unit = m.operatingCashflow?.unit || m.revenueTTM?.unit || effCurrency || 'USD';
+    liveFundamentals = secEdgarService.mergeSecEdgarIntoFundamentals({
+      ticker: cleanTicker,
+      companyName: edgarData.companyName || assetRow?.name || cleanTicker,
+      currency: unit,
+      financialCurrency: unit,
+      sector: assetRow?.sector || 'N/D',
+      industry: assetRow?.industry || 'N/D',
+      country: effCountry || 'United States',
+      currentPrice: Number(assetRow?.currentPrice) || null,
+      previousClose: Number(assetRow?.previousClose) || null,
+      totalRevenue: m.revenueTTM?.value ?? null,
+      grossProfits: m.grossProfit?.value ?? null,
+      netIncome: m.netIncome?.value ?? null,
+      operatingIncome: m.operatingIncome?.value ?? null,
+      totalCash: m.cashAndEquivalents?.value ?? null,
+      totalDebt: m.debt?.totalDebt ?? null,
+      operatingCashflow: m.operatingCashflow?.value ?? null,
+      capitalExpenditures: m.capitalExpenditures?.value ?? null,
+      freeCashflow: m.freeCashflow?.value ?? null,
+      latestQuarter: m.quarterlyRevenue ? {
+        quarter: lf.form || 'SEC XBRL',
+        periodEndDate: m.quarterlyRevenue.periodEnd || lf.periodEndDate || null,
+        reportedDate: m.quarterlyRevenue.filingDate || lf.filingDate || null,
+        revenue: m.quarterlyRevenue.latestValue ?? null
+      } : null
+    }, edgarData);
+    liveFundamentals.primarySource = 'SEC_EDGAR_ONLY';
+  } else if (liveFundamentals) {
+    liveFundamentals.primarySource = 'YAHOO_FINANCE';
+  }
+
+  if (liveFundamentals) {
+    try {
+      db.prepare(`
+        INSERT INTO analysis_fundamentals_cache (ticker, data, updatedAt)
+        VALUES (?, ?, datetime('now'))
+        ON CONFLICT(ticker) DO UPDATE SET
+          data = excluded.data,
+          updatedAt = datetime('now')
+      `).run(cleanTicker, JSON.stringify(liveFundamentals));
+    } catch (cacheErr) {
+      console.warn('[Analysis] Cache save error:', cacheErr.message);
+    }
+
+    // Refine automatic equity style classification (unless MANUAL override)
+    try {
+      const watchManual = db.prepare('SELECT COALESCE(manualOverride, 0) as manualOverride FROM analysis_watchlist WHERE ticker = ?').get(cleanTicker);
+      const isLockedManual = (assetRow && assetRow.equityCategorySource === 'MANUAL') || (watchManual && Number(watchManual.manualOverride) === 1);
+      if (assetRow && isEquityAssetType(assetRow.type, assetRow.ticker, assetRow.name) && !isLockedManual) {
+        const nextSector = (liveFundamentals.sector && liveFundamentals.sector !== 'N/D')
+          ? yahooFinance.normalizeGicsSector(liveFundamentals.sector, liveFundamentals.industry)
+          : assetRow.sector;
+        const nextIndustry = (liveFundamentals.industry && liveFundamentals.industry !== 'N/D')
+          ? liveFundamentals.industry
+          : assetRow.industry;
+        const styleInfo = resolveEffectiveEquityCategory({
+          ...assetRow,
+          sector: nextSector,
+          industry: nextIndustry,
+          pe: liveFundamentals.trailingPE ?? assetRow.pe,
+          forwardPE: liveFundamentals.forwardPE ?? assetRow.forwardPE,
+          beta: liveFundamentals.beta ?? assetRow.beta,
+          dividendYield: liveFundamentals.dividendYield ?? assetRow.dividendYield
+        }, liveFundamentals);
+        db.prepare(`
+          UPDATE assets
+          SET sector = COALESCE(?, sector),
+              industry = COALESCE(?, industry),
+              beta = COALESCE(?, beta),
+              equityCategory = COALESCE(?, equityCategory),
+              equityCategorySource = 'AUTO',
+              updatedAt = datetime('now')
+          WHERE id = ?
+        `).run(
+          (nextSector && nextSector !== 'Unclassified') ? nextSector : null,
+          nextIndustry || null,
+          liveFundamentals.beta ?? null,
+          styleInfo.equityCategory,
+          assetRow.id
+        );
+        if (styleInfo.equityCategory) {
+          db.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 0 WHERE ticker = ? AND COALESCE(manualOverride, 0) = 0').run(styleInfo.equityCategory, cleanTicker);
+        }
+      }
+    } catch {}
+  }
+
+  return liveFundamentals;
+}
+
+/**
+ * POST /api/analysis/refresh-all
+ * Refreshes quotes, 5Y historical series, quarterlies, and fundamentals for ALL equity assets in Analisi,
+ * prioritizing SEC EDGAR XBRL for eligible US/ADR equities and Yahoo Finance for market/non-US data.
+ */
+router.post('/refresh-all', async (req, res) => {
+  try {
+    const db = getDb();
+    const isAdmin = req.user && req.user.role === 'admin';
+    const userScopeSql = isAdmin
+      ? ''
+      : 'AND t.portfolioId IN (SELECT portfolio_id FROM portfolio_users WHERE user_id = ?)';
+    const equityParams = isAdmin ? [] : [req.user.id];
+
+    const portfolioRows = db.prepare(`
+      SELECT DISTINCT TRIM(UPPER(t.assetTicker)) as ticker
+      FROM transactions t
+      LEFT JOIN assets a ON TRIM(UPPER(t.assetTicker)) = TRIM(UPPER(a.ticker))
+      WHERE t.assetTicker IS NOT NULL
+        AND TRIM(t.assetTicker) != ''
+        AND TRIM(UPPER(t.assetTicker)) NOT IN ('CASH', 'EUR', 'USD', 'DEPOSIT', 'WITHDRAWAL')
+        AND (a.type IS NULL OR TRIM(a.type) = '' OR UPPER(TRIM(a.type)) IN ('EQUITY', 'STOCK'))
+        AND UPPER(TRIM(COALESCE(a.type, ''))) NOT IN ('DEPOSITO_VINCOLATO', 'BUONO_POSTALE', 'TFR', 'FONDO_PENSIONE')
+        ${userScopeSql}
+    `).all(...equityParams);
+
+    const watchRows = db.prepare('SELECT TRIM(UPPER(ticker)) as ticker, name FROM analysis_watchlist').all();
+
+    const tickerSet = new Set();
+    for (const r of portfolioRows) {
+      if (r.ticker && isEquityAssetType('EQUITY', r.ticker, r.ticker)) tickerSet.add(r.ticker);
+    }
+    for (const w of watchRows) {
+      if (w.ticker && isEquityAssetType('EQUITY', w.ticker, w.name || w.ticker)) tickerSet.add(w.ticker);
+    }
+
+    const tickers = Array.from(tickerSet).sort();
+    const CONCURRENCY = 3;
+    const details = new Array(tickers.length);
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < tickers.length) {
+        const idx = cursor++;
+        const sym = tickers[idx];
+        let quoteOk = false;
+        let historyOk = false;
+        let fundamentalsOk = false;
+        let source = 'Yahoo Finance';
+
+        try {
+          const q = await marketService.fetchUnifiedQuote(sym);
+          quoteOk = Boolean(q);
+        } catch {}
+
+        try {
+          const h = await marketService.fetchUnifiedHistorical(sym, '5Y');
+          historyOk = Array.isArray(h) ? h.length > 0 : Boolean(h);
+        } catch {}
+
+        try {
+          const fund = await fetchAndEnrichStockFundamentals({
+            db,
+            ticker: sym,
+            userId: req.user?.id || null,
+            forceRefresh: true
+          });
+          if (fund) {
+            fundamentalsOk = true;
+            if (fund.edgar && fund.edgar.form) {
+              source = fund.primarySource === 'SEC_EDGAR_ONLY'
+                ? `SEC EDGAR (${fund.edgar.form})`
+                : `SEC EDGAR (${fund.edgar.form}) + yF`;
+            } else {
+              source = 'Yahoo Finance';
+            }
+          }
+        } catch {}
+
+        details[idx] = { ticker: sym, quoteOk, historyOk, fundamentalsOk, source };
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, tickers.length)) }, () => worker()));
+
+    const validDetails = details.filter(Boolean);
+    const updatedCount = validDetails.filter(d => d.quoteOk || d.historyOk || d.fundamentalsOk).length;
+    const edgarCount = validDetails.filter(d => d.fundamentalsOk && d.source.includes('SEC EDGAR')).length;
+    const yahooCount = validDetails.filter(d => d.fundamentalsOk && !d.source.includes('SEC EDGAR')).length;
+    const failedCount = validDetails.filter(d => !d.quoteOk && !d.historyOk && !d.fundamentalsOk).length;
+
+    return res.json({
+      success: true,
+      total: validDetails.length,
+      updated: updatedCount,
+      edgarCount,
+      yahooCount,
+      failed: failedCount,
+      details: validDetails
+    });
+  } catch (err) {
+    console.error('[Analysis] Refresh all error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
  * GET /api/analysis
  * Returns all equity assets present in portfolios and tracked watchlist assets,
  * with real-time quotes, 1W/1M/3M/1Y/3Y % performance variations, and SL/TP target statuses.
@@ -441,8 +702,9 @@ router.get('/:ticker/fundamentals', async (req, res) => {
 
   try {
     const db = getDb();
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
 
-    // Check cache in database (valid for 4 hours)
+    // Check cache in database (valid for 4 hours unless ?refresh=1)
     let cached = null;
     try {
       cached = db.prepare(`
@@ -453,7 +715,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
       `).get(ticker);
     } catch { }
 
-    if (cached && cached.data && cached.ageHours < 4) {
+    if (!forceRefresh && cached && cached.data && cached.ageHours < 4) {
       try {
         let parsed = JSON.parse(cached.data);
         if (!parsed.edgar && secEdgarService.isSecEdgarEligible(ticker, parsed.country, parsed.currency)) {
@@ -468,6 +730,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
             parsed = secEdgarService.mergeSecEdgarIntoFundamentals(parsed, edgarData, {
               fxRate: Number(parsed.fxRateToTradingCurrency) || 1
             });
+            parsed.primarySource = 'SEC_EDGAR_AND_YAHOO';
             try {
               db.prepare(`
                 INSERT INTO analysis_fundamentals_cache (ticker, data, updatedAt)
@@ -489,85 +752,15 @@ router.get('/:ticker/fundamentals', async (req, res) => {
       } catch { }
     }
 
-    // Fetch live from Yahoo Finance + SEC EDGAR XBRL (for US stocks & SEC ADRs)
-    let liveFundamentals = await yahooFinance.getFundamentals(ticker);
+    // Fetch live prioritizing SEC EDGAR XBRL first for eligible US/ADR stocks + Yahoo Finance
+    const liveFundamentals = await fetchAndEnrichStockFundamentals({
+      db,
+      ticker,
+      userId: req.user?.id || null,
+      forceRefresh
+    });
 
     if (liveFundamentals) {
-      if (secEdgarService.isSecEdgarEligible(ticker, liveFundamentals.country, liveFundamentals.currency)) {
-        try {
-          const edgarData = await secEdgarService.getSecEdgarFundamentals({
-            ticker,
-            dbInstance: db,
-            userId: req.user?.id || null,
-            country: liveFundamentals.country,
-            currency: liveFundamentals.currency,
-            forceRefresh: req.query.refresh === '1'
-          });
-          if (edgarData) {
-            liveFundamentals = secEdgarService.mergeSecEdgarIntoFundamentals(liveFundamentals, edgarData, {
-              fxRate: Number(liveFundamentals.fxRateToTradingCurrency) || 1
-            });
-          }
-        } catch (edgarErr) {
-          console.warn('[Analysis] SEC EDGAR enrichment skipped:', edgarErr.message);
-        }
-      }
-      // Upsert into cache
-      try {
-        db.prepare(`
-          INSERT INTO analysis_fundamentals_cache (ticker, data, updatedAt)
-          VALUES (?, ?, datetime('now'))
-          ON CONFLICT(ticker) DO UPDATE SET
-            data = excluded.data,
-            updatedAt = datetime('now')
-        `).run(ticker, JSON.stringify(liveFundamentals));
-      } catch (cacheErr) {
-        console.warn('[Analysis] Cache save error:', cacheErr.message);
-      }
-
-      // Refine automatic equity style classification using newly fetched fundamentals (unless MANUAL override)
-      try {
-        const assetRow = db.prepare('SELECT id, ticker, name, type, sector, industry, pe, forwardPE, beta, dividendYield, equityCategory, equityCategorySource FROM assets WHERE ticker = ?').get(ticker);
-        const watchManual = db.prepare('SELECT COALESCE(manualOverride, 0) as manualOverride FROM analysis_watchlist WHERE ticker = ?').get(ticker);
-        const isLockedManual = (assetRow && assetRow.equityCategorySource === 'MANUAL') || (watchManual && Number(watchManual.manualOverride) === 1);
-        if (assetRow && isEquityAssetType(assetRow.type, assetRow.ticker, assetRow.name) && !isLockedManual) {
-          const nextSector = (liveFundamentals.sector && liveFundamentals.sector !== 'N/D')
-            ? yahooFinance.normalizeGicsSector(liveFundamentals.sector, liveFundamentals.industry)
-            : assetRow.sector;
-          const nextIndustry = (liveFundamentals.industry && liveFundamentals.industry !== 'N/D')
-            ? liveFundamentals.industry
-            : assetRow.industry;
-          const styleInfo = resolveEffectiveEquityCategory({
-            ...assetRow,
-            sector: nextSector,
-            industry: nextIndustry,
-            pe: liveFundamentals.trailingPE ?? assetRow.pe,
-            forwardPE: liveFundamentals.forwardPE ?? assetRow.forwardPE,
-            beta: liveFundamentals.beta ?? assetRow.beta,
-            dividendYield: liveFundamentals.dividendYield ?? assetRow.dividendYield
-          }, liveFundamentals);
-          db.prepare(`
-            UPDATE assets
-            SET sector = COALESCE(?, sector),
-                industry = COALESCE(?, industry),
-                beta = COALESCE(?, beta),
-                equityCategory = COALESCE(?, equityCategory),
-                equityCategorySource = 'AUTO',
-                updatedAt = datetime('now')
-            WHERE id = ?
-          `).run(
-            (nextSector && nextSector !== 'Unclassified') ? nextSector : null,
-            nextIndustry || null,
-            liveFundamentals.beta ?? null,
-            styleInfo.equityCategory,
-            assetRow.id
-          );
-          if (styleInfo.equityCategory) {
-            db.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 0 WHERE ticker = ? AND COALESCE(manualOverride, 0) = 0').run(styleInfo.equityCategory, ticker);
-          }
-        }
-      } catch {}
-
       return res.json({
         success: true,
         ticker,
@@ -1177,15 +1370,15 @@ router.post('/rescan-categories', async (req, res) => {
       if (!skipLive && refreshMissingFundamentals && (!fund || missingMeta)) {
         try {
           if (!fund) {
-            const fetchedFund = await yahooFinance.fetchStockFundamentals(ticker);
+            const fetchedFund = await fetchAndEnrichStockFundamentals({
+              db,
+              ticker,
+              userId: req.user?.id || null,
+              forceRefresh: false
+            });
             if (fetchedFund) {
               fund = fetchedFund;
               fundMap.set(ticker, fund);
-              db.prepare(`
-                INSERT INTO analysis_fundamentals_cache (ticker, data, updatedAt)
-                VALUES (?, ?, datetime('now'))
-                ON CONFLICT(ticker) DO UPDATE SET data = excluded.data, updatedAt = datetime('now')
-              `).run(ticker, JSON.stringify(fund));
             }
           }
           if (missingMeta && asset) {

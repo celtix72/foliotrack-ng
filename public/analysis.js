@@ -1117,11 +1117,16 @@
     const modalSubtitle = document.getElementById('modalStockSubtitle');
     const modalBody = document.getElementById('modalBody');
     const modalSource = document.getElementById('modalSourceBadge');
+    const modalTopSourceTag = document.getElementById('modalTopSourceTag');
 
     modalTitle.textContent = ticker;
     modalTicker.textContent = ticker;
     modalBadge.textContent = ticker.slice(0, 3).toUpperCase();
-    modalSubtitle.textContent = 'Caricamento dati fondamentali da Yahoo Finance...';
+    modalSubtitle.textContent = 'Caricamento dati fondamentali (SEC EDGAR / Yahoo Finance)...';
+    if (modalTopSourceTag) {
+      modalTopSourceTag.className = 'hidden text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border shrink-0';
+      modalTopSourceTag.textContent = '';
+    }
 
     modalBody.innerHTML = `
       <div class="py-16 text-center text-gray-400">
@@ -1192,8 +1197,28 @@
         });
       }
 
+      const isCache = data.source === 'CACHE' || data.source === 'STALE_CACHE';
+      const cacheLabel = isCache ? 'Cache' : 'Live';
+      const hasEdgar = Boolean(f?.edgar && f.edgar.form);
+      const edgarEngine = f?.edgar?.engine || 'edgartools';
+      const edgarMetricsList = Array.isArray(f?.edgar?.metricsApplied) ? f.edgar.metricsApplied.join(', ') : '';
+      const edgarOnly = f?.primarySource === 'SEC_EDGAR_ONLY';
+      const sourceShortLabel = hasEdgar
+        ? (edgarOnly ? `🏛️ SEC EDGAR (${f.edgar.form} · ${edgarEngine})` : `🏛️ SEC EDGAR (${f.edgar.form}) + yF`)
+        : `📊 Yahoo Finance (${cacheLabel})`;
+      const sourceFullLabel = hasEdgar
+        ? `${edgarOnly ? 'SEC EDGAR XBRL' : 'SEC EDGAR XBRL + Yahoo Finance'} • Form ${f.edgar.form} (${edgarEngine}) • ${cacheLabel}${edgarMetricsList ? ` • Campi GAAP: ${edgarMetricsList}` : ''}`
+        : `Yahoo Finance API (${cacheLabel})`;
+
+      if (modalTopSourceTag) {
+        modalTopSourceTag.textContent = sourceShortLabel;
+        modalTopSourceTag.title = sourceFullLabel;
+        modalTopSourceTag.className = hasEdgar
+          ? 'inline-flex items-center text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-500/30 shrink-0'
+          : 'inline-flex items-center text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-500/30 shrink-0';
+      }
       if (modalSource) {
-        modalSource.textContent = `Fonte: Yahoo Finance API (${data.source === 'CACHE' ? 'Cache' : 'Dati Live'})`;
+        modalSource.textContent = `Fonte: ${sourceFullLabel}`;
       }
 
       // Scores for indicators
@@ -1212,6 +1237,17 @@
 
       // Render Rich Fundamental Report & Price Chart Card
       modalBody.innerHTML = `
+        <!-- SOURCE PROVENANCE TOP TAG -->
+        <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[10px] font-mono ${hasEdgar ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-500/25 text-emerald-800 dark:text-emerald-200' : 'bg-sky-50/70 dark:bg-sky-950/20 border-sky-500/25 text-sky-800 dark:text-sky-200'}">
+          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span class="font-bold">Fonte Dati:</span>
+            <span>${escapeHtml(sourceShortLabel)}</span>
+            ${hasEdgar && f.edgar.periodEndDate ? `<span class="opacity-80">• Chiusura ${escapeHtml(f.edgar.periodEndDate)}</span>` : ''}
+            ${hasEdgar && edgarMetricsList ? `<span class="opacity-80 truncate" title="${escapeHtml(edgarMetricsList)}">• GAAP: ${escapeHtml(edgarMetricsList)}</span>` : ''}
+          </div>
+          <span class="px-1.5 py-0.2 rounded bg-white/70 dark:bg-black/30 border border-current/20 text-[9px] font-bold shrink-0">${escapeHtml(cacheLabel)}</span>
+        </div>
+
         <!-- TOP CARD: GRAFICO PREZZO CON ULTIMA QUOTAZIONE AD OGGI E OPERAZIONI BUY / SELL -->
         <div class="signature-card p-3 space-y-2 bg-gray-50/70 dark:bg-white/[0.02] border border-gray-200/50 dark:border-white/5 rounded-xl font-mono min-w-0">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-200/60 dark:border-white/5 pb-2 min-w-0">
@@ -2562,9 +2598,64 @@
     loadAnalysisData();
     setupTickerAutocomplete();
 
-    // Refresh buttons
-    document.getElementById('refreshQuotesBtn')?.addEventListener('click', loadAnalysisData);
-    document.getElementById('mRefreshBtn')?.addEventListener('click', loadAnalysisData);
+    // Refresh buttons: update ALL assets in Analisi (live quotes, historicals, quarterlies & SEC EDGAR + Yahoo fundamentals)
+    async function refreshAllAnalysisAssets() {
+      const btnDesktop = document.getElementById('refreshQuotesBtn');
+      const btnMobile = document.getElementById('mRefreshBtn');
+      const iconDesktop = document.getElementById('iconRefresh');
+      const iconMobile = document.getElementById('mIconRefresh');
+      const banner = document.getElementById('analysisRefreshBanner');
+      const labelDesktop = btnDesktop?.querySelector('span');
+      const origLabel = labelDesktop?.textContent || 'Aggiorna';
+
+      if (btnDesktop) btnDesktop.disabled = true;
+      if (btnMobile) btnMobile.disabled = true;
+      if (iconDesktop) iconDesktop.classList.add('animate-spin');
+      if (iconMobile) iconMobile.classList.add('animate-spin');
+      if (labelDesktop) labelDesktop.textContent = 'Aggiornamento...';
+
+      if (banner) {
+        banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-500/30 text-emerald-800 dark:text-emerald-200';
+        banner.textContent = '⏳ Aggiornamento di tutti gli asset in corso (SEC EDGAR XBRL per titoli USA/ADR + Yahoo Finance per mercato, storico e trimestrali)...';
+      }
+
+      try {
+        const res = await fetch('/api/analysis/refresh-all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forceRefresh: true })
+        });
+        const data = await res.json();
+        await loadAnalysisData();
+
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'Errore durante l\'aggiornamento degli asset.');
+        }
+
+        const msg = `✓ Aggiornati ${data.updated}/${data.total} asset (🏛️ ${data.edgarCount || 0} SEC EDGAR + yF • 📊 ${data.yahooCount || 0} Yahoo Finance${data.failed ? ` • ⚠️ ${data.failed} non aggiornati` : ''})`;
+        if (banner) {
+          banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500/30 text-emerald-800 dark:text-emerald-200';
+          banner.innerHTML = `<span>${escapeHtml(msg)}</span><button type="button" onclick="this.parentElement.classList.add('hidden')" class="font-bold opacity-70 hover:opacity-100 px-1">✕</button>`;
+        }
+        if (typeof window.showToast === 'function') window.showToast(msg);
+      } catch (err) {
+        const errMsg = `✕ Errore aggiornamento Analisi: ${err.message}`;
+        if (banner) {
+          banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-rose-50/80 dark:bg-rose-950/30 border-rose-500/30 text-rose-800 dark:text-rose-200';
+          banner.innerHTML = `<span>${escapeHtml(errMsg)}</span><button type="button" onclick="this.parentElement.classList.add('hidden')" class="font-bold opacity-70 hover:opacity-100 px-1">✕</button>`;
+        }
+        if (typeof window.showToast === 'function') window.showToast(errMsg, true);
+      } finally {
+        if (btnDesktop) btnDesktop.disabled = false;
+        if (btnMobile) btnMobile.disabled = false;
+        if (iconDesktop) iconDesktop.classList.remove('animate-spin');
+        if (iconMobile) iconMobile.classList.remove('animate-spin');
+        if (labelDesktop) labelDesktop.textContent = origLabel;
+      }
+    }
+
+    document.getElementById('refreshQuotesBtn')?.addEventListener('click', refreshAllAnalysisAssets);
+    document.getElementById('mRefreshBtn')?.addEventListener('click', refreshAllAnalysisAssets);
 
     // Open & Run Rescan Categories Modal (Desktop + Mobile)
     const openRescanButtons = document.querySelectorAll('#rescanCategoriesBtn, #mRescanCategoriesBtn');
