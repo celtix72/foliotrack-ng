@@ -681,10 +681,13 @@ async function submitWatchlistBatchJob({
 
   const items = [];
   const orRequests = [];
-  for (const ticker of cleanTickers) {
+  for (let idx = 0; idx < cleanTickers.length; idx++) {
+    const ticker = cleanTickers[idx];
     const ctx = await buildCtx(ticker);
     const built = buildWatchlistStockAnalysisPrompt(ctx, { dbInstance });
-    const customId = `ft_${userId}_${Date.now()}_${ticker}`;
+    const safeUser = String(userId || '0').toLowerCase().replace(/[^a-z0-9_-]/g, '') || '0';
+    const safeTicker = String(ticker || 'asset').toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'asset';
+    const customId = `ft_${safeUser}_${Date.now()}_${idx}_${safeTicker}`.slice(0, 64);
     const systemText = `Sei "FolioTrack AI Advisor", analista azionario istituzionale senior indipendente e rigorosamente neutrale (privo di bias rialzista). Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA (${built.equityCategory}) rispettando fedelmente disciplina Step 0 e Matrice Bear/Base/Bull. Nella tabella Bear/Base/Bull scrivi in Fair Value Stimato solo il singolo numero con valuta (senza ~, ≈ o note) e negli scarti negativi usa sempre e solo il meno ASCII "-" attaccato alla cifra (es. -30,05%, mai −).`;
     items.push({
       customId,

@@ -1517,6 +1517,7 @@ Ottimi margini.
           const parsed = JSON.parse(opts.body);
           assert.equal(parsed.endpoint, '/v1/chat/completions');
           submittedBatchCustomId = parsed.requests[0].custom_id;
+          assert.match(submittedBatchCustomId, /^[a-z0-9][a-z0-9_-]{0,63}$/, 'Batch custom_id must conform to OpenRouter [a-z0-9_-] lowercase pattern');
           return {
             ok: true,
             json: async () => ({ id: 'or_batch_xyz_123', status: 'validating' })
