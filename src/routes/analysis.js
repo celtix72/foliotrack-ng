@@ -17,6 +17,7 @@ const {
   isEquityAssetType,
   resolveEffectiveEquityCategory
 } = require('../utils/equityStyle');
+const { normalizeStockRating } = require('../utils/watchlistAiPrompt');
 
 router.use(requireAuth);
 
@@ -460,6 +461,40 @@ router.get('/', async (req, res) => {
       }
     } catch { }
 
+    // Lookup latest executed Asset AI analysis recommendation per ticker for this user
+    const latestAiByTicker = new Map();
+    if (req.user && req.user.id) {
+      try {
+        const aiRows = db.prepare(`
+          SELECT id, TRIM(UPPER(ticker)) as ticker, verdict, verdict_summary, model, provider, prompt_version, equity_category, created_at
+          FROM ai_reports
+          WHERE user_id = ?
+            AND report_type = 'WATCHLIST_STOCK_ANALYSIS'
+            AND ticker IS NOT NULL
+            AND TRIM(ticker) != ''
+            AND verdict IS NOT NULL
+            AND TRIM(verdict) != ''
+          ORDER BY datetime(created_at) DESC, id DESC
+        `).all(req.user.id);
+        for (const row of aiRows) {
+          const sym = String(row.ticker || '').trim().toUpperCase();
+          if (!sym || latestAiByTicker.has(sym)) continue;
+          const cleanVerdict = normalizeStockRating(row.verdict);
+          if (!cleanVerdict) continue;
+          latestAiByTicker.set(sym, {
+            reportId: row.id,
+            verdict: cleanVerdict,
+            summary: row.verdict_summary || null,
+            model: row.model || null,
+            provider: row.provider || null,
+            promptVersion: row.prompt_version || null,
+            equityCategory: row.equity_category || null,
+            createdAt: row.created_at || null
+          });
+        }
+      } catch { }
+    }
+
     const itemsMap = new Map();
 
     const persistAutoCatStmt = db.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO' WHERE ticker = ? AND (equityCategorySource IS NULL OR equityCategorySource != 'MANUAL')");
@@ -635,6 +670,7 @@ router.get('/', async (req, res) => {
 
       return {
         ...item,
+        latestAiRecommendation: latestAiByTicker.get(String(item.ticker || '').toUpperCase()) || null,
         variations,
         slStatus,
         tpStatus,

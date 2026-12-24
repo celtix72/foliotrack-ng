@@ -785,4 +785,74 @@ describe('Stock Analysis & Watchlist Section (Analisi, SL/TP & Fundamentals)', (
     assert.ok(mobileHtml.includes('data-m-market="ITALY"') && mobileHtml.includes('data-m-market="EUROPE"') && mobileHtml.includes('data-m-market="USA_OTHER"'));
     assert.ok(analysisJs.includes('Titoli Italiani') && analysisJs.includes('Titoli Europei') && analysisJs.includes('Titoli USA e Altri'));
   });
+
+  test('GET /api/analysis returns latest AI analysis recommendation per ticker and analysis.js renders pill badge on desktop and mobile', async () => {
+    const db = getDb();
+    const adminUser = db.prepare("SELECT id FROM users WHERE username = 'admin'").get();
+    const userId = adminUser ? adminUser.id : 1;
+
+    db.prepare(`
+      INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, currency, country, region, sector)
+      VALUES ('NVDA', 'NVIDIA Corporation', 'EQUITY', 135.0, 'USD', 'United States', 'North America', 'Technology')
+    `).run();
+    db.prepare(`
+      INSERT OR REPLACE INTO analysis_watchlist (ticker, name, isMonitored, createdAt, updatedAt)
+      VALUES ('NVDA', 'NVIDIA Corporation', 1, datetime('now'), datetime('now'))
+    `).run();
+
+    // Insert an older BUY report and a newer STRONG BUY report -> API must pick latest (STRONG BUY)
+    db.prepare(`
+      INSERT INTO ai_reports (
+        user_id, portfolio_id, portfolio_name, report_type, report_title,
+        ticker, equity_category, verdict, verdict_summary,
+        model, provider, prompt, prompt_version, content, created_at
+      )
+      VALUES
+        (?, 'watchlist', 'Watchlist (NVDA)', 'WATCHLIST_STOCK_ANALYSIS', 'Analisi AI NVDA (Growth)', 'NVDA', 'GROWTH', 'BUY', 'Prima analisi', 'gemini-flash-latest', 'gemini', 'prompt 1', 'Growth_v1', 'content 1', '2026-12-20 10:00:00'),
+        (?, 'watchlist', 'Watchlist (NVDA)', 'WATCHLIST_STOCK_ANALYSIS', 'Analisi AI NVDA (Growth)', 'NVDA', 'GROWTH', 'STRONG BUY', 'Crescita AI sostenuta', 'google/gemini-3-flash-preview', 'openrouter', 'prompt 2', 'Growth_v2', 'content 2', '2026-12-24 12:00:00')
+    `).run(userId, userId);
+
+    const res = await fetch(`${baseUrl}/api/analysis`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+
+    const nvda = body.assets.find(a => a.ticker === 'NVDA');
+    assert.ok(nvda, 'NVDA should be in /api/analysis response');
+    assert.ok(nvda.latestAiRecommendation, 'NVDA should include latestAiRecommendation');
+    assert.equal(nvda.latestAiRecommendation.verdict, 'STRONG BUY');
+    assert.equal(nvda.latestAiRecommendation.promptVersion, 'Growth_v2');
+    assert.equal(nvda.latestAiRecommendation.summary, 'Crescita AI sostenuta');
+
+    const desktopHtml = fs.readFileSync(path.join(__dirname, '../private_views/analysis.html'), 'utf8');
+    assert.ok(desktopHtml.includes('Analisi IA'), 'analysis.html table must expose Analisi IA column header');
+
+    const vm = require('vm');
+    const analysisJs = fs.readFileSync(path.join(__dirname, '../public/analysis.js'), 'utf8');
+    const sandbox = {
+      window: {},
+      document: { addEventListener: () => {}, getElementById: () => null, querySelectorAll: () => [] },
+      console,
+      localStorage: { getItem: () => null, setItem: () => {} },
+      URLSearchParams
+    };
+    vm.runInNewContext(analysisJs, sandbox);
+    const helpers = sandbox.window.AnalysisPageHelpers;
+
+    const pillHtml = helpers.renderAiRecommendationPill(nvda.latestAiRecommendation, false);
+    assert.ok(pillHtml.includes('ai-rec-pill') && pillHtml.includes('rounded-full'));
+    assert.ok(pillHtml.includes('STRONG BUY') && pillHtml.includes('Growth_v2'));
+
+    const rowHtml = helpers.renderDesktopAssetRow(nvda);
+    assert.ok(rowHtml.includes('STRONG BUY'));
+
+    const cardHtml = helpers.renderMobileAssetCard(nvda);
+    assert.ok(cardHtml.includes('STRONG BUY'));
+
+    // Asset without AI analysis shows neutral '-' on desktop and nothing on compact mobile strip
+    const emptyRow = helpers.renderDesktopAssetRow({ ...nvda, latestAiRecommendation: null });
+    assert.ok(!emptyRow.includes('ai-rec-pill'));
+  });
 });

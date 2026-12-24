@@ -594,6 +594,50 @@
     `;
   }
 
+  const AI_VERDICT_META = {
+    'STRONG BUY': { icon: '🟢', label: 'STRONG BUY', cls: 'bg-emerald-600 text-white border-emerald-500 shadow-xs' },
+    BUY: { icon: '🟢', label: 'BUY', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-500/30' },
+    ACCUMULATE: { icon: '🟣', label: 'ACCUMULATE', cls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-500/30' },
+    HOLD: { icon: '🟡', label: 'HOLD', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-500/30' },
+    WATCHLIST: { icon: '🔵', label: 'WATCHLIST', cls: 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border-blue-500/30' },
+    SELL: { icon: '🔴', label: 'SELL', cls: 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 border-rose-500/30' }
+  };
+
+  function formatAiRecDate(dateStr) {
+    if (!dateStr) return '';
+    try {
+      const d = new Date(String(dateStr).replace(' ', 'T'));
+      if (isNaN(d.getTime())) return String(dateStr).slice(0, 10);
+      return d.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    } catch {
+      return String(dateStr).slice(0, 10);
+    }
+  }
+
+  function renderAiRecommendationPill(rec, isCompact = false) {
+    const verdict = rec && rec.verdict ? String(rec.verdict).trim().toUpperCase() : '';
+    if (!verdict) {
+      return isCompact ? '' : '<span class="text-gray-400 font-mono text-xs">-</span>';
+    }
+    const meta = AI_VERDICT_META[verdict] || {
+      icon: '🤖',
+      label: verdict,
+      cls: 'bg-gray-100 text-gray-800 dark:bg-white/10 dark:text-gray-200 border-gray-300 dark:border-white/20'
+    };
+    const dt = formatAiRecDate(rec.createdAt);
+    const metaParts = [
+      dt || null,
+      rec.promptVersion || null,
+      rec.model || null
+    ].filter(Boolean);
+    const titleText = `Ultima Analisi IA${metaParts.length ? ` (${metaParts.join(' • ')})` : ''}: ${meta.label}${rec.summary ? ` — ${rec.summary}` : ''}`;
+    const sizeCls = isCompact
+      ? 'px-1.5 py-0.2 text-[9px] gap-0.5'
+      : 'px-2 py-0.5 text-[10px] gap-1';
+
+    return `<span class="ai-rec-pill inline-flex items-center ${sizeCls} rounded-full font-mono font-bold border whitespace-nowrap leading-tight ${meta.cls}" title="${escapeHtml(titleText)}">${meta.icon} ${escapeHtml(meta.label)}</span>`;
+  }
+
   function renderOriginBadge(origin) {
     const o = (origin || 'WATCHLIST').toUpperCase();
     if (o === 'OPEN') {
@@ -819,6 +863,7 @@
         </td>
         <td class="px-2.5 py-1.5 whitespace-nowrap">${originBadge}</td>
         <td class="px-2 py-1.5 whitespace-nowrap">${isEquityItem(a) ? renderEquityCategoryBadge(a.equityCategory, a.equityCategorySource, a.equityCategoryReason) : '<span class="text-[10px] text-gray-400 font-mono">-</span>'}</td>
+        <td class="px-2 py-1.5 whitespace-nowrap">${renderAiRecommendationPill(a.latestAiRecommendation, false)}</td>
         <td class="px-2.5 py-1.5 whitespace-nowrap text-right font-bold text-xs text-gray-900 dark:text-white font-mono">
           <div>${fmtPrice(a.currentPrice, cur)}</div>
           ${(a.preMarketPrice && Number(a.preMarketPrice) > 0) ? `
@@ -876,7 +921,7 @@
     if (items.length === 0) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="15" class="px-6 py-10 text-center text-gray-400 font-mono text-xs">
+          <td colspan="16" class="px-6 py-10 text-center text-gray-400 font-mono text-xs">
             Nessun titolo azionario trovato per i filtri selezionati.
           </td>
         </tr>
@@ -890,7 +935,7 @@
       const countText = `${group.items.length} titol${group.items.length === 1 ? 'o' : 'i'}`;
       const headerRow = `
         <tr data-market-group="${group.key}" class="${group.rowBgClass} cursor-pointer select-none transition">
-          <td colspan="15" class="px-3 py-1.5">
+          <td colspan="16" class="px-3 py-1.5">
             <div class="flex items-center justify-between">
               <div class="flex items-center space-x-2">
                 <span class="text-sm leading-none">${group.flag}</span>
@@ -1009,6 +1054,7 @@
         <div class="flex items-center justify-between pt-0.5 text-[10px] font-mono border-t border-gray-100 dark:border-white/5 gap-1" onclick="event.stopPropagation()">
           <div class="flex items-center flex-wrap gap-1">
             ${isEquityItem(a) && a.equityCategory ? renderEquityCategoryBadge(a.equityCategory, a.equityCategorySource, a.equityCategoryReason) : ''}
+            ${renderAiRecommendationPill(a.latestAiRecommendation, true)}
             ${alertStatusBadge}
             ${slStatusBadge || '<span class="text-gray-500 text-[9px]">SL: -</span>'}
             ${tpStatusBadge || '<span class="text-gray-500 text-[9px]">TP: -</span>'}
@@ -1179,6 +1225,7 @@
       const styleEditHtml = isEquityItem({ type: assetInfo.type || 'EQUITY' })
         ? renderModalEquityCategoryControl({ ...assetInfo, ticker })
         : '';
+      const aiRecBadgeHtml = renderAiRecommendationPill(assetInfo.latestAiRecommendation, true);
 
       modalSubtitle.innerHTML = `
         <span>${f.sector || 'N/D'}</span>
@@ -1188,6 +1235,7 @@
         <span>•</span>
         ${originBadgeHtml}
         ${styleEditHtml ? `<span>•</span>${styleEditHtml}` : ''}
+        ${aiRecBadgeHtml ? `<span>•</span>${aiRecBadgeHtml}` : ''}
       `;
 
       const modalCatSel = document.getElementById('modalEquityCategorySelect');
@@ -3081,6 +3129,12 @@
       });
     }
   });
+
+  window.AnalysisPageHelpers = {
+    renderAiRecommendationPill,
+    renderDesktopAssetRow,
+    renderMobileAssetCard
+  };
 
 })();
 
