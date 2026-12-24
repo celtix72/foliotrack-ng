@@ -370,4 +370,21 @@ describe('SEC EDGAR (edgartools & XBRL CompanyFacts) Integration', () => {
     assert.ok(built.inputSnapshot.sourcesLegend.some(s => s.code === 'SEC EDGAR'));
     assert.ok(built.inputSnapshot.sections[2].rows.some(r => r.source.includes('SEC EDGAR')));
   });
+
+  test('Settings UI (desktop & mobile), settings.js, and /api/settings/sec-edgar/test include test button and validation', () => {
+    const desktopHtml = fs.readFileSync(path.join(__dirname, '../private_views/settings.html'), 'utf8');
+    const mobileHtml = fs.readFileSync(path.join(__dirname, '../private_views/settings_mobile.html'), 'utf8');
+    const settingsJs = fs.readFileSync(path.join(__dirname, '../public/settings.js'), 'utf8');
+    const settingsRoute = fs.readFileSync(path.join(__dirname, '../src/routes/settings.js'), 'utf8');
+
+    for (const html of [desktopHtml, mobileHtml]) {
+      assert.ok(html.includes('id="edgar_identity"'));
+      assert.ok(html.includes('id="edgar_test_ticker"'));
+      assert.ok(html.includes('id="btn-test-edgar"'));
+      assert.ok(html.includes('id="edgar-test-result"'));
+    }
+    assert.ok(settingsJs.includes('handleTestSecEdgar'));
+    assert.ok(settingsJs.includes('/api/settings/sec-edgar/test'));
+    assert.ok(settingsRoute.includes("'/sec-edgar/test'"));
+  });
 });

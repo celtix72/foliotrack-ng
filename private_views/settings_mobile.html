@@ -687,6 +687,15 @@
             </p>
             <input type="text" id="edgar_identity" placeholder="NomeCognome email@esempio.it"
               class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#141416] border border-gray-200 dark:border-white/10 text-xs">
+            <div class="flex items-center gap-1.5 pt-1">
+              <input type="text" id="edgar_test_ticker" value="CRM" placeholder="CRM, NVDA, BABA..."
+                class="w-24 px-2 py-1 rounded-lg bg-white dark:bg-[#141416] border border-gray-200 dark:border-white/10 text-[11px] font-mono uppercase">
+              <button type="button" id="btn-test-edgar"
+                class="btn-pill flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-mono font-semibold text-center">
+                🧪 Test Recupero Dati
+              </button>
+            </div>
+            <div id="edgar-test-result" class="hidden p-2 rounded-lg text-[10px] font-mono border"></div>
           </div>
         </div>
 

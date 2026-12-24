@@ -761,6 +761,7 @@ async function getSecEdgarFundamentals({
   ticker,
   dbInstance = null,
   userId = null,
+  customIdentity = null,
   country = null,
   currency = null,
   skipLive = false,
@@ -787,7 +788,10 @@ async function getSecEdgarFundamentals({
 
   if (skipLive) return null;
 
-  const identity = resolveEdgarIdentity(dbInstance, userId);
+  const trimmedCustomId = customIdentity && String(customIdentity).trim() ? String(customIdentity).trim() : null;
+  const identity = trimmedCustomId
+    ? (/@/.test(trimmedCustomId) ? trimmedCustomId : `FolioTrackNG ${trimmedCustomId}@foliotrack.local`)
+    : resolveEdgarIdentity(dbInstance, userId);
   let result = null;
 
   try {

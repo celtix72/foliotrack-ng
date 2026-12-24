@@ -343,6 +343,7 @@ function initEventListeners() {
     });
   });
   document.getElementById('btn-telegram-test')?.addEventListener('click', handleTelegramTest);
+  document.getElementById('btn-test-edgar')?.addEventListener('click', handleTestSecEdgar);
   document.getElementById('btn-telegram-digest')?.addEventListener('click', handleTelegramDigest);
   document.getElementById('btn-check-alerts')?.addEventListener('click', handleCheckAlerts);
   document.getElementById('btn-create-backup')?.addEventListener('click', handleCreateBackup);
@@ -3203,6 +3204,96 @@ async function loadStockAiModelsConfig(forceRefresh = false) {
     console.warn('Errore caricamento modelli AI:', err);
   } finally {
     if (refreshBtn && forceRefresh) refreshBtn.disabled = false;
+  }
+}
+
+async function handleTestSecEdgar() {
+  const btn = document.getElementById('btn-test-edgar');
+  const box = document.getElementById('edgar-test-result');
+  const ticker = (document.getElementById('edgar_test_ticker')?.value || 'CRM').trim().toUpperCase();
+  const identity = (document.getElementById('edgar_identity')?.value || '').trim();
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmtMoney = (v, cur = 'USD') => {
+    const n = Number(v);
+    if (v === null || v === undefined || !Number.isFinite(n)) return 'N/D';
+    const sym = cur === 'USD' ? '$' : cur;
+    const abs = Math.abs(n);
+    if (abs >= 1e9) return `${sym} ${(n / 1e9).toFixed(2)} B`;
+    if (abs >= 1e6) return `${sym} ${(n / 1e6).toFixed(1)} M`;
+    return `${sym} ${n.toFixed(2)}`;
+  };
+  const fmtPctVal = (v, ratio = false) => {
+    const n = Number(v);
+    if (v === null || v === undefined || !Number.isFinite(n)) return 'N/D';
+    const pct = ratio ? n * 100 : n;
+    return `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`;
+  };
+
+  if (btn) {
+    btn.disabled = true;
+    btn.dataset.origText = btn.textContent;
+    btn.textContent = `⏳ Test ${ticker}...`;
+  }
+  if (box) {
+    box.className = 'p-3 rounded-xl text-[11px] font-mono border bg-gray-100/70 dark:bg-white/5 border-gray-300 dark:border-white/10 text-gray-600 dark:text-gray-300';
+    box.textContent = `Recupero dati SEC EDGAR per ${ticker} in corso...`;
+    box.classList.remove('hidden');
+  }
+
+  try {
+    const res = await fetch('/api/settings/sec-edgar/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticker, identity })
+    });
+    const data = await res.json();
+    if (data.success && data.summary) {
+      const s = data.summary;
+      const cur = s.currency || 'USD';
+      const f = data.latestFiling || {};
+      if (box) {
+        box.className = 'p-3 rounded-xl text-[11px] font-mono border bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500/30 text-emerald-900 dark:text-emerald-200 space-y-1.5';
+        box.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-2 font-bold">
+            <span>✓ ${esc(data.ticker)} (${esc(data.companyName || data.ticker)}) • CIK ${esc(data.cik || 'N/D')}</span>
+            <span class="text-[10px] opacity-80">${esc(data.engine)} • ${data.latencyMs || 0} ms</span>
+          </div>
+          <div class="text-[10px] opacity-90">
+            Filing: <strong>Form ${esc(f.form || 'N/D')}</strong> (Chiusura ${esc(f.periodEndDate || 'N/D')} • Pubb. ${esc(f.filingDate || 'N/D')}) • Identity: <code>${esc(data.identityUsed)}</code>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-1 pt-1 border-t border-emerald-500/20 text-[10px]">
+            <span>OCF: <strong>${esc(fmtMoney(s.operatingCashflow, cur))}</strong></span>
+            <span>CapEx: <strong>${esc(fmtMoney(s.capitalExpenditures, cur))}</strong></span>
+            <span>FCF: <strong>${esc(fmtMoney(s.freeCashflow, cur))}</strong></span>
+            <span>SBC: <strong>${esc(fmtMoney(s.stockBasedCompensation, cur))}</strong></span>
+            <span>Diluizione YoY: <strong>${esc(fmtPctVal(s.shareDilutionYoY))}</strong></span>
+            <span>Debito YoY: <strong>${esc(fmtPctVal(s.debtGrowthYoY))}</strong></span>
+            <span>Interessi: <strong>${esc(fmtMoney(s.interestExpense, cur))}</strong></span>
+            <span>ROIC: <strong>${esc(fmtPctVal(s.returnOnInvestedCapital, true))}</strong></span>
+            <span>Ricavi Q YoY: <strong>${esc(fmtMoney(s.quarterlyRevenue, cur))} (${esc(fmtPctVal(s.quarterlyRevenueYoY))})</strong></span>
+          </div>
+        `;
+      }
+      showToast(`✓ SEC EDGAR OK per ${data.ticker} (${data.engine}, ${data.latencyMs} ms)`);
+    } else {
+      const msg = data.error || 'Errore recupero dati SEC EDGAR';
+      if (box) {
+        box.className = 'p-3 rounded-xl text-[11px] font-mono border bg-red-50/80 dark:bg-red-950/30 border-red-500/30 text-red-800 dark:text-red-300';
+        box.textContent = `✕ ${msg}`;
+      }
+      showToast(msg, true);
+    }
+  } catch (err) {
+    if (box) {
+      box.className = 'p-3 rounded-xl text-[11px] font-mono border bg-red-50/80 dark:bg-red-950/30 border-red-500/30 text-red-800 dark:text-red-300';
+      box.textContent = `✕ Errore di rete durante il test SEC EDGAR: ${err.message}`;
+    }
+    showToast('Errore di rete durante il test SEC EDGAR', true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btn.dataset.origText || '🧪 Test Recupero Dati';
+    }
   }
 }
 

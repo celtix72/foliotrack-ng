@@ -2,6 +2,11 @@ const express = require('express');
 const { db, getSetting, setSetting, encrypt, decrypt, resetFinancialDatabase } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { normalizeStockAnalysisLlms } = require('../utils/aiModelsCatalog');
+const {
+  isSecEdgarEligible,
+  resolveEdgarIdentity,
+  getSecEdgarFundamentals
+} = require('../services/secEdgarService');
 
 const router = express.Router();
 
@@ -188,6 +193,84 @@ router.post('/reset-financial-data', async (req, res) => {
     return res.status(500).json({
       success: false,
       error: `Errore durante l'azzeramento del database: ${err.message}`
+    });
+  }
+});
+
+/**
+ * POST /api/settings/sec-edgar/test
+ * Runs a live SEC EDGAR XBRL / edgartools retrieval test for a US-listed ticker or ADR.
+ */
+router.post('/sec-edgar/test', async (req, res) => {
+  const rawTicker = req.body?.ticker ? String(req.body.ticker) : 'CRM';
+  const cleanTicker = rawTicker.trim().toUpperCase() || 'CRM';
+  const rawIdentity = req.body?.identity !== undefined ? String(req.body.identity).trim() : '';
+
+  if (!isSecEdgarEligible(cleanTicker, null, 'USD')) {
+    return res.status(400).json({
+      success: false,
+      error: `Ticker "${cleanTicker}" non compatibile con SEC EDGAR (usa un simbolo USA o ADR SEC come CRM, PYPL, NVDA, BABA, MELI).`
+    });
+  }
+
+  const startedAt = Date.now();
+  const identityUsed = rawIdentity
+    ? (/@/.test(rawIdentity) ? rawIdentity : `FolioTrackNG ${rawIdentity}@foliotrack.local`)
+    : resolveEdgarIdentity(db, req.user.id);
+
+  try {
+    const result = await getSecEdgarFundamentals({
+      ticker: cleanTicker,
+      dbInstance: db,
+      userId: req.user.id,
+      customIdentity: rawIdentity || null,
+      currency: 'USD',
+      forceRefresh: true
+    });
+    const latencyMs = Date.now() - startedAt;
+
+    if (!result || !result.success) {
+      return res.status(502).json({
+        success: false,
+        ticker: cleanTicker,
+        identityUsed,
+        latencyMs,
+        error: `Nessun dato SEC EDGAR XBRL recuperato per "${cleanTicker}". Verifica connessione a sec.gov o validità del ticker.`
+      });
+    }
+
+    const m = result.metrics || {};
+    return res.json({
+      success: true,
+      ticker: result.ticker,
+      companyName: result.companyName,
+      cik: result.cik,
+      engine: result.engine,
+      identityUsed,
+      latencyMs,
+      latestFiling: result.latestFiling || null,
+      summary: {
+        operatingCashflow: m.operatingCashflow?.value ?? null,
+        capitalExpenditures: m.capitalExpenditures?.value ?? null,
+        freeCashflow: m.freeCashflow?.value ?? null,
+        stockBasedCompensation: m.stockBasedCompensation?.value ?? null,
+        shareDilutionYoY: m.shareDilutionYoY?.yoyPct ?? null,
+        debtGrowthYoY: m.debt?.debtGrowthYoY ?? null,
+        interestExpense: m.interestExpense?.value ?? null,
+        operatingIncome: m.operatingIncome?.value ?? null,
+        returnOnInvestedCapital: m.returnOnInvestedCapital ?? null,
+        quarterlyRevenue: m.quarterlyRevenue?.latestValue ?? null,
+        quarterlyRevenueYoY: m.quarterlyRevenue?.yoyPct ?? null,
+        currency: m.operatingCashflow?.unit || m.quarterlyRevenue?.unit || 'USD'
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      ticker: cleanTicker,
+      identityUsed,
+      latencyMs: Date.now() - startedAt,
+      error: `Errore test SEC EDGAR: ${err.message}`
     });
   }
 });
