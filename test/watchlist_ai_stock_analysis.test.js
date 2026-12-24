@@ -243,19 +243,38 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.ok(vPrompt.includes('IRR Implicito'));
     assert.ok(vPrompt.includes('circuiti di pagamento, borse e agenzie di rating'));
 
-    const fairValueCellRule = 'Nella colonna Fair Value Stimato della tabella scrivi esclusivamente il singolo valore numerico con valuta (es. $ 149,00), spostando eventuali calcoli o note sotto la tabella.';
     const fallbackPrompt = buildWatchlistStockAnalysisPrompt({ ...muCtx, equityCategory: 'ALTRO' }).prompt;
     for (const p of [muBuilt.prompt, msftPrompt, ispPrompt, eniPrompt, enelPrompt, vPrompt, fallbackPrompt]) {
-      assert.ok(p.includes(fairValueCellRule), 'Prompt must enforce single-value Fair Value cell rule');
-      assert.ok(p.includes('Formato celle obbligatorio:'), 'Prompt must include inline table cell format note');
-      assert.ok(p.includes('Formato Numeri & Segni Matrice:'), 'Prompt must include strict numeric/sign rule');
-      assert.ok(p.includes('segno meno ASCII standard `-`') && p.includes('`-30,05%`'), 'Prompt must mandate ASCII minus sign for negative deltas');
-      assert.ok(p.includes('senza `~`, `≈`') || p.includes('vietando `~`, `≈`'), 'Prompt must forbid tilde/approx chars in Fair Value & Scarto cells');
+      assert.equal(p.split('Regola tabella:').length, 2, 'Table formatting rule should appear once without duplication');
+      assert.ok(!p.includes('Micro-regola Tabella:'), 'Duplicate trailing Micro-regola Tabella should be removed');
+      assert.ok(!p.includes('Formato Numeri & Segni Matrice:'), 'Duplicate trailing Formato Numeri & Segni Matrice should be removed');
+      assert.ok(p.includes('scrivi esclusivamente il singolo valore numerico con valuta'), 'Prompt must enforce single-value Fair Value cell rule');
+      assert.ok(p.includes('meno ASCII `-` per i negativi es. `-30,05%`'), 'Prompt must mandate ASCII minus sign for negative deltas');
+      assert.ok(p.includes('evitando `~`, `≈`, parentesi o formule'), 'Prompt must forbid tilde/approx chars in Fair Value & Scarto cells');
       assert.ok(p.includes('Valore Atteso Ponderato') && p.includes('25% Bear + 50% Base + 25% Bull'), 'Section 5 must include 25/50/25 weighted expected value');
       assert.ok(p.includes('Rubrica Obbligatoria di Rating Fondamentale'), 'Section 5 must enforce fundamental rating rubric');
+      assert.ok(p.includes('Upside Base tra `+10%` e `+15%`, oppure `>= +15%` in presenza di **red flag fondamentali concreti**'), 'ACCUMULATE and BUY thresholds must be disjoint');
       assert.ok(p.includes('Regola Anti-Paralisi da `N/D`'), 'Section 5 must include anti-paralysis rule for secondary N/D fields');
       assert.ok(p.includes('Modalità di Esecuzione Tecnica:'), 'Section 5 must separate technical execution mode from fundamental rating');
+      assert.ok(p.includes('Form 20-F / 6-K'), 'All styles must mention Form 20-F / 6-K for Foreign Private Issuers');
     }
+
+    const chinaCtx = {
+      ...muCtx,
+      ticker: 'BABA',
+      name: 'Alibaba Group',
+      equityCategory: 'GROWTH',
+      country: 'China',
+      fundamentals: { ...muCtx.fundamentals, debtGrowthYoY: null, shareDilutionYoY: null, inventoryTrend: null }
+    };
+    const chinaPrompt = buildWatchlistStockAnalysisPrompt(chinaCtx).prompt;
+    assert.ok(chinaPrompt.includes('N/D (verificare su Form 20-F / 6-K)'), 'China ADR N/D hints must cite Form 20-F / 6-K');
+    assert.ok(!chinaPrompt.includes('N/D (verificare su Form 10-Q / 10-K)'), 'China ADR N/D hints must not hardcode 10-Q/10-K');
+    assert.ok(chinaPrompt.includes('Verifiche Critiche (Form 20-F / 6-K / Earnings Call)'), 'Section 6 for China ADR must cite Form 20-F / 6-K');
+
+    const euPrompt = buildWatchlistStockAnalysisPrompt({ ...eniCtx, equityCategory: 'GROWTH', fundamentals: { ...eniCtx.fundamentals, shareDilutionYoY: null } }).prompt;
+    assert.ok(euPrompt.includes('N/D (verificare su Relazione Finanziaria)'), 'EU ticker N/D hints must cite Relazione Finanziaria');
+    assert.ok(euPrompt.includes('Verifiche Critiche (Relazione Finanziaria / Earnings Call)'), 'Section 6 for EU ticker must cite Relazione Finanziaria');
   });
 
   test('API /api/ai/watchlist-stocks, /prompts/watchlist-stock, and /watchlist-analyze work end-to-end and archive report', async () => {

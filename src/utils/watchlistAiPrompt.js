@@ -844,7 +844,41 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
   };
 }
 
+/**
+ * Resolves jurisdiction-appropriate regulatory filing references for N/D hints and Rule 5 citations.
+ */
+function resolveRegulatoryFilingRef(country, ticker) {
+  const c = String(country || '').trim().toLowerCase();
+  const t = String(ticker || '').trim().toUpperCase();
+  const isEuIt = /^(italy|italia|germany|germania|france|francia|spain|spagna|netherlands|olanda|paesi bassi|belgium|belgio|portugal|portogallo|switzerland|svizzera|united kingdom|uk|regno unito|ireland|irlanda|austria|sweden|svezia|norway|norvegia|denmark|danimarca|finland|finlandia|luxembourg|lussemburgo|poland|polonia|greece|grecia|czech republic|hungary)$/i.test(c)
+    || /\.(MI|PA|DE|AS|MC|BR|LS|SW|L|CO|HE|ST|OL)$/i.test(t);
+  if (isEuIt) {
+    return {
+      jurisdiction: 'EU_IT',
+      docFull: 'Relazione Finanziaria Trimestrale/Annuale',
+      docShort: 'Relazione Finanziaria / Earnings Call',
+      ndHint: 'N/D (verificare su Relazione Finanziaria)'
+    };
+  }
+  const isUs = /^(united states|united states of america|usa|u\.s\.|u\.s\.a\.|us|stati uniti)$/i.test(c);
+  if (c && c !== 'n/d' && !isUs) {
+    return {
+      jurisdiction: 'FPI',
+      docFull: 'Form 20-F / 6-K',
+      docShort: 'Form 20-F / 6-K / Earnings Call',
+      ndHint: 'N/D (verificare su Form 20-F / 6-K)'
+    };
+  }
+  return {
+    jurisdiction: 'US',
+    docFull: 'Form 10-Q / 10-K',
+    docShort: 'Form 10-Q / Earnings Call',
+    ndHint: 'N/D (verificare su Form 10-Q / 10-K)'
+  };
+}
+
 function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, revHistLines }) {
+  const filingRef = resolveRegulatoryFilingRef(ctx?.country, ctx?.ticker);
   const effectiveAcctCur = acctCur || cur;
   const effectiveAcctSym = acctSym || (effectiveAcctCur === 'USD' ? '$' : (effectiveAcctCur === 'EUR' ? '€' : effectiveAcctCur));
   const todayStr = pc.quoteDate || new Date().toISOString().split('T')[0];
@@ -905,7 +939,7 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
 
   const shareDilutionVal = (f.shareDilutionYoY !== null && f.shareDilutionYoY !== undefined)
     ? fmtPct(f.shareDilutionYoY)
-    : 'N/D (verificare su 10-Q/10-K)';
+    : filingRef.ndHint;
 
   const netDebtVal = (f.totalDebt !== null && f.totalDebt !== undefined && f.totalCash !== null && f.totalCash !== undefined)
     ? (Number(f.totalDebt) - Number(f.totalCash))
@@ -936,11 +970,11 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
 
   const debtYoYStr = (f.debtGrowthYoY !== null && f.debtGrowthYoY !== undefined)
     ? fmtPct(f.debtGrowthYoY)
-    : 'N/D (verificare su 10-Q/10-K)';
+    : filingRef.ndHint;
 
   const inventoryTrendStr = f.inventoryTrend
     ? String(f.inventoryTrend)
-    : 'N/D (verificare su 10-Q/10-K)';
+    : filingRef.ndHint;
 
   const fcfYieldStr = hasCurrencyMismatch
     ? `N/A (valuta mista ${cur}/${effectiveAcctCur})`
@@ -1030,19 +1064,16 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
     inventoryTrendStr,
     runRateRev,
     hp,
-    annualSeriesTable
+    annualSeriesTable,
+    filingRef
   };
 }
 
-const FAIR_VALUE_CELL_RULE = 'Nella colonna Fair Value Stimato della tabella scrivi esclusivamente il singolo valore numerico con valuta (es. $ 149,00), spostando eventuali calcoli o note sotto la tabella.';
-
-const SENSITIVITY_OUTPUT_FORMAT_RULE = 'Mantieni esattamente le 5 colonne (`Scenario`, `Assunzioni Chiave`, `Multiplo Target`, `Fair Value Stimato`, `Scarto vs ...`) e i nomi scenario (`Bear Case`, `Base Case`, `Bull Case`). In `Fair Value Stimato` inserisci esclusivamente il singolo numero con valuta (es. `$ 112,63`, `$ 176,94`, `$ 259,92`), vietando `~`, `≈`, `ca.`, parentesi, intervalli o formule (spostali in `Assunzioni Chiave` o sotto la tabella). Nella colonna `Scarto vs ...` scrivi solo la percentuale con segno esplicito (es. `-30,05%`, `+9,89%`, `+61,42%`): per i valori negativi usa SEMPRE e SOLO il segno meno ASCII standard `-` attaccato alla cifra (es. `-30,05%`), MAI il simbolo Unicode `−`, `–`, `—`, `~`, `≈`, spazi o parentesi.';
-
 /**
- * Builds the strict formatting guidance placed immediately above every sensitivity matrix table.
+ * Builds the single consolidated formatting guidance placed immediately above every sensitivity matrix table.
  */
 function buildSensitivityTableFormatNote(sym) {
-  return `*(Formato celle obbligatorio: mantieni esattamente le 5 colonne e i nomi \`Bear Case\`, \`Base Case\`, \`Bull Case\`; in \`Fair Value Stimato\` scrivi solo \`${sym} <valore>\` es. \`${sym} 112,63\` senza \`~\`, \`≈\`, parentesi o formule; in \`Scarto\` usa SEMPRE e SOLO il meno ASCII \`-\` per i negativi es. \`-30,05%\` e \`+\` per i positivi es. \`+9,89%\`, MAI \`−\`, \`–\`, \`~\`, \`≈\` o parentesi.)*`;
+  return `*(Regola tabella: mantieni esattamente le 5 colonne (\`Scenario\`, \`Assunzioni Chiave\`, \`Multiplo Target\`, \`Fair Value Stimato\`, \`Scarto vs ...\`) e i nomi \`Bear Case\`, \`Base Case\`, \`Bull Case\`; nella colonna \`Fair Value Stimato\` scrivi esclusivamente il singolo valore numerico con valuta (es. \`${sym} 149,00\`), spostando eventuali calcoli o note sotto la tabella ed evitando \`~\`, \`≈\`, parentesi o formule; in \`Scarto\` usa SEMPRE e SOLO il meno ASCII \`-\` per i negativi es. \`-30,05%\` e \`+\` per i positivi es. \`+9,89%\`, MAI \`−\`, \`–\`, \`~\`, \`≈\` o parentesi.)*`;
 }
 
 const SECTION_5_VERDICT_BLOCK = `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
@@ -1051,7 +1082,7 @@ const SECTION_5_VERDICT_BLOCK = `#### 5. Verdetto Finale & Sintesi Operativa (De
 * **Rubrica Obbligatoria di Rating Fondamentale (separata dal timing tecnico):**
   * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, bilancio solido e rischio Value Trap basso.
   * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, fondamentali e generazione di cassa sani. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
-  * **ACCUMULATE:** Upside Base \`+10% / +20%\`, oppure sconto elevato (\`>= +20%\`) ma con **red flag fondamentali concreti** nei dati (es. margini in contrazione, leva elevata, FCF da confermare) che impongono cautela.
+  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag fondamentali concreti** (margini in contrazione, FCF negativo/incerto, leva elevata).
   * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda sana, senza catalizzatori immediati.
   * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro oppure per rischio Value Trap / cash burn / anomalie contabili gravi ancora irrisolte.
   * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato**) oppure deterioramento strutturale confermato (Value Trap conclamata).
@@ -1131,8 +1162,8 @@ ${s.annualSeriesTable}
    - **Azienda profittevole (EPS Forward > 0 e margini maturi):** usa **EPS Normalizzato × P/E Target** oppure **FCF/azione × P/FCF Target**.
    - **Azienda in perdita o iper-crescita (EPS ≤ 0 o margini non ancora a regime):** NON inventare un EPS fittizio. Usa **Ricavi NTM / Run-Rate × EV/Sales Target** (o **Gross Profit × EV/Gross Profit**), esplicitando il *Steady-State Operating Margin* implicito necessario a giustificare quel multiplo e ricavando l'Equity Value (EV - Debito + Cassa) prima del Fair Value per azione (o scarto % diretto rispetto alla Market Cap/EV coerente).
 
-5. **Divieto di Allucinazione (Verifiche su Form 10-Q / 10-K):**
-   Calcola metriche come la **Rule of 40** (Crescita Ricavi YoY % + FCF Margin %) solo se gli input sono presenti o derivabili dai dati forniti. Per voci non incluse nello snapshot (impegni off-balance-sheet, data center/supply commitments, diluizione da SBC, concentrazione clienti, guidance margini), **non inventare cifre**: elencale come verifiche critiche da confermare su Form 10-Q / Earnings Call.
+5. **Divieto di Allucinazione (Verifiche su ${s.filingRef.docFull}):**
+   Calcola metriche come la **Rule of 40** (Crescita Ricavi YoY % + FCF Margin %) solo se gli input sono presenti o derivabili dai dati forniti. Per voci non incluse nello snapshot (impegni off-balance-sheet, data center/supply commitments, diluizione da SBC, concentrazione clienti, guidance margini), **non inventare cifre**: elencale come **verifiche critiche** rimandando ai documenti della giurisdizione (\`Relazione Finanziaria\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer extra-UE/ADR; \`Form 10-Q / 10-K\` per US).
 
 ---
 
@@ -1163,7 +1194,7 @@ ${buildSensitivityTableFormatNote(sym)}
 
 ${SECTION_5_VERDICT_BLOCK}
 
-#### 6. Verifiche Critiche (Form 10-Q / Earnings Call) & Disclaimer
+#### 6. Verifiche Critiche (${s.filingRef.docShort}) & Disclaimer
 - Elenca **3-4 verifiche puntuali** indispensabili prima di allocare capitale (es. capex/lease commitments, breakdown SBC, concentrazione clienti, guidance margini).
 - Breve disclaimer finale (analisi a scopo informativo ed educativo, non costituisce consulenza finanziaria personalizzata).`;
 }
@@ -1244,8 +1275,8 @@ ${s.annualSeriesTable}
    - **Base Case (Mid-Cycle):** margini normalizzati sostenibili oltre il picco e crescita moderata.
    - **Bull Case (Estensione del ciclo):** tenuta o espansione dei margini e conferma della traiettoria di consenso.
 
-5. **Divieto di Allucinazione (Verifiche su Form 10-Q / 10-K):**
-   Non inventare trend storici assenti nello snapshot (es. variazione storica del debito, ordini in portafoglio, impegni *take-or-pay* / supply commitments, garanzie capex, concentrazione clienti, breakdown inventari): segnalali come **verifiche critiche da confermare su Form 10-Q / Earnings Call**.
+5. **Divieto di Allucinazione (Verifiche su ${s.filingRef.docFull}):**
+   Non inventare trend storici assenti nello snapshot (es. variazione storica del debito, ordini in portafoglio, impegni *take-or-pay* / supply commitments, garanzie capex, concentrazione clienti, breakdown inventari): segnalali come **verifiche critiche** rimandando ai documenti della giurisdizione (\`Relazione Finanziaria\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer extra-UE/ADR; \`Form 10-Q / 10-K\` per US).
 
 ---
 
@@ -1276,7 +1307,7 @@ ${buildSensitivityTableFormatNote(sym)}
 
 ${SECTION_5_VERDICT_BLOCK}
 
-#### 6. Verifiche Critiche (Form 10-Q / Earnings Call) & Disclaimer
+#### 6. Verifiche Critiche (${s.filingRef.docShort}) & Disclaimer
 - **3-4 verifiche puntuali** (es. supply/capex commitments off-balance-sheet, concentrazione top clienti, dinamica inventari/backlog, guidance Gross Margin prossimo trimestre).
 - Breve disclaimer finale (scopo informativo ed educativo, non consulenza finanziaria personalizzata).`;
 }
@@ -1349,7 +1380,7 @@ ${s.annualSeriesTable}
    Valuta la sostenibilità del dividendo e di eventuali buyback non solo rispetto al \`Payout Ratio\` attuale, ma rispetto alla capacità di generare capitale organico in uno scenario avverso (tenuta del Payout anche con calo utili del 15-25%).
 
 5. **Divieto di Allucinazione & Fonti Regolamentari Coerenti con ${ctx.country}:**
-   Non inventare mai \`CET1\`, \`NPL\`, \`Cost/Income\`, \`Combined Ratio\` o \`Solvency II\` se risultano \`N/D\` nello snapshot. Elencali come **verifiche critiche** rimandando ai documenti ufficiali della giurisdizione (\`Relazione Finanziaria Trimestrale/Semestrale, Informativa Pillar 3 / Solvency II SFCR e Presentazione Risultati\` per EU/IT; \`Form 10-Q / 10-K / FFIEC Call Report\` per US).
+   Non inventare mai \`CET1\`, \`NPL\`, \`Cost/Income\`, \`Combined Ratio\` o \`Solvency II\` se risultano \`N/D\` nello snapshot. Elencali come **verifiche critiche** rimandando ai documenti ufficiali della giurisdizione (\`Relazione Finanziaria Trimestrale/Semestrale, Informativa Pillar 3 / Solvency II SFCR e Presentazione Risultati\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer; \`Form 10-Q / 10-K / FFIEC Call Report\` per US).
 
 ---
 
@@ -1456,7 +1487,7 @@ ${s.annualSeriesTable}
    Costruisci la matrice su **EPS Normalizzato × P/E Target** oppure su **EBITDA Normalizzato × EV/EBITDA Target (sottraendo la PFN)** o **FCF Normalizzato / FCF Yield Target**, mantenendo coerenza tra multiplo scelto e livello di indebitamento.
 
 5. **Divieto di Allucinazione & Fonti Coerenti con ${ctx.country}:**
-   Non inventare dati assenti nello snapshot. Elenca le voci mancanti come **verifiche critiche** indicando i documenti appropriati per la giurisdizione (Relazione Finanziaria Trimestrale/Annuale per EU/IT; Form 10-Q / 10-K per US).
+   Non inventare dati assenti nello snapshot. Elenca le voci mancanti come **verifiche critiche** indicando i documenti appropriati per la giurisdizione (Relazione Finanziaria Trimestrale/Annuale per EU/IT; Form 20-F / 6-K per Foreign Private Issuer; Form 10-Q / 10-K per US).
 
 ---
 
@@ -1570,7 +1601,7 @@ ${s.annualSeriesTable}
    - **\`EV/EBITDA Target\` (dedotta la PFN)** per Utilities, Infrastrutture e Telco ad alta leva.
 
 6. **Divieto di Allucinazione & Fonti Coerenti con ${ctx.country}:**
-   Non inventare dati mancanti nello snapshot (scadenze debito, tasso medio fisso/variabile, crescita organica volumi vs prezzi, scadenze brevetti, RAB/WACC regolatorio): segnalali come **verifiche critiche** indicando i documenti ufficiali della giurisdizione (\`Relazione Finanziaria / Piano Industriale\` per EU/IT; \`Form 10-Q / 10-K\` per US).
+   Non inventare dati mancanti nello snapshot (scadenze debito, tasso medio fisso/variabile, crescita organica volumi vs prezzi, scadenze brevetti, RAB/WACC regolatorio): segnalali come **verifiche critiche** indicando i documenti ufficiali della giurisdizione (\`Relazione Finanziaria / Piano Industriale\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer; \`Form 10-Q / 10-K\` per US).
 
 ---
 
@@ -1678,7 +1709,7 @@ ${s.annualSeriesTable}
    Non liquidare una correzione del titolo come "semplice rotazione growth/value": testa se il mercato stia prezzando segnali reali di maturità/saturazione, pressione antitrust/regolatoria, disintermediazione tecnologica (AI) o rallentamento della domanda nei mercati chiave.
 
 5. **Divieto di Allucinazione & Fonti Coerenti con ${ctx.country}:**
-   Non inventare dati assenti nello snapshot (tasso di ritenzione NRR, incidenza SBC sui ricavi, split crescita organica vs M&A, CapEx di crescita vs mantenimento, concentrazione geografica): segnalali come **verifiche critiche** rimandando ai documenti ufficiali della giurisdizione (\`Relazione Finanziaria / Piano Strategico\` per EU/IT; \`Form 10-Q / 10-K\` per US).
+   Non inventare dati assenti nello snapshot (tasso di ritenzione NRR, incidenza SBC sui ricavi, split crescita organica vs M&A, CapEx di crescita vs mantenimento, concentrazione geografica): segnalali come **verifiche critiche** rimandando ai documenti ufficiali della giurisdizione (\`Relazione Finanziaria / Piano Strategico\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer; \`Form 10-Q / 10-K\` per US).
 
 ---
 
@@ -1828,7 +1859,7 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
   if (dedicatedBuilder) {
     const dedicatedPrompt = dedicatedBuilder(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines });
     return {
-      prompt: `${dedicatedPrompt}\n\n- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}\n- **Formato Numeri & Segni Matrice:** ${SENSITIVITY_OUTPUT_FORMAT_RULE}`,
+      prompt: dedicatedPrompt,
       inputSnapshot,
       ticker: ctx.ticker,
       name: ctx.name,
@@ -1839,6 +1870,7 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
     };
   }
 
+  const filingRef = resolveRegulatoryFilingRef(ctx?.country, ctx?.ticker);
   const prompt = `### RUOLO SPECIALISTICO (${styleCfg.badge})
 Agisci come un ${styleCfg.roleFocus}.
 Il titolo sotto esame appartiene alla categoria azionaria: **${cat}** (${styleCfg.label} — classificazione: ${ctx.equityCategorySource === 'MANUAL' ? 'Manuale utente' : `Automatica${ctx.equityCategoryReason ? `: ${ctx.equityCategoryReason}` : ''}`}).
@@ -1866,14 +1898,14 @@ ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
 
 ### DISCIPLINA METODOLOGICA OBBLIGATORIA (ANTI-BIAS & RIGORE ISTITUZIONALE)
 - **No Bias Rialzista / No Ragionamento Circolare:** Non liquidare mai un calo post-trimestrale o multipli compressi come semplice *"sentiment"* o *"prese di beneficio"*. Nel caso di ciclici/growth ad alto multiplo, non usare un **Forward P/E** o **PEG** basso basato sull'EPS di consenso di picco per escludere un picco degli utili: argomenta come potrebbero comprimersi stime ed EPS in uno scenario di rallentamento.
-- **Red Flag, Guidance Margini & Bilancio / Off-Balance-Sheet:** Controlla sempre eventuale compressione di Gross/Operating Margin rispetto allo storico, aumento del **Debito Totale** (**${fmtBigMoney(f.totalDebt, cur)}**) e possibili rischi di bilancio/fuori bilancio (guidance margine prossimo trimestre, impegni di fornitura/supply commitments, garanzie capex/data center, diluizione o concentrazione clienti). Se non presenti nello snapshot sopra, NON inventare cifre: segnalali come **verifiche critiche da confermare su Form 10-Q / Earnings Call**.
+- **Red Flag, Guidance Margini & Bilancio / Off-Balance-Sheet:** Controlla sempre eventuale compressione di Gross/Operating Margin rispetto allo storico, aumento del **Debito Totale** (**${fmtBigMoney(f.totalDebt, cur)}**) e possibili rischi di bilancio/fuori bilancio (guidance margine prossimo trimestre, impegni di fornitura/supply commitments, garanzie capex/data center, diluizione o concentrazione clienti). Se non presenti nello snapshot sopra, NON inventare cifre: segnalali come **verifiche critiche** rimandando ai documenti della giurisdizione (\`Relazione Finanziaria\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer; \`Form 10-Q / 10-K\` per US).
 - **Allineamento Anno Fiscale (FY) vs Anno Solare (CY):** Esplicita l'eventuale sfasamento fiscale tra il periodo dell'ultima trimestrale e le chiusure annuali storiche, evitando di confrontare impropriamente un singolo trimestre (o il suo run-rate) con l'intero anno precedente.
 - **Rischio Tecnico & Disciplina d'Ingresso:** Valuta il divario da SMA 50gg (${fmtPct(pc.pctVsSma50)}) e SMA 200gg (${fmtPct(pc.pctVsSma200)}). Se il titolo scambia sotto entrambe le medie, segnala il rischio di *"afferrare un coltello che cade"* e preferisci ingressi graduali a tranche/PAC o attesa di conferma tecnica rispetto a un ingresso all-in.
 
 ### FORMATO DI OUTPUT RICHIESTO (MARKDOWN)
 1. **Sintesi Operativa / Rating:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Riassumi in una frase secca il rating, tenendo conto anche del rischio tecnico e dello scenario Bear al prezzo odierno (${sym} ${fmtNum(pc.currentPrice)}).
 2. **Sintesi Profilo (${styleCfg.badge}) & Tesi vs Scetticismo del Mercato:** In 4-5 righe confronta la tesi fondamentale con ciò che il mercato sta effettivamente prezzando al ribasso (red flag reali vs eccessi).
-3. **Analisi Fondamentale Specifica (${styleCfg.label}) & Red Flag di Bilancio/Guidance:** Valuta multipli (su EPS/FCF normalizzati vs consenso), evoluzione margini, FCF, variazione del **Debito Totale** e punti di attenzione da verificare su 10-Q / guidance.
+3. **Analisi Fondamentale Specifica (${styleCfg.label}) & Red Flag di Bilancio/Guidance:** Valuta multipli (su EPS/FCF normalizzati vs consenso), evoluzione margini, FCF, variazione del **Debito Totale** e punti di attenzione da verificare su ${filingRef.docFull} / guidance.
 4. **Lettura Storico Pluriennale (FY vs CY) & Ultima Trimestrale:** Analizza l'evoluzione pluriennale chiarendo l'allineamento fiscale FY/CY (incluso il run-rate attuale) e l'andamento del prezzo post-trimestrale (${qp && qp.changeSinceQuarterPct !== null ? fmtPct(qp.changeSinceQuarterPct) : 'N/D'}).
 5. **VALUTAZIONE DEL PREZZO ODIERNO (${sym} ${fmtNum(pc.currentPrice)}) — MATRICE DI SENSIBILITÀ OBBLIGATORIA:**
    ${buildSensitivityTableFormatNote(sym)}
@@ -1887,11 +1919,8 @@ ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
 
 ${SECTION_5_VERDICT_BLOCK}
 
-#### 6. Rischi Principali & Verifiche 10-Q/Guidance (3-4 punti concreti) & Disclaimer
-- Breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).
-
-- **Micro-regola Tabella:** ${FAIR_VALUE_CELL_RULE}
-- **Formato Numeri & Segni Matrice:** ${SENSITIVITY_OUTPUT_FORMAT_RULE}`;
+#### 6. Rischi Principali & Verifiche (${filingRef.docFull} / Guidance — 3-4 punti concreti) & Disclaimer
+- Breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).`;
 
   return {
     prompt,
@@ -2058,9 +2087,10 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
 
   const y1 = ctx.historicalPeriods?.['1Y']?.changePct;
   const y3 = ctx.historicalPeriods?.['3Y']?.changePct;
+  const heuristicFilingRef = resolveRegulatoryFilingRef(ctx?.country, ctx?.ticker);
   const debtNote = (f.totalDebt && Number(f.totalDebt) > 0)
-    ? `Debito Totale ${fmtBigMoney(f.totalDebt, cur)} (Debt/Equity ${fmtNum(f.debtToEquity, 1)}) — verificare nuove emissioni o impegni fuori bilancio su Form 10-Q.`
-    : 'Verificare eventuali impegni di fornitura/capex fuori bilancio (10-Q) non visibili dallo snapshot sintetico.';
+    ? `Debito Totale ${fmtBigMoney(f.totalDebt, cur)} (Debt/Equity ${fmtNum(f.debtToEquity, 1)}) — verificare nuove emissioni o impegni fuori bilancio su ${heuristicFilingRef.docFull}.`
+    : `Verificare eventuali impegni di fornitura/capex fuori bilancio (${heuristicFilingRef.docFull}) non visibili dallo snapshot sintetico.`;
 
   return `## 🔎 Analisi AI Titolo in Watchlist — ${ctx.ticker} (${ctx.name})
 
@@ -2075,7 +2105,7 @@ function generateHeuristicWatchlistStockAssessment(ctx) {
 ### 2. Analisi Specifica (${styleCfg.label}) & Red Flag da Verificare
 - **Multipli:** P/E Trailing ${fmtNum(peTrail, 1)}x | P/E Forward ${fmtNum(peFwd, 1)}x *(cautela su possibili picchi EPS di consenso)* | PEG ${fmtNum(peg, 2)}x | P/B ${fmtNum(f.priceToBook, 2)}x | EV/EBITDA ${fmtNum(f.enterpriseToEbitda, 2)}x
 - **Redditività, Cassa & Bilancio:** Gross Margin ${fmtRatioPct(f.grossMargins)} | Operating Margin ${fmtRatioPct(f.operatingMargins)} | Profit Margin ${fmtRatioPct(f.profitMargins)} | ROE ${fmtRatioPct(f.returnOnEquity)} | FCF ${fmtBigMoney(f.freeCashflow, cur)} | Beta ${fmtNum(f.beta ?? ctx.asset?.beta, 2)} | Dividend Yield ${divYield ? fmtPct(divYield, false) : '0.00%'}
-- **Controllo Debito / 10-Q / Guidance:** ${debtNote}
+- **Controllo Debito / ${heuristicFilingRef.docFull} / Guidance:** ${debtNote}
 
 ### 3. Andamento Rispetto all'Ultima Trimestrale (FY vs CY)
 - ${qp ? `**${qp.quarter || 'Ultima Trimestrale'}** (chiusura ${qp.periodEndDate || 'N/D'}, pubb. ${qp.reportedDate || 'N/D'} — allineare eventuale sfasamento FY/CY con lo storico annuale): EPS ${qp.epsActual ?? 'N/D'} vs stima ${qp.epsEstimate ?? 'N/D'} (Sorpresa **${fmtPct(qp.surprisePercent)}**). Dal rilascio ad oggi il titolo ha registrato **${fmtPct(qp.changeSinceQuarterPct)}**.` : 'Dati trimestrali non ancora disponibili in cache.'}
