@@ -8,7 +8,7 @@ const { getDb } = require('../db');
 const yahooFinance = require('./yahooFinance');
 const marketService = require('./marketService');
 const { DEFAULT_STOCK_ANALYSIS_MODEL, analyzeWatchlistStockWithAi, buildOpenRouterRequestOptions } = require('./aiService');
-const { buildOpenRouterSummary, recordOpenRouterTransaction } = require('./openrouterMonitorService');
+const { buildOpenRouterSummary, recordOpenRouterTransaction, verifyPendingTransactions } = require('./openrouterMonitorService');
 const {
   resolveProviderApiKey,
   getConfiguredStockAnalysisLlms,
@@ -705,7 +705,8 @@ async function submitWatchlistBatchJob({
         { role: 'system', content: systemText },
         { role: 'user', content: built.prompt }
       ],
-      temperature: 0.3
+      temperature: 0.3,
+      usage: { include: true }
     };
     if (orOpts.maxTokens) reqBody.max_tokens = orOpts.maxTokens;
     if (orOpts.reasoning) reqBody.reasoning = orOpts.reasoning;
@@ -860,6 +861,13 @@ async function pollPendingBatchJobs({
           const text = body?.choices?.[0]?.message?.content || body?.message?.content || '';
           if (!text) continue;
 
+          const rawUsage = body?.usage || entry?.usage || entry?.response?.usage || null;
+          const inlineCost = rawUsage?.cost ?? body?.total_cost ?? entry?.total_cost ?? entry?.cost ?? null;
+          const normalizedUsage = rawUsage || (inlineCost !== null ? { cost: inlineCost } : null);
+          if (normalizedUsage && inlineCost !== null && normalizedUsage.cost === undefined) {
+            normalizedUsage.cost = inlineCost;
+          }
+
           const saved = saveWatchlistStockReport({
             dbInstance,
             userId: job.user_id,
@@ -869,13 +877,13 @@ async function pollPendingBatchJobs({
               model: body?.model || job.model,
               requestedModel: job.model,
               telemetry: {
-                generationId: body?.id || null,
+                generationId: body?.id || entry?.id || null,
                 model: body?.model || job.model,
                 requestedModel: job.model,
                 upstreamProvider: body?.provider || null,
                 requestedServiceTier: 'batch',
                 servedServiceTier: body?.service_tier || 'batch',
-                usage: body?.usage || null
+                usage: normalizedUsage
               },
               equityCategory: item.equityCategory,
               equityCategorySource: item.equityCategorySource,
@@ -910,6 +918,17 @@ async function pollPendingBatchJobs({
           WHERE id = ?
         `).run(JSON.stringify(items), job.id);
         summary.completed += 1;
+
+        // Immediately backfill authoritative cost via /api/v1/generation for any archived item missing inline batch cost
+        try {
+          await verifyPendingTransactions({
+            dbInstance,
+            userId: job.user_id,
+            apiKey,
+            fetchFn: httpFetch,
+            limit: Math.max(10, items.length)
+          });
+        } catch {}
       } else if (['FAILED', 'EXPIRED', 'CANCELLED'].includes(rawStatus)) {
         const errMsg = data?.error?.message || data?.last_error || `Batch terminato con stato ${rawStatus}`;
         dbInstance.prepare(`

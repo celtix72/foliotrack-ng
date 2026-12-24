@@ -117,14 +117,29 @@ function normalizeAdrFinancialCurrencies(fundamentals, fxRate = null) {
   const convertedRevPerShare = mul(fundamentals.revenuePerShare);
 
   // Yahoo often returns ADR trailingEps/forwardEps ALREADY in USD while local listings/some feeds keep financialCurrency.
-  // Verify against implied (currentPrice / PE) or (convertedNetIncome / sharesOutstanding) before converting EPS.
-  const maybeConvertEps = (epsVal, peRatio) => {
+  // Verify against implied (currentPrice / PE), (convertedNetIncome / sharesOutstanding), or extreme KZT/JPY/KRW scale distortion.
+  const maybeConvertEps = (epsVal, peRatio, { kind = 'trailing', peerTrailingEps = null } = {}) => {
     const raw = Number(epsVal);
     if (epsVal === null || epsVal === undefined || !isFinite(raw) || raw === 0) return epsVal;
-    let refEps = (curPrice && peRatio && Number(peRatio) > 0) ? (curPrice / Number(peRatio)) : null;
+    const rawPe = Number(peRatio);
+    // Do NOT use peRatio as scale reference when Yahoo already suffered currency mismatch (e.g. forwardPE = 0.01x)
+    let refEps = (curPrice && isFinite(rawPe) && rawPe >= 0.2) ? (curPrice / rawPe) : null;
     if (!refEps && convertedNetIncome && shares) {
       refEps = convertedNetIncome / shares;
     }
+
+    // Explicit guard for unconverted Forward EPS (e.g., KZT 6803.44 while trailingEps = $11.25 or forwardPE < 0.2)
+    if (kind === 'forward' && raw > 0) {
+      const convertedCand = raw * rate;
+      const impliedPeConv = (curPrice && convertedCand > 0) ? (curPrice / convertedCand) : null;
+      const hugeVsTrailing = peerTrailingEps && Number(peerTrailingEps) > 0 && (raw / Math.abs(Number(peerTrailingEps)) > 20 || (rate < 0.2 && raw / Math.abs(Number(peerTrailingEps)) > 5));
+      if ((isFinite(rawPe) && rawPe > 0 && rawPe < 0.2) || hugeVsTrailing) {
+        if (!impliedPeConv || (impliedPeConv >= 0.5 && impliedPeConv <= 500)) {
+          return Number(convertedCand.toFixed(4));
+        }
+      }
+    }
+
     if (refEps && isFinite(refEps) && refEps !== 0) {
       const diffAsIs = Math.abs(raw - refEps) / Math.abs(refEps);
       const diffConv = Math.abs((raw * rate) - refEps) / Math.abs(refEps);
@@ -133,8 +148,37 @@ function normalizeAdrFinancialCurrencies(fundamentals, fxRate = null) {
     return raw;
   };
 
-  const trailingEps = maybeConvertEps(fundamentals.trailingEps, fundamentals.trailingPE);
-  const forwardEps = maybeConvertEps(fundamentals.forwardEps, fundamentals.forwardPE);
+  const trailingEps = maybeConvertEps(fundamentals.trailingEps, fundamentals.trailingPE, { kind: 'trailing' });
+  const forwardEps = maybeConvertEps(fundamentals.forwardEps, fundamentals.forwardPE, { kind: 'forward', peerTrailingEps: trailingEps });
+
+  let trailingPE = (fundamentals.trailingPE !== null && fundamentals.trailingPE !== undefined) ? Number(fundamentals.trailingPE) : null;
+  if (curPrice && trailingEps && Number(trailingEps) > 0 && (trailingEps !== Number(fundamentals.trailingEps) || (trailingPE !== null && trailingPE > 0 && trailingPE < 0.2))) {
+    trailingPE = Number((curPrice / Number(trailingEps)).toFixed(2));
+  }
+
+  let forwardPE = (fundamentals.forwardPE !== null && fundamentals.forwardPE !== undefined) ? Number(fundamentals.forwardPE) : null;
+  if (curPrice && forwardEps && Number(forwardEps) > 0 && (forwardEps !== Number(fundamentals.forwardEps) || !forwardPE || forwardPE < 0.2)) {
+    forwardPE = Number((curPrice / Number(forwardEps)).toFixed(2));
+  }
+
+  let bookValue = (fundamentals.bookValue !== null && fundamentals.bookValue !== undefined && isFinite(Number(fundamentals.bookValue)))
+    ? Number(fundamentals.bookValue)
+    : null;
+  let priceToBook = (fundamentals.priceToBook !== null && fundamentals.priceToBook !== undefined && isFinite(Number(fundamentals.priceToBook)))
+    ? Number(fundamentals.priceToBook)
+    : null;
+  if (bookValue !== null && bookValue > 0 && curPrice) {
+    const rawPb = curPrice / bookValue;
+    const convBv = bookValue * rate;
+    const convPb = curPrice / convBv;
+    if ((priceToBook !== null && priceToBook > 0 && priceToBook < 0.2 && convPb >= 0.2) || (rawPb < 0.2 && convPb >= 0.2 && convPb <= 200)) {
+      bookValue = Number(convBv.toFixed(4));
+      priceToBook = Number(convPb.toFixed(2));
+    }
+  } else if (priceToBook !== null && priceToBook > 0 && priceToBook < 0.15 && rate < 0.25) {
+    // Fallback when bookValue per share is missing in cached payload (e.g. Price USD / BV in KZT)
+    priceToBook = Number((priceToBook / rate).toFixed(2));
+  }
 
   let latestQuarter = fundamentals.latestQuarter ? { ...fundamentals.latestQuarter } : null;
   if (latestQuarter) {
@@ -194,6 +238,10 @@ function normalizeAdrFinancialCurrencies(fundamentals, fxRate = null) {
     currencyMismatchWarning: false,
     marketCap: mcap || fundamentals.marketCap,
     enterpriseValue,
+    trailingPE,
+    forwardPE,
+    bookValue,
+    priceToBook,
     priceToSales,
     enterpriseToRevenue,
     enterpriseToEbitda,
@@ -734,6 +782,7 @@ async function getFundamentals(symbol) {
       forwardPE: sd.forwardPE || ks.forwardPE || null,
       pegRatio,
       pegSource,
+      bookValue: ks.bookValue || null,
       priceToBook: ks.priceToBook || null,
       priceToSales: sd.priceToSalesTrailing12Months || null,
       enterpriseToEbitda: ks.enterpriseToEbitda || null,

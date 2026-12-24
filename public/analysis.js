@@ -1247,7 +1247,13 @@
 
       const isCache = data.source === 'CACHE' || data.source === 'STALE_CACHE';
       const cacheLabel = isCache ? 'Cache' : 'Live';
-      const hasEdgar = Boolean(f?.edgar && f.edgar.form);
+      const hasEdgar = Boolean(
+        f?.edgar && f.edgar.form && (
+          (Array.isArray(f.edgar.metricsApplied) && f.edgar.metricsApplied.length > 0)
+          || (f.edgar.fyReference && ['operatingCashflow', 'capitalExpenditures', 'operatingIncome', 'interestExpense', 'stockBasedCompensation', 'returnOnInvestedCapital']
+            .some(k => f.edgar.fyReference[k] !== null && f.edgar.fyReference[k] !== undefined))
+        )
+      );
       const edgarEngine = f?.edgar?.engine || 'edgartools';
       const edgarMetricsList = Array.isArray(f?.edgar?.metricsApplied) ? f.edgar.metricsApplied.join(', ') : '';
       const edgarOnly = f?.primarySource === 'SEC_EDGAR_ONLY';

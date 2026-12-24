@@ -1237,6 +1237,7 @@ async function callOpenAiCompatibleChat({
   if (responseFormat) payload.response_format = responseFormat;
   if (orOpts.reasoning) payload.reasoning = orOpts.reasoning;
   if (orOpts.serviceTier) payload.service_tier = orOpts.serviceTier;
+  if (cleanProvider === 'openrouter') payload.usage = { include: true };
 
   const sendReq = (bodyObj) => fetch(`${baseUrl}/chat/completions`, {
     signal: AbortSignal.timeout(timeoutMs),
@@ -1266,6 +1267,10 @@ async function callOpenAiCompatibleChat({
     if (!res.ok && payload.service_tier && [400, 404, 422, 429, 503].includes(res.status)) {
       serviceTierFallback = true;
       delete payload.service_tier;
+      res = await sendReq(payload);
+    }
+    if (!res.ok && payload.usage && (res.status === 400 || res.status === 422)) {
+      delete payload.usage;
       res = await sendReq(payload);
     }
     if (!res.ok && payload.reasoning && (res.status === 400 || res.status === 422)) {

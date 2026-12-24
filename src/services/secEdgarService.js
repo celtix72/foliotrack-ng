@@ -1094,20 +1094,36 @@ function mergeSecEdgarIntoFundamentals(yfFundamentals, edgarData, { fxRate = 1 }
     }
   }
 
-  out.edgar = {
-    engine: edgarData.engine || 'edgartools',
-    cik: edgarData.cik || null,
-    companyName: edgarData.companyName || null,
-    form: edgarData.latestFiling?.form || null,
-    filingDate: edgarData.latestFiling?.filingDate || null,
-    periodEndDate: edgarData.latestFiling?.periodEndDate || null,
-    fromCache: Boolean(edgarData.fromCache),
-    is20fStaleVsYfTtm,
-    fieldMeta,
-    fyReference,
-    annualRevenueYoY,
-    metricsApplied
-  };
+  const hasFyRefNums = Boolean(
+    fyReference && (
+      fyReference.operatingCashflow !== null
+      || fyReference.capitalExpenditures !== null
+      || fyReference.operatingIncome !== null
+      || fyReference.interestExpense !== null
+      || fyReference.stockBasedCompensation !== null
+      || fyReference.returnOnInvestedCapital !== null
+    )
+  );
+
+  // Only mark SEC EDGAR as active when at least one numeric GAAP/IFRS fact was actually retrieved
+  if (metricsApplied.length > 0 || hasFyRefNums) {
+    out.edgar = {
+      engine: edgarData.engine || 'edgartools',
+      cik: edgarData.cik || null,
+      companyName: edgarData.companyName || null,
+      form: edgarData.latestFiling?.form || null,
+      filingDate: edgarData.latestFiling?.filingDate || null,
+      periodEndDate: edgarData.latestFiling?.periodEndDate || null,
+      fromCache: Boolean(edgarData.fromCache),
+      is20fStaleVsYfTtm,
+      fieldMeta,
+      fyReference,
+      annualRevenueYoY,
+      metricsApplied
+    };
+  } else {
+    out.edgar = null;
+  }
 
   return out;
 }

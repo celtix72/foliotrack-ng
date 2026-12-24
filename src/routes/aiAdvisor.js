@@ -471,7 +471,7 @@ router.get('/reports', (req, res) => {
  * GET /api/ai/reports/:id
  * Returns single full saved report by ID.
  */
-router.get('/reports/:id', (req, res) => {
+router.get('/reports/:id', async (req, res) => {
   const { id } = req.params;
   try {
     const row = db.prepare(`SELECT * FROM ai_reports WHERE id = ?`).get(id);
@@ -491,7 +491,21 @@ router.get('/reports/:id', (req, res) => {
     let openrouterUsage = null;
     try {
       const txRow = db.prepare('SELECT * FROM openrouter_transactions WHERE report_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1').get(row.id, req.user.id);
-      if (txRow) openrouterUsage = formatTransactionRowForClient(txRow);
+      if (txRow) {
+        if (txRow.cost_usd === null && txRow.generation_id && txRow.status !== 'FAILED') {
+          try {
+            const refreshed = await verifyAndRefreshTransaction({
+              dbInstance: db,
+              userId: req.user.id,
+              transactionId: txRow.id
+            });
+            if (refreshed?.transaction) {
+              openrouterUsage = refreshed.transaction;
+            }
+          } catch {}
+        }
+        if (!openrouterUsage) openrouterUsage = formatTransactionRowForClient(txRow);
+      }
     } catch {}
     let parsedMeta = null;
     if (row.metadata) {

@@ -1041,8 +1041,16 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
     ? ` | GAAP YoY: ${fmtPct(qp.gaapRevenueYoY)}`
     : '';
 
+  const hasEffectiveEdgar = Boolean(
+    f?.edgar && f.edgar.form && (
+      (Array.isArray(f.edgar.metricsApplied) && f.edgar.metricsApplied.length > 0)
+      || (f.edgar.fyReference && ['operatingCashflow', 'capitalExpenditures', 'operatingIncome', 'interestExpense', 'stockBasedCompensation', 'returnOnInvestedCapital']
+        .some(k => f.edgar.fyReference[k] !== null && f.edgar.fyReference[k] !== undefined))
+    )
+  );
+
   let edgarProvenanceLine = '';
-  if (f?.edgar && f.edgar.form) {
+  if (hasEffectiveEdgar) {
     edgarProvenanceLine = `\n- Fonte Contabile SEC EDGAR (${f.edgar.engine || 'edgartools'}): **Form ${f.edgar.form}** (Chiusura ${f.edgar.periodEndDate || 'N/D'} | Pubb. ${f.edgar.filingDate || 'N/D'} | CIK ${f.edgar.cik || 'N/D'})${Array.isArray(f.edgar.metricsApplied) && f.edgar.metricsApplied.length ? ` — Campi GAAP: ${f.edgar.metricsApplied.join(', ')}` : ''}`;
     if (f.edgar.annualRevenueYoY && f.edgar.annualRevenueYoY.yoyPct !== null) {
       const ann = f.edgar.annualRevenueYoY;
@@ -1119,6 +1127,20 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
   }
 
   const yield5yStr = f.fiveYearAvgDividendYield ? `${fmtNum(f.fiveYearAvgDividendYield, 2)}%` : 'N/D';
+  const indicatedPayoutPct = (f.dividendRate && Number(f.dividendRate) > 0 && f.trailingEps && Number(f.trailingEps) > 0 && !hasCurrencyMismatch)
+    ? (Number(f.dividendRate) / Number(f.trailingEps)) * 100
+    : null;
+  const feedPayoutPct = (f.payoutRatio !== null && f.payoutRatio !== undefined && isFinite(Number(f.payoutRatio)))
+    ? Number(f.payoutRatio)
+    : null;
+  const hasPayoutWindowDivergence = Boolean(
+    feedPayoutPct !== null && indicatedPayoutPct !== null && Math.abs(feedPayoutPct - indicatedPayoutPct) > 10
+  );
+  const payoutSummaryStr = hasPayoutWindowDivergence
+    ? `${fmtNum(feedPayoutPct, 1)}% (TTM yF) / ${fmtNum(indicatedPayoutPct, 1)}% (Indicato Rate/EPS)`
+    : (feedPayoutPct !== null
+      ? `${fmtNum(feedPayoutPct, 1)}%`
+      : (indicatedPayoutPct !== null ? `${fmtNum(indicatedPayoutPct, 1)}% (Rate/EPS)` : 'N/D'));
   const ptbvStr = (f.priceToTangibleBook !== null && f.priceToTangibleBook !== undefined)
     ? `${fmtNum(f.priceToTangibleBook, 2)}x`
     : 'N/D';
@@ -1177,6 +1199,10 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
     netDebtStr,
     netDebtEbitdaStr,
     payoutFcfStr,
+    payoutSummaryStr,
+    indicatedPayoutPct,
+    hasPayoutWindowDivergence,
+    hasEffectiveEdgar,
     yield5yStr,
     ptbvStr,
     roteStr,
@@ -1333,7 +1359,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GR
 - Crescita & Redditività (TTM): Ricavi YoY = ${s.revGrowthYoY} | Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | FCF Margin = ${s.fcfMarginVal} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
 - Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
 - Bilancio, Cassa & Diluizione: Cassa = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Interessi Passivi = ${s.interestExpenseStr} | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr}) | SBC = ${s.sbcStr} | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
-- Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'})
+- Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${s.payoutSummaryStr} | Media Yield 5Y: ${s.yield5yStr})
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
@@ -1446,7 +1472,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **CI
 - Margini & Ritorni (TTM): Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROA = ${fmtRatioPct(f.returnOnAssets)} | ROIC = ${s.roicVal}
 - Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
 - Bilancio, Cassa & Ciclo Capitale Circolante: Cassa = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN (Debito - Cassa) = ${s.netDebtStr} | Debt/Equity Ratio = ${fmtNum(f.debtToEquity, 2)} | Interessi Passivi = ${s.interestExpenseStr} (Coverage: ${s.interestCoverageStr}) | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr}) | Inventari YoY / DIO = ${s.inventoryTrendStr}
-- Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'})
+- Rischio & Dividendi: Beta = ${fmtNum(beta, 2)} | Dividend Yield = ${divYield ? fmtPct(divYield, false) : '0.00%'} (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${s.payoutSummaryStr} | Media Yield 5Y: ${s.yield5yStr})
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
@@ -1554,7 +1580,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **FI
 - Redditività & Efficienza (TTM): ROE = ${fmtRatioPct(f.returnOnEquity)} | RoTE = ${s.roteStr} | ROA = ${fmtRatioPct(f.returnOnAssets)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)}
 - Conto Economico (TTM): Ricavi / Margine di Intermediazione = ${fmtBigMoney(f.totalRevenue, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
 - KPI Regolamentari & Qualità Attivo *(se disponibili)*: CET1 / Solvency II = ${s.capitalRatioStr} | Cost/Income o Combined Ratio = ${s.efficiencyRatioStr} | NPL Ratio / Costo del Rischio = ${s.creditQualityStr}
-- Remunerazione Azionisti & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout Ratio: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Media Yield 5Y: ${s.yield5yStr}) | Var. Azioni Diluite YoY (Buyback) = ${s.shareDilutionVal} | Beta = ${fmtNum(beta, 2)}
+- Remunerazione Azionisti & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout Ratio: ${s.payoutSummaryStr} | Media Yield 5Y: ${s.yield5yStr}) | Var. Azioni Diluite YoY (Buyback) = ${s.shareDilutionVal} | Beta = ${fmtNum(beta, 2)}
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
@@ -1658,7 +1684,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **VA
 - Margini & Ritorni (TTM): Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
 - Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
 - Bilancio & Cassa: Cassa Totale = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Interessi Passivi = ${s.interestExpenseStr} (Coverage: ${s.interestCoverageStr}) | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr})
-- Dividendi, Buyback & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout su EPS: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Payout su FCF: ${s.payoutFcfStr} | Media Yield 5Y: ${s.yield5yStr}) | SBC = ${s.sbcStr} | Var. Azioni Diluite YoY = ${s.shareDilutionVal} | Beta = ${fmtNum(beta, 2)}
+- Dividendi, Buyback & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout su EPS: ${s.payoutSummaryStr} | Payout su FCF: ${s.payoutFcfStr} | Media Yield 5Y: ${s.yield5yStr}) | SBC = ${s.sbcStr} | Var. Azioni Diluite YoY = ${s.shareDilutionVal} | Beta = ${fmtNum(beta, 2)}
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
@@ -1766,7 +1792,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **DI
 - Margini & Qualità (TTM): Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
 - Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
 - Bilancio, Leva & Copertura: Cassa Totale = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Interest Coverage = ${s.interestCoverageStr} | Interessi Passivi = ${s.interestExpenseStr} | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr})
-- Dividendo & Profilo Difensivo: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout su EPS: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Payout su FCF: ${s.payoutFcfStr} | Media Yield 5Y: ${s.yield5yStr} | CAGR Dividendo 5Y: ${s.divGrowth5yStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal} | **Beta = ${fmtNum(beta, 2)}**
+- Dividendo & Profilo Difensivo: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout su EPS: ${s.payoutSummaryStr} | Payout su FCF: ${s.payoutFcfStr} | Media Yield 5Y: ${s.yield5yStr} | CAGR Dividendo 5Y: ${s.divGrowth5yStr}) | Var. Azioni Diluite YoY = ${s.shareDilutionVal} | **Beta = ${fmtNum(beta, 2)}**
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
@@ -1879,7 +1905,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GA
 - Crescita & Qualità del Moat (TTM): Ricavi YoY = ${s.revGrowthYoY} | Gross Margin = ${fmtRatioPct(f.grossMargins)} | Operating Margin = ${fmtRatioPct(f.operatingMargins)} | Profit Margin = ${fmtRatioPct(f.profitMargins)} | FCF Margin = ${s.fcfMarginVal} | ROE = ${fmtRatioPct(f.returnOnEquity)} | ROIC = ${s.roicVal}
 - Conto Economico (TTM): Ricavi = ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit = ${fmtBigMoney(f.grossProfits, ac)} | EBITDA = ${fmtBigMoney(f.ebitda, ac)} | Utile Netto = ${fmtBigMoney(f.netIncome, ac)} | EPS Trailing = ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Forward = ${sym} ${fmtNum(f.forwardEps, 2)}
 - Bilancio, Cassa & Diluizione/Buyback: Cassa Totale = ${fmtBigMoney(f.totalCash, ac)} | Debito Totale = ${fmtBigMoney(f.totalDebt, ac)} (Var. YoY: ${s.debtYoYStr}) | PFN = ${s.netDebtStr} | Net Debt/EBITDA = ${s.netDebtEbitdaStr} | Debt/Equity = ${fmtNum(f.debtToEquity, 2)} | Interessi Passivi = ${s.interestExpenseStr} | OCF = ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx = ${s.capexStr} | FCF = ${fmtBigMoney(f.freeCashflow, ac)} (FCF Conversion: ${s.fcfConversionStr}) | SBC = ${s.sbcStr} | Var. Azioni Diluite YoY = ${s.shareDilutionVal}
-- Remunerazione & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Media Yield 5Y: ${s.yield5yStr}) | Beta = ${fmtNum(beta, 2)}
+- Remunerazione & Rischio: Dividend Yield = **${divYield ? fmtPct(divYield, false) : '0.00%'}** (Rate: ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout: ${s.payoutSummaryStr} | Media Yield 5Y: ${s.yield5yStr}) | Beta = ${fmtNum(beta, 2)}
 - Consenso Analisti: Rating = **${(f.recommendationKey || 'N/D').toUpperCase()}** (${f.numberOfAnalystOpinions || 0} analisti) | Target Medio = **${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)}` : 'N/D'}** (${fmtPct(pc.upsideToMeanTargetPct)}) | Range = ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'} – ${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}
 
 #### 3. ULTIMA TRIMESTRALE
@@ -2546,7 +2572,14 @@ function resolveFundamentalsSourceLabel(ctx, f) {
   else if (src === 'CACHE') label = 'yF (Yahoo Finance Cache)';
   else if (src === 'STALE_CACHE') label = 'yF (Yahoo Finance Cache)';
   else if (src === 'NONE') label = 'DB Locale';
-  if (f?.edgar?.form) {
+  const hasEffectiveEdgar = Boolean(
+    f?.edgar && f.edgar.form && (
+      (Array.isArray(f.edgar.metricsApplied) && f.edgar.metricsApplied.length > 0)
+      || (f.edgar.fyReference && ['operatingCashflow', 'capitalExpenditures', 'operatingIncome', 'interestExpense', 'stockBasedCompensation', 'returnOnInvestedCapital']
+        .some(k => f.edgar.fyReference[k] !== null && f.edgar.fyReference[k] !== undefined))
+    )
+  );
+  if (hasEffectiveEdgar) {
     label += ` + SEC EDGAR (${f.edgar.form} · ${f.edgar.engine || 'edgartools'})`;
   }
   if (f?.fxNormalized && f?.financialCurrency && f?.currency) {
@@ -2599,7 +2632,7 @@ function buildStockInputSnapshot(ctx, base) {
     fundamentalsSource: fundSrc,
     sourcesLegend: [
       { code: 'yF', label: 'Yahoo Finance (quotazioni live, fondamentali, trimestrali, bilanci, consenso analisti)' },
-      ...(f?.edgar ? [{ code: 'SEC EDGAR', label: `SEC EDGAR XBRL (${f.edgar.engine || 'edgartools'} — Form ${f.edgar.form || '10-K/10-Q/20-F'}: OCF, CapEx, FCF, SBC, Diluizione, Debito YoY, Interessi, ROIC, Ricavi Q GAAP)` }] : []),
+      ...(s.hasEffectiveEdgar ? [{ code: 'SEC EDGAR', label: `SEC EDGAR XBRL (${f.edgar.engine || 'edgartools'} — Form ${f.edgar.form || '10-K/10-Q/20-F'}: OCF, CapEx, FCF, SBC, Diluizione, Debito YoY, Interessi, ROIC, Ricavi Q GAAP)` }] : []),
       { code: 'Finviz', label: 'Finviz Quote (fallback consenso Wall Street per PEG Ratio)' },
       { code: 'DB', label: 'Database locale FolioTrack (serie storiche sedute, livelli Watchlist, classificazione)' },
       { code: 'Calc', label: 'Metrica derivata/normalizzata localmente dai dati yF/EDGAR/DB' }
@@ -2626,7 +2659,7 @@ function buildStockInputSnapshot(ctx, base) {
           { field: 'Multipli EV & Cash Flow', value: `EV/EBITDA ${fmtNum(f.enterpriseToEbitda, 2)}x | EV/Rev ${fmtNum(f.enterpriseToRevenue, 2)}x | EV/FCF ${s.evFcfRatio} | P/FCF ${s.pFcfRatio} | FCF Yield ${s.fcfYieldStr}`, source: 'yF + Calc' },
           { field: 'Crescita & Margini (TTM)', value: `Ricavi YoY ${s.revGrowthYoY} | Gross ${fmtRatioPct(f.grossMargins)} | Op ${fmtRatioPct(f.operatingMargins)} | Profit ${fmtRatioPct(f.profitMargins)} | FCF Margin ${s.fcfMarginVal}`, source: 'yF + Calc' },
           { field: 'Ritorni sul Capitale & Beta', value: `ROE ${fmtRatioPct(f.returnOnEquity)} | ROA ${fmtRatioPct(f.returnOnAssets)} | ROIC ${s.roicVal} | Beta ${fmtNum(beta, 2)}`, source: (f?.edgar?.metricsApplied || []).includes('ROIC') ? `${fundSrc} (ROIC SEC EDGAR)` : fundSrc },
-          { field: 'Dividendi & Remunerazione', value: `Yield ${divYield ? fmtPct(divYield, false) : '0.00%'} | Rate ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout ${f.payoutRatio ? `${fmtNum(f.payoutRatio, 1)}%` : 'N/D'} | Payout FCF ${s.payoutFcfStr} | Avg 5Y ${s.yield5yStr}`, source: 'yF + Calc' },
+          { field: 'Dividendi & Remunerazione', value: `Yield ${divYield ? fmtPct(divYield, false) : '0.00%'} | Rate ${f.dividendRate ? `${sym} ${fmtNum(f.dividendRate, 2)}` : 'N/D'} | Payout ${s.payoutSummaryStr} | Payout FCF ${s.payoutFcfStr} | Avg 5Y ${s.yield5yStr}`, source: 'yF + Calc' },
           { field: 'Consenso Analisti', value: `${(f.recommendationKey || 'N/D').toUpperCase()} (${f.numberOfAnalystOpinions || 0} analisti) | Target ${pc.targetMeanPrice ? `${sym} ${fmtNum(pc.targetMeanPrice)} (${fmtPct(pc.upsideToMeanTargetPct)})` : 'N/D'} | Range ${pc.targetLowPrice ? `${sym} ${fmtNum(pc.targetLowPrice)}` : 'N/D'}–${pc.targetHighPrice ? `${sym} ${fmtNum(pc.targetHighPrice)}` : 'N/D'}`, source: fundSrc }
         ]
       },
@@ -2636,7 +2669,7 @@ function buildStockInputSnapshot(ctx, base) {
           { field: `Conto Economico TTM (${ac})`, value: `Ricavi ${fmtBigMoney(f.totalRevenue, ac)} | Gross Profit ${fmtBigMoney(f.grossProfits, ac)} | EBITDA ${fmtBigMoney(f.ebitda, ac)} | Utile Netto ${fmtBigMoney(f.netIncome, ac)} | EPS TTM ${sym} ${fmtNum(f.trailingEps, 2)} | EPS Fwd ${sym} ${fmtNum(f.forwardEps, 2)}${hasCurrencyMismatch ? ' (valuta bilancio separata)' : ''}`, source: fundSrc },
           { field: `Bilancio & Cassa (${ac})`, value: `Cassa ${fmtBigMoney(f.totalCash, ac)} | Debito Tot ${fmtBigMoney(f.totalDebt, ac)} (YoY ${s.debtYoYStr}) | PFN ${s.netDebtStr} | D/E ${fmtNum(f.debtToEquity, 2)} | NetDebt/EBITDA ${s.netDebtEbitdaStr}`, source: f?.edgar?.metricsApplied?.includes('Debito YoY') ? `SEC EDGAR (${f.edgar.form}) + yF + Calc` : 'yF + Calc' },
           { field: `Flussi di Cassa (${ac})`, value: `OCF ${fmtBigMoney(f.operatingCashflow, ac)} | CapEx ${s.capexStr} | FCF ${fmtBigMoney(f.freeCashflow, ac)} | FCF Conv ${s.fcfConversionStr}`, source: (f?.edgar?.metricsApplied?.includes('OCF') || f?.edgar?.metricsApplied?.includes('CapEx')) ? `SEC EDGAR (${f.edgar.form || 'XBRL'}) + Calc` : 'yF + Calc' },
-          { field: `SBC, Diluizione & Debito (${ac})`, value: `SBC ${s.sbcStr} | Diluizione Azioni YoY ${s.shareDilutionVal} | Interessi Passivi ${s.interestExpenseStr} | Coverage ${s.interestCoverageStr}`, source: f?.edgar ? `SEC EDGAR (${f.edgar.form || 'XBRL'})` : 'yF + Calc' },
+          { field: `SBC, Diluizione & Debito (${ac})`, value: `SBC ${s.sbcStr} | Diluizione Azioni YoY ${s.shareDilutionVal} | Interessi Passivi ${s.interestExpenseStr} | Coverage ${s.interestCoverageStr}`, source: (s.hasEffectiveEdgar && Array.isArray(f?.edgar?.metricsApplied) && ['SBC', 'Azioni Diluite YoY', 'Interessi Passivi', 'Operating Income'].some(k => f.edgar.metricsApplied.includes(k))) ? `SEC EDGAR (${f.edgar.form || 'XBRL'})` : 'yF + Calc' },
           { field: 'Ultima Trimestrale (Periodo & EPS)', value: qp ? `${qp.quarter || 'N/D'} (chius. ${qp.periodEndDate || 'N/D'}, pubb. ${qp.reportedDate || 'N/D'}) | EPS ${qp.epsActual ?? 'N/D'} vs stima ${qp.epsEstimate ?? 'N/D'} (${fmtPct(qp.surprisePercent)})` : 'N/D', source: fundSrc },
           { field: 'Risultati Q & Reazione Mercato', value: qp ? `Ricavi Q ${fmtBigMoney(qp.revenue, ac)}${s.qRevYoYStr} (Run-rate ${s.runRateRev ? fmtBigMoney(s.runRateRev, ac) : 'N/D'}) | Utile Q ${fmtBigMoney(qp.earnings, ac)} | Reazione post-Q (${qp.priceDateUsed || 'N/D'}): ${qp.priceAtReport ? `${sym} ${fmtNum(qp.priceAtReport)}` : 'N/D'} → ${sym} ${fmtNum(pc.currentPrice)} (${fmtPct(qp.changeSinceQuarterPct)})` : 'N/D', source: f?.edgar?.metricsApplied?.some(x => x.includes('Ricavi')) ? `SEC EDGAR (${f.edgar.form}) + yF + DB + Calc` : 'yF + DB + Calc' }
         ]
@@ -2671,7 +2704,7 @@ function extractInputSnapshotFromPromptText(promptText, reportRow = null) {
   const dateMatch = raw.match(/SNAPSHOT\s+AL\s+([^\s)]+)/i);
   const generatedAt = dateMatch ? dateMatch[1] : (reportRow?.created_at || '');
 
-  const hasEdgarInPrompt = /Fonte Contabile SEC EDGAR|SEC EDGAR/i.test(raw);
+  const hasEdgarInPrompt = /Fonte Contabile SEC EDGAR[^\n]*(?:Campi GAAP:|Crescita Ricavi (?:FY|6M|Q) GAAP)|Crescita Ricavi (?:FY|6M|Q) GAAP/i.test(raw);
   const edgarFormMatch = raw.match(/Fonte Contabile SEC EDGAR\s*\([^)]*\):\s*\*{0,2}Form\s+([A-Z0-9/-]+)/i);
   const edgarFormTag = edgarFormMatch ? `Form ${edgarFormMatch[1]}` : 'XBRL';
 

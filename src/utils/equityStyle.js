@@ -334,6 +334,26 @@ function classifyEquityStyleCategory(input = {}) {
   }
 
   if (isHyperGrowth && !HARD_CYCLICAL_INDUSTRIES.has(s.industry) && !['energy', 'basic materials'].includes(s.sector)) {
+    // Guardrail: low P/E (< 10x) + high Dividend Yield (> 5%) is NOT hyper-growth (typically M&A/inorganic revenue jump or banking/value hybrid)
+    const isLowPeHighYieldValueTrapGuard = (
+      s.peEffective !== null && s.peEffective > 0 && s.peEffective < 10.0 &&
+      s.dividendYield !== null && s.dividendYield > 5.0
+    );
+    if (isLowPeHighYieldValueTrapGuard) {
+      flags.push('inorganic_growth_value_yield_guardrail');
+      const isFinancialHybrid = (
+        s.sector === 'financial services' ||
+        s.industry === 'credit services' ||
+        /\b(BANK|KASPI|KSPI|LENDING|CREDITO|FINANC)\b/i.test(identityText)
+      );
+      if (isFinancialHybrid) {
+        const note = `Automatica: profilo finanziario/pagamenti a multipli compressi (P/E ${s.peEffective.toFixed(1)}x, Yield ${s.dividendYield.toFixed(1)}%) — esclusa da hyper-growth nonostante ricavi YoY +${s.revGrowthYoY.toFixed(1)}%`;
+        return { category: 'FINANCIAL_SERVICES', reason: note, note, flags };
+      }
+      const note = `Automatica: multipli Value compressi con dividendo elevato (P/E ${s.peEffective.toFixed(1)}x, Yield ${s.dividendYield.toFixed(1)}%) — esclusa da hyper-growth nonostante ricavi YoY +${s.revGrowthYoY.toFixed(1)}%`;
+      return { category: 'VALUE', reason: note, note, flags };
+    }
+
     const note = `Automatica: hyper-growth (ricavi YoY +${s.revGrowthYoY.toFixed(1)}%, ${s.rawIndustry || s.rawSector})`;
     return { category: 'GROWTH', reason: note, note, flags };
   }

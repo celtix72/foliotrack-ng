@@ -2183,4 +2183,229 @@ Ottimi margini.
       db.prepare("DELETE FROM ai_reports WHERE ticker = 'MU' AND prompt_version = 'Value_v2'").run();
     }
   });
+
+  test('KSPI audit fixes: suppress empty SEC EDGAR badge, normalize KZT->USD forwardEps/PB, include Rate/5Y Yield & payout divergence, guard low-PE high-yield classification, and verify batch cost', async () => {
+    const db = getDb();
+    const { mergeSecEdgarIntoFundamentals } = require('../src/services/secEdgarService');
+    const { normalizeAdrFinancialCurrencies } = require('../src/services/yahooFinance');
+    const { classifyEquityStyleCategory } = require('../src/utils/equityStyle');
+    const { buildWatchlistStockAnalysisPrompt } = require('../src/utils/watchlistAiPrompt');
+    const { pollPendingBatchJobs } = require('../src/services/aiStockSchedulerService');
+
+    // 1. Empty SEC EDGAR extraction does NOT badge SEC EDGAR as active
+    const kspiRaw = {
+      ticker: 'KSPI',
+      currency: 'USD',
+      financialCurrency: 'KZT',
+      currentPrice: 89.99,
+      marketCap: 17.1e9,
+      enterpriseValue: 15.0e9,
+      totalRevenue: 2.8e12,
+      ebitda: 1.5e12,
+      netIncome: 1.0e12,
+      totalCash: 1.2e12,
+      totalDebt: 3.0e11,
+      freeCashflow: 8.5e11,
+      operatingCashflow: 9.0e11,
+      trailingEps: 11.25,
+      trailingPE: 8.0,
+      forwardEps: 6803.44,
+      forwardPE: 0.01,
+      bookValue: 9000.0,
+      priceToBook: 0.01,
+      dividendRate: 7.99,
+      dividendYield: 8.9,
+      payoutRatio: 52.5,
+      fiveYearAvgDividendYield: 4.57,
+      revenueGrowth: 0.454,
+      sharesOutstanding: 190e6
+    };
+
+    // 2. KZT -> USD normalization converts unconverted forwardEps (6803.44 -> ~$14.87), forwardPE (~6.05x) and bookValue/PB (~4.58x)
+    const fxRate = 0.002185;
+    const kspiNorm = normalizeAdrFinancialCurrencies(kspiRaw, fxRate);
+    assert.equal(kspiNorm.trailingEps, 11.25);
+    assert.ok(Math.abs(kspiNorm.forwardEps - 14.8655) < 0.02, `Expected ~14.87, got ${kspiNorm.forwardEps}`);
+    assert.ok(Math.abs(kspiNorm.forwardPE - 6.05) < 0.1, `Expected ~6.05x, got ${kspiNorm.forwardPE}`);
+    assert.ok(Math.abs(kspiNorm.priceToBook - 4.58) < 0.1, `Expected ~4.58x, got ${kspiNorm.priceToBook}`);
+
+    // Empty EDGAR merge keeps out.edgar = null
+    const mergedEmptyEdgar = mergeSecEdgarIntoFundamentals(kspiNorm, {
+      success: true,
+      engine: 'edgartools',
+      cik: '0001985487',
+      latestFiling: { form: '20-F', filingDate: '2026-03-30', periodEndDate: '2025-12-31' },
+      metrics: {}
+    }, { fxRate });
+    assert.equal(mergedEmptyEdgar.edgar, null);
+
+    // 3. Inorganic M&A jump (+45.4%) with P/E 8.0x & Yield 8.9% is guarded out of GROWTH
+    const kspiClass = classifyEquityStyleCategory({
+      ticker: 'KSPI',
+      name: 'Joint Stock Company Kaspi.kz',
+      sector: 'Technology',
+      industry: 'Software - Infrastructure',
+      pe: kspiNorm.trailingPE,
+      forwardPE: kspiNorm.forwardPE,
+      revGrowthYoY: 45.4,
+      dividendYield: 8.9
+    });
+    assert.notEqual(kspiClass.category, 'GROWTH');
+    assert.equal(kspiClass.category, 'FINANCIAL_SERVICES');
+    assert.ok(kspiClass.flags.includes('inorganic_growth_value_yield_guardrail'));
+
+    // Also non-financial deep-value high-yield stock with M&A revenue spike routes to VALUE, not GROWTH
+    const valueGuardClass = classifyEquityStyleCategory({
+      ticker: 'MNAVAL',
+      name: 'Example Holdings Corp',
+      sector: 'Industrials',
+      industry: 'Conglomerates',
+      pe: 7.5,
+      forwardPE: 7.0,
+      revGrowthYoY: 38.0,
+      dividendYield: 7.2
+    });
+    assert.equal(valueGuardClass.category, 'VALUE');
+
+    // 4. Growth & all prompts include Dividend Rate, Media 5Y Yield, Payout divergence warning & omit false SEC EDGAR
+    const builtGrowth = buildWatchlistStockAnalysisPrompt({
+      ticker: 'KSPI',
+      name: 'Joint Stock Company Kaspi.kz',
+      currency: 'USD',
+      sector: 'Technology',
+      industry: 'Software - Infrastructure',
+      country: 'Kazakhstan',
+      equityCategory: 'GROWTH',
+      equityCategorySource: 'MANUAL',
+      fundamentals: mergedEmptyEdgar,
+      fundamentalsSource: 'LIVE',
+      priceContext: { currentPrice: 89.99, previousClose: 89.5, dayChangePercent: 0.55 },
+      historicalPeriods: {},
+      quotesCount: 120
+    }, { dbInstance: db });
+
+    assert.ok(!builtGrowth.prompt.includes('Fonte Contabile SEC EDGAR'));
+    assert.ok(!builtGrowth.inputSnapshot.fundamentalsSource.includes('SEC EDGAR'));
+    assert.ok(!builtGrowth.inputSnapshot.sourcesLegend.some(s => s.code === 'SEC EDGAR'));
+    const sbcRow = builtGrowth.inputSnapshot.sections[2].rows.find(r => r.field.startsWith('SBC, Diluizione'));
+    assert.ok(sbcRow && !sbcRow.source.includes('SEC EDGAR'), `Expected yF + Calc on N/D SBC row, got ${sbcRow?.source}`);
+    assert.ok(builtGrowth.prompt.includes('Rate: $ 7,99'));
+    assert.ok(builtGrowth.prompt.includes('Media Yield 5Y: 4,57%'));
+    assert.ok(builtGrowth.prompt.includes('52,5% (TTM yF) / 71,0% (Indicato Rate/EPS)'));
+
+    // Frontend PDF helper skips SEC EDGAR badge when no GAAP data is present
+    const vm = require('vm');
+    const aiJs = fs.readFileSync(path.join(__dirname, '../public/ai_reports.js'), 'utf8');
+    const sandbox = {
+      window: {},
+      document: { addEventListener: () => {}, getElementById: () => null },
+      console,
+      escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+      URLSearchParams
+    };
+    vm.runInNewContext(aiJs, sandbox);
+    const pdfHtml = sandbox.window.AiReportsController.buildSingleReportCompletePdfHtml({
+      id: 99999,
+      ticker: 'KSPI',
+      equity_category: 'GROWTH',
+      model: 'google/gemini-3-flash-preview:batch',
+      provider: 'openrouter',
+      verdict: 'BUY',
+      prompt: builtGrowth.prompt,
+      inputSnapshot: builtGrowth.inputSnapshot,
+      openrouterUsage: {
+        costUsd: null,
+        standardEstimatedCostUsd: 0.0836,
+        isDiscounted: true,
+        servedTier: 'batch',
+        estimatedSavingsPct: 50,
+        totalTokens: 12000
+      },
+      content: '#### 5. Verdetto Finale\n- **Rating Operativo:** **BUY** — Test.'
+    }, { includeInputsAndPrompt: true });
+    assert.ok(!pdfHtml.includes('Fonti Dati: SEC EDGAR'), 'Empty EDGAR must not render SEC EDGAR PDF header badge');
+    assert.ok(pdfHtml.includes('Stima scontata: ~$0.0418'), 'Pending batch cost should show estimated discounted batch cost');
+
+    // 5. OpenRouter batch polling + GET /api/ai/reports/:id auto-verifies PENDING_VERIFICATION cost
+    const { setSetting } = require('../src/db');
+    setSetting(1, 'openrouter_api_key', 'sk-or-v1-test-batch-verify', true);
+    const batchItems = [{
+      customId: 'ft_kspi_batch_1',
+      ticker: 'KSPI',
+      equityCategory: 'FINANCIAL_SERVICES',
+      equityCategorySource: 'AUTO',
+      styleLabel: 'Financial Services',
+      promptVersion: 'FinancialServices_v2',
+      currentPrice: 89.99,
+      currency: 'USD',
+      prompt: builtGrowth.prompt,
+      inputSnapshot: builtGrowth.inputSnapshot,
+      status: 'PENDING',
+      reportId: null
+    }];
+    const bInfo = db.prepare(`
+      INSERT INTO ai_batch_jobs (user_id, provider, model, external_batch_id, status, request_count, items_json)
+      VALUES (1, 'openrouter', 'google/gemini-3-flash-preview:batch', 'batch_ext_kspi_1', 'SUBMITTED', 1, ?)
+    `).run(JSON.stringify(batchItems));
+
+    await pollPendingBatchJobs({
+      dbInstance: db,
+      userId: 1,
+      fetchFn: async (url) => {
+        if (String(url).includes('/batches/batch_ext_kspi_1')) {
+          return {
+            ok: true,
+            json: async () => ({
+              status: 'COMPLETED',
+              results: [{
+                custom_id: 'ft_kspi_batch_1',
+                response: {
+                  body: {
+                    id: 'gen-batch-kspi-123',
+                    model: 'google/gemini-3-flash-preview',
+                    service_tier: 'batch',
+                    usage: { prompt_tokens: 5500, completion_tokens: 3200 },
+                    choices: [{ message: { content: '#### 5. Verdetto Finale\n- **Rating Operativo:** **BUY** — Solido.' } }]
+                  }
+                }
+              }]
+            })
+          };
+        }
+        if (String(url).includes('/generation?id=gen-batch-kspi-123')) {
+          return {
+            ok: true,
+            json: async () => ({
+              data: {
+                id: 'gen-batch-kspi-123',
+                model: 'google/gemini-3-flash-preview',
+                provider_name: 'Google',
+                service_tier: 'batch',
+                total_cost: 0.0418,
+                native_tokens_prompt: 5500,
+                native_tokens_completion: 3200
+              }
+            })
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+    });
+
+    const verifiedTx = db.prepare("SELECT report_id, cost_usd, status FROM openrouter_transactions WHERE generation_id = 'gen-batch-kspi-123'").get();
+    assert.ok(verifiedTx);
+    assert.equal(verifiedTx.status, 'COMPLETED');
+    assert.equal(verifiedTx.cost_usd, 0.0418);
+
+    const repRes = await fetch(`${baseUrl}/api/ai/reports/${verifiedTx.report_id}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const repData = await repRes.json();
+    assert.equal(repData.report.openrouterUsage.costUsd, 0.0418);
+
+    // Cleanup test rows
+    db.prepare('DELETE FROM ai_batch_jobs WHERE id = ?').run(bInfo.lastInsertRowid);
+    db.prepare('DELETE FROM openrouter_transactions WHERE report_id = ?').run(verifiedTx.report_id);
+    db.prepare('DELETE FROM ai_reports WHERE id = ?').run(verifiedTx.report_id);
+  });
 });

@@ -3176,8 +3176,10 @@
     const promptTxt = String(r?.prompt || '');
     const legendHasEdgar = Array.isArray(resolvedSnap?.sourcesLegend) && resolvedSnap.sourcesLegend.some(s => /SEC\s*EDGAR/i.test(String(s?.code || '')));
     const srcStr = String(resolvedSnap?.fundamentalsSource || '');
-    const promptHasEdgar = /Fonte Contabile SEC EDGAR|SEC EDGAR/i.test(promptTxt);
-    const hasEdgar = legendHasEdgar || /SEC\s*EDGAR/i.test(srcStr) || promptHasEdgar;
+    const promptHasEdgar = /Fonte Contabile SEC EDGAR[^\n]*Campi GAAP:|Crescita Ricavi (?:FY|6M|Q) GAAP/i.test(promptTxt);
+    const hasEdgar = resolvedSnap && Array.isArray(resolvedSnap.sourcesLegend)
+      ? (legendHasEdgar || /SEC\s*EDGAR/i.test(srcStr))
+      : (legendHasEdgar || /SEC\s*EDGAR/i.test(srcStr) || promptHasEdgar);
 
     let formTag = '';
     const formMatch = srcStr.match(/SEC EDGAR\s*\(([^)]+)\)/i)
@@ -3464,7 +3466,7 @@
     }
     if (!snap && r.prompt) {
       const fallbackSecs = extractInlinePromptInputSections(r.prompt);
-      const hasEdgarPrompt = /Fonte Contabile SEC EDGAR|SEC EDGAR/i.test(String(r.prompt || ''));
+      const hasEdgarPrompt = /Fonte Contabile SEC EDGAR[^\n]*Campi GAAP:|Crescita Ricavi (?:FY|6M|Q) GAAP/i.test(String(r.prompt || ''));
       if (fallbackSecs.length > 0) {
         snap = {
           generatedAt: reportDt,
@@ -3484,9 +3486,13 @@
     const promptVerPillHtml = promptVerTag ? renderPromptVersionPill(promptVerTag, { print: true }) : '';
 
     const orU = r.openrouterUsage;
+    const estDiscountedCost = (orU && orU.costUsd === null && orU.isDiscounted && orU.standardEstimatedCostUsd !== null)
+      ? Number((Number(orU.standardEstimatedCostUsd) * (1 - ((Number(orU.estimatedSavingsPct) || 50) / 100))).toFixed(6))
+      : null;
     const openrouterHtml = orU ? `
       <div style="margin-top:8px;padding:7px 10px;border-radius:6px;background:#eef2ff;border:1px solid #c7d2fe;font-size:10px;font-family:monospace;color:#1e1b4b;">
         <strong>OpenRouter Audit:</strong> Costo addebitato: <strong>${escapeHtml(formatUsdCost(orU.costUsd))}</strong>
+        ${estDiscountedCost !== null ? ` (Stima scontata: ~${escapeHtml(formatUsdCost(estDiscountedCost))})` : ''}
         ${orU.standardEstimatedCostUsd !== null ? ` (Listino Std: ${escapeHtml(formatUsdCost(orU.standardEstimatedCostUsd))})` : ''}
         • Stato: <strong>${orU.isDiscounted ? `Sconto applicato (${escapeHtml(orU.servedTier || 'discounted')})` : `Tariffa Standard (${escapeHtml(orU.servedTier || 'standard')})`}</strong>
         ${orU.totalTokens ? ` • Token Tot: ${Number(orU.totalTokens).toLocaleString('it-IT')}` : ''}
