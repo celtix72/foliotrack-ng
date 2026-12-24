@@ -2024,4 +2024,149 @@ Ottimi margini.
     assert.ok(!standardHtml.includes('2. Prompt IA Completo'));
     assert.ok(standardHtml.includes('Output Completo dell\'Analisi IA'));
   });
+
+  test('Asset prompt versioning initializes Growth_v1/Value_v1..., auto-increments on template change, persists in DB/API and renders pills in Fair Value cards, viewer modal, and all PDFs', async () => {
+    const db = getDb();
+    const {
+      formatPromptVersionTag,
+      computePromptTemplateSignature,
+      resolvePromptVersion,
+      buildWatchlistStockContext,
+      buildWatchlistStockAnalysisPrompt
+    } = require('../src/utils/watchlistAiPrompt');
+    const { saveWatchlistStockReport, createOrQueueStockSchedules, getReservedStockBatchAnalyses } = require('../src/services/aiStockSchedulerService');
+
+    // 1. All 6 categories initialize at *_v1 in prompt_version_registry
+    assert.equal(formatPromptVersionTag('GROWTH', 1), 'Growth_v1');
+    assert.equal(formatPromptVersionTag('VALUE', 2), 'Value_v2');
+    assert.equal(formatPromptVersionTag('FINANCIAL_SERVICES', 1), 'FinancialServices_v1');
+    assert.equal(formatPromptVersionTag('CICLICO', 1), 'Ciclico_v1');
+    assert.equal(formatPromptVersionTag('DIFENSIVO', 1), 'Difensivo_v1');
+    assert.equal(formatPromptVersionTag('GARP_QUALITY', 1), 'GarpQuality_v1');
+
+    const regRows = db.prepare('SELECT category, version_num, template_hash, version_tag FROM prompt_version_registry').all();
+    const byCat = Object.fromEntries(regRows.map(r => [r.category, r]));
+    assert.equal(byCat.GROWTH.version_tag, 'Growth_v1');
+    assert.equal(byCat.VALUE.version_tag, 'Value_v1');
+    assert.equal(byCat.VALUE.template_hash, computePromptTemplateSignature('VALUE'));
+
+    // 2. Simulate prompt modification on VALUE (stale hash in registry) -> auto-increments Value_v1 to Value_v2 while leaving GROWTH at Growth_v1
+    const origValueRow = { ...byCat.VALUE };
+    try {
+      db.prepare("UPDATE prompt_version_registry SET template_hash = 'stale_prev_hash' WHERE category = 'VALUE'").run();
+      const bumpedValue = resolvePromptVersion('VALUE', db);
+      assert.equal(bumpedValue.versionNum, 2);
+      assert.equal(bumpedValue.versionTag, 'Value_v2');
+      assert.equal(bumpedValue.templateHash, origValueRow.template_hash);
+
+      // Re-resolving unchanged stays at Value_v2
+      const stableValue = resolvePromptVersion('VALUE', db);
+      assert.equal(stableValue.versionNum, 2);
+      assert.equal(stableValue.versionTag, 'Value_v2');
+
+      // GROWTH stays untouched at Growth_v1
+      const untouchedGrowth = resolvePromptVersion('GROWTH', db);
+      assert.equal(untouchedGrowth.versionNum, 1);
+      assert.equal(untouchedGrowth.versionTag, 'Growth_v1');
+
+      // 3. Prompt builder, snapshot, saveWatchlistStockReport & /api/ai/reports expose Growth_v1 / Value_v2
+      const ctx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'MU', skipLive: true });
+      ctx.equityCategory = 'VALUE';
+      const builtValue = buildWatchlistStockAnalysisPrompt(ctx, { dbInstance: db });
+      assert.equal(builtValue.promptVersion, 'Value_v2');
+      assert.equal(builtValue.inputSnapshot.promptVersion, 'Value_v2');
+
+      const saved = saveWatchlistStockReport({
+        dbInstance: db,
+        userId: 1,
+        ticker: 'MU',
+        result: {
+          provider: 'openrouter',
+          model: 'google/gemini-3-flash-preview',
+          equityCategory: 'VALUE',
+          equityCategorySource: 'MANUAL',
+          styleLabel: 'Value',
+          promptVersion: builtValue.promptVersion,
+          prompt: builtValue.prompt,
+          inputSnapshot: builtValue.inputSnapshot,
+          message: '#### 3. Valutazione\n| Scenario | Assunzioni | Multiplo | Fair Value Stimato | Scarto vs $ 100 |\n| :--- | :--- | :--- | :--- | :--- |\n| Bear | B | 8x | $ 80 | -20% |\n| Base | M | 12x | $ 120 | +20% |\n| Bull | H | 15x | $ 150 | +50% |\n\n#### 5. Verdetto Finale\n- **Rating Operativo:** **BUY** — Test Value v2.'
+        },
+        stockContext: ctx
+      });
+      assert.equal(saved.promptVersion, 'Value_v2');
+
+      const listRes = await fetch(`${baseUrl}/api/ai/reports?reportType=WATCHLIST_STOCK_ANALYSIS&ticker=MU`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      assert.equal(listRes.status, 200);
+      const listData = await listRes.json();
+      const matched = listData.reports.find(r => r.id === Number(saved.reportId));
+      assert.ok(matched);
+      assert.equal(matched.prompt_version, 'Value_v2');
+
+      const singleRes = await fetch(`${baseUrl}/api/ai/reports/${saved.reportId}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      const singleData = await singleRes.json();
+      assert.equal(singleData.report.prompt_version, 'Value_v2');
+      assert.equal(singleData.report.inputSnapshot.promptVersion, 'Value_v2');
+
+      // Reserved batch item inherits current prompt_version too
+      const schedRows = createOrQueueStockSchedules({
+        dbInstance: db,
+        userId: 1,
+        tickers: ['MU'],
+        provider: 'gemini',
+        model: 'gemini-flash-latest',
+        frequency: 'ONCE',
+        delaySeconds: 600
+      });
+      db.prepare("UPDATE assets SET equityCategory = 'VALUE' WHERE UPPER(ticker) = 'MU'").run();
+      const reserved = getReservedStockBatchAnalyses(db, 1, { ticker: 'MU' });
+      const resRow = reserved.find(x => x.scheduleId === schedRows[0].id);
+      assert.ok(resRow);
+      assert.equal(resRow.prompt_version, 'Value_v2');
+      db.prepare('DELETE FROM ai_stock_schedules WHERE id = ?').run(schedRows[0].id);
+
+      // 4. Frontend pills in Fair Value cards, detail viewer modal & ALL PDF reports (Standard, Complete & Multi-Analysis Dossier)
+      const deskHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor.html'), 'utf8');
+      const mobHtml = fs.readFileSync(path.join(__dirname, '../private_views/ai_advisor_mobile.html'), 'utf8');
+      assert.ok(deskHtml.includes('id="viewerReportPromptVersionBadge"'));
+      assert.ok(mobHtml.includes('id="viewerReportPromptVersionBadge"'));
+
+      const vm = require('vm');
+      const aiJs = fs.readFileSync(path.join(__dirname, '../public/ai_reports.js'), 'utf8');
+      const sandbox = {
+        window: {},
+        document: { addEventListener: () => {}, getElementById: () => null },
+        console,
+        escapeHtml: (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+        URLSearchParams
+      };
+      vm.runInNewContext(aiJs, sandbox);
+      const ctrl = sandbox.window.AiReportsController;
+
+      const cardHtml = ctrl.renderCompletedStockTableCard(matched);
+      assert.ok(cardHtml.includes('Value_v2'), 'Completed Fair Value card must display Value_v2 pill');
+
+      const reservedHtml = ctrl.renderReservedBatchTableCard(resRow);
+      assert.ok(reservedHtml.includes('Value_v2'), 'Reserved Batch Fair Value card must display Value_v2 pill');
+
+      const stdPdfHtml = ctrl.buildSingleReportCompletePdfHtml(singleData.report, { includeInputsAndPrompt: false });
+      assert.ok(stdPdfHtml.includes('Value_v2'), 'Standard PDF must include Value_v2 pill');
+
+      const compPdfHtml = ctrl.buildSingleReportCompletePdfHtml(singleData.report, { includeInputsAndPrompt: true });
+      assert.ok(compPdfHtml.includes('Value_v2'), 'Complete PDF must include Value_v2 pill');
+
+      const dossierPdfHtml = ctrl.buildAssetAnalysesPdfHtml('MU', [matched]);
+      assert.ok(dossierPdfHtml.includes('Value_v2'), 'Multi-analysis asset dossier PDF must include Value_v2 pill in summary table & header');
+    } finally {
+      db.prepare(`
+        UPDATE prompt_version_registry
+        SET version_num = ?, template_hash = ?, version_tag = ?
+        WHERE category = 'VALUE'
+      `).run(origValueRow.version_num, origValueRow.template_hash, origValueRow.version_tag);
+      db.prepare("DELETE FROM ai_reports WHERE ticker = 'MU' AND prompt_version = 'Value_v2'").run();
+    }
+  });
 });

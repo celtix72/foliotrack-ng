@@ -1370,7 +1370,7 @@ async function analyzeWatchlistStockWithAi({
 }) {
   if (!stockContext) throw new Error('Contesto del titolo mancante.');
 
-  const built = buildWatchlistStockAnalysisPrompt(stockContext);
+  const built = buildWatchlistStockAnalysisPrompt(stockContext, { dbInstance: stockContext?._dbInstance || null });
   const finalPrompt = (customPrompt && String(customPrompt).trim()) ? String(customPrompt).trim() : built.prompt;
 
   let selectedProvider = provider || 'gemini';

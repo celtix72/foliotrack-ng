@@ -7,7 +7,28 @@
  * - Today's live price & technical/target positioning
  */
 
+const crypto = require('crypto');
 const { isEquityAssetType, resolveEffectiveEquityCategory } = require('./equityStyle');
+
+const PROMPT_VERSION_PREFIX = {
+  GROWTH: 'Growth',
+  VALUE: 'Value',
+  FINANCIAL_SERVICES: 'FinancialServices',
+  CICLICO: 'Ciclico',
+  DIFENSIVO: 'Difensivo',
+  GARP_QUALITY: 'GarpQuality',
+  FALLBACK: 'Stock'
+};
+
+const PROMPT_BASE_VERSIONS = {
+  GROWTH: 1,
+  VALUE: 1,
+  FINANCIAL_SERVICES: 1,
+  CICLICO: 1,
+  DIFENSIVO: 1,
+  GARP_QUALITY: 1,
+  FALLBACK: 1
+};
 
 const STYLE_CONFIG = {
   GROWTH: {
@@ -854,7 +875,7 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
     upsideToMeanTargetPct: (targetMean && currentPrice > 0) ? Number((((targetMean - currentPrice) / currentPrice) * 100).toFixed(2)) : null
   };
 
-  return {
+  const stockContextObj = {
     ticker: cleanTicker,
     name: f.companyName || asset.name || watchRow?.name || cleanTicker,
     currency,
@@ -875,6 +896,14 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
     quarterlyPerformance,
     quotesCount: quotes.length
   };
+  if (dbInstance) {
+    Object.defineProperty(stockContextObj, '_dbInstance', {
+      value: dbInstance,
+      enumerable: false,
+      configurable: true
+    });
+  }
+  return stockContextObj;
 }
 
 /**
@@ -1852,13 +1881,111 @@ const DEDICATED_STYLE_PROMPT_BUILDERS = {
   GARP_QUALITY: buildGarpQualityWatchlistPrompt
 };
 
+function normalizePromptVersionCategory(category) {
+  const c = String(category || '').trim().toUpperCase();
+  if (PROMPT_VERSION_PREFIX[c]) return c;
+  return 'FALLBACK';
+}
+
+function formatPromptVersionTag(category, versionNum = 1) {
+  const key = normalizePromptVersionCategory(category);
+  const prefix = PROMPT_VERSION_PREFIX[key] || 'Stock';
+  const v = Math.max(1, Number(versionNum) || PROMPT_BASE_VERSIONS[key] || 1);
+  return `${prefix}_v${v}`;
+}
+
+/**
+ * Computes a deterministic SHA-256 signature of a category's prompt template & shared rules
+ * so any modification automatically triggers a version increment in `prompt_version_registry`.
+ */
+function computePromptTemplateSignature(category) {
+  const key = normalizePromptVersionCategory(category);
+  const builderFn = DEDICATED_STYLE_PROMPT_BUILDERS[key];
+  const styleCfg = STYLE_CONFIG[key] || null;
+  const payload = JSON.stringify({
+    key,
+    baseVersion: PROMPT_BASE_VERSIONS[key] || 1,
+    builderSource: builderFn ? builderFn.toString() : buildWatchlistStockAnalysisPrompt.toString(),
+    section5: SECTION_5_VERDICT_BLOCK,
+    tableRule: buildSensitivityTableFormatNote.toString(),
+    styleCfg: builderFn ? null : styleCfg
+  });
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
+
+/**
+ * Resolves the active prompt version tag (e.g. `Growth_v1`, `Value_v2`) for an equity category,
+ * automatically incrementing in SQLite `prompt_version_registry` whenever the prompt template changes.
+ */
+function resolvePromptVersion(category, dbInstance = null) {
+  const key = normalizePromptVersionCategory(category);
+  const baseVer = PROMPT_BASE_VERSIONS[key] || 1;
+  const sig = computePromptTemplateSignature(key);
+
+  if (dbInstance) {
+    try {
+      const row = dbInstance.prepare('SELECT version_num, template_hash, version_tag FROM prompt_version_registry WHERE category = ?').get(key);
+      if (!row) {
+        const tag = formatPromptVersionTag(key, baseVer);
+        dbInstance.prepare(`
+          INSERT INTO prompt_version_registry (category, version_num, template_hash, version_tag, updated_at)
+          VALUES (?, ?, ?, ?, datetime('now', 'localtime'))
+        `).run(key, baseVer, sig, tag);
+        return { category: key, versionNum: baseVer, versionTag: tag, templateHash: sig };
+      }
+
+      const prevNum = Number(row.version_num) || baseVer;
+      if (row.template_hash !== sig) {
+        const nextNum = Math.max(baseVer, prevNum + 1);
+        const nextTag = formatPromptVersionTag(key, nextNum);
+        dbInstance.prepare(`
+          UPDATE prompt_version_registry
+          SET version_num = ?, template_hash = ?, version_tag = ?, updated_at = datetime('now', 'localtime')
+          WHERE category = ?
+        `).run(nextNum, sig, nextTag, key);
+        return { category: key, versionNum: nextNum, versionTag: nextTag, templateHash: sig };
+      }
+
+      if (baseVer > prevNum) {
+        const nextTag = formatPromptVersionTag(key, baseVer);
+        dbInstance.prepare(`
+          UPDATE prompt_version_registry
+          SET version_num = ?, version_tag = ?, updated_at = datetime('now', 'localtime')
+          WHERE category = ?
+        `).run(baseVer, nextTag, key);
+        return { category: key, versionNum: baseVer, versionTag: nextTag, templateHash: sig };
+      }
+
+      return { category: key, versionNum: prevNum, versionTag: row.version_tag || formatPromptVersionTag(key, prevNum), templateHash: sig };
+    } catch {}
+  }
+
+  return { category: key, versionNum: baseVer, versionTag: formatPromptVersionTag(key, baseVer), templateHash: sig };
+}
+
+/**
+ * Ensures every prompt category is registered & synced in SQLite on startup.
+ */
+function syncAllPromptVersions(dbInstance) {
+  if (!dbInstance) return {};
+  const out = {};
+  for (const key of Object.keys(PROMPT_VERSION_PREFIX)) {
+    out[key] = resolvePromptVersion(key, dbInstance);
+  }
+  return out;
+}
+
 /**
  * Builds the style-specific AI prompt (GROWTH / VALUE / FINANCIAL_SERVICES / CICLICO / DIFENSIVO)
  * populated with complete fundamentals, multi-year history, quarterly performance, and today's price.
  */
-function buildWatchlistStockAnalysisPrompt(ctx) {
+function buildWatchlistStockAnalysisPrompt(ctx, options = {}) {
   const cat = ctx.equityCategory || 'VALUE';
   const styleCfg = STYLE_CONFIG[cat] || STYLE_CONFIG.VALUE;
+  const dbRef = options.dbInstance || ctx?._dbInstance || null;
+  const hasDedicatedBuilder = Boolean(DEDICATED_STYLE_PROMPT_BUILDERS[cat]);
+  const promptVersionInfo = resolvePromptVersion(hasDedicatedBuilder ? cat : 'FALLBACK', dbRef);
+  const promptVersion = ctx?.promptVersion || promptVersionInfo.versionTag;
   const f = ctx.fundamentals || {};
   const pc = ctx.priceContext || {};
   const cur = ctx.currency || 'USD';
@@ -1951,7 +2078,7 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
     `- Storico Ricavi & Utili Annuali (ultimi anni):\n  | Anno | Ricavi | Utile Netto | Profit Margin |\n  | :--- | :--- | :--- | :--- |\n${revHistLines}`
   ].join('\n');
 
-  const inputSnapshot = buildStockInputSnapshot(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines });
+  const inputSnapshot = buildStockInputSnapshot(ctx, { f, pc, qp, cur, acctCur, acctSym, hasCurrencyMismatch, sym, w, peTrail, peFwd, divYield, beta, revHistLines, peHistLines, promptVersion });
 
   const dedicatedBuilder = DEDICATED_STYLE_PROMPT_BUILDERS[cat];
   if (dedicatedBuilder) {
@@ -1964,7 +2091,8 @@ function buildWatchlistStockAnalysisPrompt(ctx) {
       currency: cur,
       equityCategory: cat,
       equityCategorySource: ctx.equityCategorySource,
-      styleLabel: styleCfg.label
+      styleLabel: styleCfg.label,
+      promptVersion
     };
   }
 
@@ -2028,7 +2156,8 @@ ${SECTION_5_VERDICT_BLOCK}
     currency: cur,
     equityCategory: cat,
     equityCategorySource: ctx.equityCategorySource,
-    styleLabel: styleCfg.label
+    styleLabel: styleCfg.label,
+    promptVersion
   };
 }
 
@@ -2356,7 +2485,7 @@ function resolvePegSourceTag(f) {
  * together with its explicit origin source (`yF`, `Finviz`, `Borsa Italiana`, `DB`, `Calc`).
  */
 function buildStockInputSnapshot(ctx, base) {
-  const { f = {}, pc = {}, qp = null, cur = 'USD', acctCur, hasCurrencyMismatch, sym = '$', peTrail, peFwd, divYield, beta, peHistLines } = base || {};
+  const { f = {}, pc = {}, qp = null, cur = 'USD', acctCur, hasCurrencyMismatch, sym = '$', peTrail, peFwd, divYield, beta, peHistLines, promptVersion = null } = base || {};
   const s = buildPromptSnapshotMetrics(ctx, base || {});
   const ac = acctCur || cur;
   const priceSrc = resolvePriceSourceLabel(ctx?.asset);
@@ -2379,6 +2508,7 @@ function buildStockInputSnapshot(ctx, base) {
   return {
     generatedAt: s.todayStr,
     ticker: ctx?.ticker || '-',
+    promptVersion: promptVersion || ctx?.promptVersion || null,
     currency: cur,
     accountingCurrency: ac,
     priceSource: priceSrc,
@@ -2547,6 +2677,12 @@ function extractInputSnapshotFromPromptText(promptText, reportRow = null) {
 module.exports = {
   STYLE_CONFIG,
   STOCK_RATINGS,
+  PROMPT_VERSION_PREFIX,
+  PROMPT_BASE_VERSIONS,
+  formatPromptVersionTag,
+  computePromptTemplateSignature,
+  resolvePromptVersion,
+  syncAllPromptVersions,
   normalizeStockRating,
   extractExplicitSection5Verdict,
   extractStockAnalysisVerdict,

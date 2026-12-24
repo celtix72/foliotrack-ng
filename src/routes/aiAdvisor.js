@@ -46,6 +46,7 @@ const marketService = require('../services/marketService');
 const {
   STOCK_RATINGS,
   normalizeStockRating,
+  formatPromptVersionTag,
   extractExplicitSection5Verdict,
   extractStockAnalysisVerdict,
   extractStockSensitivityMatrix,
@@ -234,6 +235,7 @@ function saveAiReportRecord({
   equityCategory = null,
   verdict = null,
   verdictSummary = null,
+  promptVersion = null,
   model,
   provider,
   prompt,
@@ -245,14 +247,15 @@ function saveAiReportRecord({
     const cleanCat = equityCategory ? String(equityCategory).trim().toUpperCase() : null;
     const cleanVerdict = verdict ? (normalizeStockRating(verdict) || String(verdict).trim().toUpperCase()) : null;
     const cleanSummary = verdictSummary ? String(verdictSummary).trim() : null;
+    const cleanPromptVer = promptVersion ? String(promptVersion).trim() : null;
 
     const stmt = db.prepare(`
       INSERT INTO ai_reports (
         user_id, portfolio_id, portfolio_name, report_type, report_title,
-        ticker, equity_category, verdict, verdict_summary,
+        ticker, equity_category, verdict, verdict_summary, prompt_version,
         model, provider, prompt, content, metadata, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
     `);
     const info = stmt.run(
       userId,
@@ -264,6 +267,7 @@ function saveAiReportRecord({
       cleanCat,
       cleanVerdict,
       cleanSummary,
+      cleanPromptVer,
       model || 'gemini',
       provider || 'gemini',
       prompt || '',
@@ -343,10 +347,11 @@ router.get('/reports', (req, res) => {
         COALESCE(portfolio_name, '') LIKE ? COLLATE NOCASE OR
         COALESCE(verdict, '') LIKE ? COLLATE NOCASE OR
         COALESCE(verdict_summary, '') LIKE ? COLLATE NOCASE OR
+        COALESCE(prompt_version, '') LIKE ? COLLATE NOCASE OR
         COALESCE(content, '') LIKE ? COLLATE NOCASE OR
         COALESCE(model, '') LIKE ? COLLATE NOCASE
       )`);
-      params.push(likeTerm, likeTerm, likeTerm, likeTerm, likeTerm, likeTerm, likeTerm);
+      params.push(likeTerm, likeTerm, likeTerm, likeTerm, likeTerm, likeTerm, likeTerm, likeTerm);
     }
 
     if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(String(dateFrom).trim())) {
@@ -360,7 +365,7 @@ router.get('/reports', (req, res) => {
 
     const rows = db.prepare(`
       SELECT id, user_id, portfolio_id, portfolio_name, report_type, report_title,
-             ticker, equity_category, verdict, verdict_summary,
+             ticker, equity_category, verdict, verdict_summary, prompt_version,
              model, provider, prompt, content, metadata,
              substr(content, 1, 240) as preview,
              created_at
@@ -421,8 +426,16 @@ router.get('/reports', (req, res) => {
       }
       const explicit = r.content ? extractExplicitSection5Verdict(r.content) : null;
       const inputSnapshot = parsedMeta?.inputSnapshot || extractInputSnapshotFromPromptText(r.prompt, r);
+      const resolvedPromptVersion = r.prompt_version
+        || parsedMeta?.promptVersion
+        || inputSnapshot?.promptVersion
+        || (r.equity_category ? formatPromptVersionTag(r.equity_category, 1) : null);
+      if (inputSnapshot && !inputSnapshot.promptVersion && resolvedPromptVersion) {
+        inputSnapshot.promptVersion = resolvedPromptVersion;
+      }
       return {
         ...r,
+        prompt_version: resolvedPromptVersion,
         verdict: explicit?.verdict || r.verdict,
         verdict_summary: r.verdict_summary || explicit?.verdictSummary || '',
         sensitivityMatrix: extractStockSensitivityMatrix(r.content),
@@ -490,6 +503,13 @@ router.get('/reports/:id', (req, res) => {
     row.openrouterUsage = openrouterUsage;
     if (row.report_type === 'WATCHLIST_STOCK_ANALYSIS') {
       row.inputSnapshot = parsedMeta?.inputSnapshot || extractInputSnapshotFromPromptText(row.prompt, row);
+      row.prompt_version = row.prompt_version
+        || parsedMeta?.promptVersion
+        || row.inputSnapshot?.promptVersion
+        || (row.equity_category ? formatPromptVersionTag(row.equity_category, 1) : null);
+      if (row.inputSnapshot && !row.inputSnapshot.promptVersion && row.prompt_version) {
+        row.inputSnapshot.promptVersion = row.prompt_version;
+      }
     }
     return res.json({ success: true, report: row });
   } catch (err) {
@@ -808,7 +828,7 @@ router.get('/prompts/watchlist-stock', async (req, res) => {
       userId: req.user?.id || null,
       skipLive
     });
-    const built = buildWatchlistStockAnalysisPrompt(stockContext);
+    const built = buildWatchlistStockAnalysisPrompt(stockContext, { dbInstance: db });
 
     return res.json({
       success: true,
@@ -943,6 +963,7 @@ router.post('/watchlist-analyze', async (req, res) => {
       styleLabel: result.styleLabel,
       verdict: saved.verdict,
       verdictSummary: saved.verdictSummary,
+      promptVersion: saved.promptVersion || result.promptVersion || null,
       prompt: result.prompt,
       response: result.message,
       provider: result.provider,

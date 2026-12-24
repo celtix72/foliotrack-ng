@@ -21,7 +21,8 @@ const {
   extractStockAnalysisVerdict,
   getWatchlistEquitiesList,
   buildWatchlistStockContext,
-  buildWatchlistStockAnalysisPrompt
+  buildWatchlistStockAnalysisPrompt,
+  resolvePromptVersion
 } = require('../utils/watchlistAiPrompt');
 
 const STOCK_ANALYSIS_MODEL = DEFAULT_STOCK_ANALYSIS_MODEL || 'gemini-flash-latest';
@@ -118,15 +119,29 @@ function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result
       })
     : null;
 
+  const resolvedPromptVersion = (
+    result?.promptVersion
+    || result?.inputSnapshot?.promptVersion
+    || (result?.equityCategory ? resolvePromptVersion(result.equityCategory, dbInstance)?.versionTag : null)
+    || null
+  );
+  const resolvedInputSnapshot = result.inputSnapshot
+    ? {
+        ...result.inputSnapshot,
+        ...(resolvedPromptVersion && !result.inputSnapshot.promptVersion ? { promptVersion: resolvedPromptVersion } : {})
+      }
+    : null;
+
   const metadata = {
     ticker: cleanTicker,
     equityCategory: result.equityCategory,
     equityCategorySource: result.equityCategorySource,
+    ...(resolvedPromptVersion ? { promptVersion: resolvedPromptVersion } : {}),
     currentPrice: stockContext?.priceContext?.currentPrice || null,
     currency: stockContext?.currency || 'USD',
     verdict: cleanVerdict,
     verdictSummary: cleanSummary,
-    ...(result.inputSnapshot ? { inputSnapshot: result.inputSnapshot } : {}),
+    ...(resolvedInputSnapshot ? { inputSnapshot: resolvedInputSnapshot } : {}),
     ...(openrouterSummaryPre ? { openrouterUsage: openrouterSummaryPre } : {})
   };
 
@@ -134,9 +149,9 @@ function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result
     INSERT INTO ai_reports (
       user_id, portfolio_id, portfolio_name, report_type, report_title,
       ticker, equity_category, verdict, verdict_summary,
-      model, provider, prompt, content, metadata, created_at
+      model, provider, prompt, prompt_version, content, metadata, created_at
     )
-    VALUES (?, 'watchlist', ?, 'WATCHLIST_STOCK_ANALYSIS', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+    VALUES (?, 'watchlist', ?, 'WATCHLIST_STOCK_ANALYSIS', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
   `);
 
   const info = stmt.run(
@@ -150,6 +165,7 @@ function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result
     result.model || STOCK_ANALYSIS_MODEL,
     result.provider || 'gemini',
     result.prompt || '',
+    resolvedPromptVersion,
     result.message || '',
     JSON.stringify(metadata)
   );
@@ -180,6 +196,7 @@ function saveWatchlistStockReport({ dbInstance = getDb(), userId, ticker, result
     reportId: info.lastInsertRowid,
     verdict: cleanVerdict,
     verdictSummary: cleanSummary,
+    promptVersion: resolvedPromptVersion,
     metadata,
     openrouterUsage: finalOpenrouterUsage
   };
@@ -666,7 +683,7 @@ async function submitWatchlistBatchJob({
   const orRequests = [];
   for (const ticker of cleanTickers) {
     const ctx = await buildCtx(ticker);
-    const built = buildWatchlistStockAnalysisPrompt(ctx);
+    const built = buildWatchlistStockAnalysisPrompt(ctx, { dbInstance });
     const customId = `ft_${userId}_${Date.now()}_${ticker}`;
     const systemText = `Sei "FolioTrack AI Advisor", analista azionario istituzionale senior indipendente e rigorosamente neutrale (privo di bias rialzista). Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA (${built.equityCategory}) rispettando fedelmente disciplina Step 0 e Matrice Bear/Base/Bull. Nella tabella Bear/Base/Bull scrivi in Fair Value Stimato solo il singolo numero con valuta (senza ~, ≈ o note) e negli scarti negativi usa sempre e solo il meno ASCII "-" attaccato alla cifra (es. -30,05%, mai −).`;
     items.push({
@@ -675,6 +692,7 @@ async function submitWatchlistBatchJob({
       equityCategory: built.equityCategory,
       equityCategorySource: built.equityCategorySource,
       styleLabel: built.styleLabel,
+      promptVersion: built.promptVersion || null,
       currentPrice: ctx?.priceContext?.currentPrice || null,
       currency: ctx?.currency || 'USD',
       prompt: built.prompt,
@@ -862,6 +880,7 @@ async function pollPendingBatchJobs({
               equityCategory: item.equityCategory,
               equityCategorySource: item.equityCategorySource,
               styleLabel: item.styleLabel,
+              promptVersion: item.promptVersion || null,
               prompt: item.prompt,
               inputSnapshot: item.inputSnapshot || null,
               message: text
@@ -956,6 +975,7 @@ function getReservedStockBatchAnalyses(dbInstance = getDb(), userId, filters = {
         externalBatchId: job.external_batch_id || null,
         ticker: t,
         equity_category: cat,
+        prompt_version: item.promptVersion || (item.inputSnapshot && item.inputSnapshot.promptVersion) || (cat ? resolvePromptVersion(cat, dbInstance)?.versionTag : null) || null,
         model: job.model,
         provider: job.provider,
         status: job.status,
@@ -990,6 +1010,7 @@ function getReservedStockBatchAnalyses(dbInstance = getDb(), userId, filters = {
       scheduleId: s.id,
       ticker: t,
       equity_category: cat,
+      prompt_version: cat ? (resolvePromptVersion(cat, dbInstance)?.versionTag || null) : null,
       model: s.model,
       provider: s.provider,
       status: s.status,

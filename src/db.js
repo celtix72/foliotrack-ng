@@ -401,12 +401,21 @@ function createSchema(database) {
       equity_category TEXT DEFAULT NULL,
       verdict TEXT DEFAULT NULL,
       verdict_summary TEXT DEFAULT NULL,
+      prompt_version TEXT DEFAULT NULL,
       model TEXT NOT NULL,
       provider TEXT NOT NULL,
       prompt TEXT NOT NULL,
       content TEXT NOT NULL,
       metadata TEXT DEFAULT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS prompt_version_registry (
+      category TEXT PRIMARY KEY,
+      version_num INTEGER NOT NULL,
+      template_hash TEXT NOT NULL,
+      version_tag TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
 
     CREATE INDEX IF NOT EXISTS idx_ai_reports_user_created ON ai_reports(user_id, created_at DESC);
@@ -523,6 +532,22 @@ function createSchema(database) {
   // Safe migration checks for existing databases
   try {
     database.exec("ALTER TABLE assets ADD COLUMN dataSource TEXT DEFAULT 'YAHOO'");
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN lastSyncStatus TEXT DEFAULT 'OK'"); } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN lastSyncError TEXT DEFAULT NULL"); } catch {}
@@ -607,6 +632,22 @@ function createSchema(database) {
       CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_ticker ON dashboard_alerts(ticker);
       CREATE INDEX IF NOT EXISTS idx_analysis_watchlist_ticker ON analysis_watchlist(ticker);
     `);
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
 
   try { database.exec("ALTER TABLE analysis_watchlist ADD COLUMN alertType TEXT DEFAULT NULL"); } catch {}
@@ -645,6 +686,22 @@ function createSchema(database) {
         CREATE INDEX IF NOT EXISTS idx_dashboard_alerts_ticker ON dashboard_alerts(ticker);
         COMMIT;
       `);
+    }
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
     }
   } catch {}
 
@@ -688,6 +745,22 @@ function createSchema(database) {
       WHERE type IN ('DEPOSITO_VINCOLATO', 'BUONO_POSTALE', 'TFR', 'FONDO_PENSIONE', 'CASH')
         AND (riskCategory IS NULL OR riskCategory = 'MEDIUM');
     `);
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
 
   try { database.exec("ALTER TABLE assets ADD COLUMN industry TEXT DEFAULT NULL"); } catch {}
@@ -784,7 +857,23 @@ function createSchema(database) {
       for (const fr of fRows) {
         try { fundMap.set(String(fr.ticker || '').toUpperCase(), JSON.parse(fr.data)); } catch {}
       }
-    } catch {}
+      // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
+  } catch {}
 
     const clearNonEqStmt = database.prepare('UPDATE assets SET equityCategory = NULL WHERE id = ? AND equityCategory IS NOT NULL');
     const setAutoEqStmt = database.prepare("UPDATE assets SET equityCategory = ?, equityCategorySource = 'AUTO', industry = COALESCE(industry, ?) WHERE id = ?");
@@ -814,12 +903,40 @@ function createSchema(database) {
         database.prepare('UPDATE analysis_watchlist SET equityCategory = ?, manualOverride = 1 WHERE id = ?').run(a.equityCategory, wRow.id);
       }
     }
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
 
   try { database.exec("ALTER TABLE ai_reports ADD COLUMN ticker TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE ai_reports ADD COLUMN equity_category TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE ai_reports ADD COLUMN verdict TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE ai_reports ADD COLUMN verdict_summary TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE ai_reports ADD COLUMN prompt_version TEXT DEFAULT NULL"); } catch {}
+  try {
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS prompt_version_registry (
+        category TEXT PRIMARY KEY,
+        version_num INTEGER NOT NULL,
+        template_hash TEXT NOT NULL,
+        version_tag TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+      )
+    `);
+  } catch {}
   try { database.exec("CREATE INDEX IF NOT EXISTS idx_ai_reports_ticker ON ai_reports(ticker)"); } catch {}
   try { database.exec("CREATE INDEX IF NOT EXISTS idx_ai_reports_type_verdict ON ai_reports(report_type, verdict)"); } catch {}
 
@@ -882,6 +999,22 @@ function createSchema(database) {
         repairSchedStmt.run(explicit.verdict, r.id);
       }
     }
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
 
   // Recover any interrupted scheduled AI stock jobs after restart
@@ -893,6 +1026,22 @@ function createSchema(database) {
       SET status = 'PENDING', updated_at = datetime('now', 'localtime')
       WHERE status = 'RUNNING'
     `).run();
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
 
   seedCurrencies(database);
@@ -1154,12 +1303,44 @@ async function resetFinancialDatabase(options = {}) {
         DELETE FROM sqlite_sequence
         WHERE name IN ('transactions', 'portfolio_losses', 'portfolio_history', 'dividend_projections', 'portfolio_users', 'portfolios', 'assets', 'analysis_watchlist')
       `).run();
-    } catch {}
+      // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
+  } catch {}
 
     // Clean up portfolio pointers from settings
     try {
       database.prepare("DELETE FROM settings WHERE key IN ('default_portfolio_id', 'active_portfolio_id')").run();
-    } catch {}
+      // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
+  } catch {}
 
     database.pragma('foreign_keys = ON');
 
@@ -1181,15 +1362,63 @@ async function resetFinancialDatabase(options = {}) {
   try {
     const { clearCache } = require('./utils/viewRenderer');
     clearCache();
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
   try {
     const { invalidateIndicesCache } = require('./services/marketService');
     invalidateIndicesCache();
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
 
   // Compact database file
   try {
     database.exec('VACUUM');
+    // Sync prompt version registry and backfill prompt_version on historical WATCHLIST_STOCK_ANALYSIS reports
+    const { syncAllPromptVersions, formatPromptVersionTag } = require('./utils/watchlistAiPrompt');
+    syncAllPromptVersions(database);
+    const missingVerRows = database.prepare(`
+      SELECT id, equity_category, metadata
+      FROM ai_reports
+      WHERE report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND (prompt_version IS NULL OR TRIM(prompt_version) = '')
+    `).all();
+    const updPromptVerStmt = database.prepare('UPDATE ai_reports SET prompt_version = ? WHERE id = ?');
+    for (const r of missingVerRows) {
+      let meta = {};
+      try { if (r.metadata) meta = JSON.parse(r.metadata); } catch {}
+      const vTag = meta.promptVersion || meta.inputSnapshot?.promptVersion || formatPromptVersionTag(r.equity_category, 1);
+      updPromptVerStmt.run(vTag, r.id);
+    }
   } catch {}
 
   return {

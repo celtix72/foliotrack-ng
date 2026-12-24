@@ -1723,6 +1723,7 @@
       reservationType: 'LIVE',
       ticker,
       equity_category: item?.equityCategory || null,
+      prompt_version: cachedPromptObj?.promptVersion || resolvePromptVersionTag({ equity_category: item?.equityCategory }) || null,
       model: selectedLlm.model,
       provider: selectedLlm.provider,
       status: 'IN CORSO',
@@ -2906,6 +2907,8 @@
       </tr>
     `).join('');
 
+    const promptVerPill = renderPromptVersionPill(resolvePromptVersionTag(resItem), { small: true });
+
     return `
       <div class="stock-history-reserved-card w-full sm:w-auto sm:min-w-[210px] sm:max-w-[260px] rounded-xl border ${cardBorder} transition overflow-hidden cursor-pointer flex flex-col" data-reservation-id="${escapeHtml(resItem.reservationId)}" title="Analisi in corso / prenotata (${escapeHtml(batchRef)}) — clicca per i dettagli">
         <div class="px-2 py-1 ${hdrBg} border-b text-[10px] font-mono space-y-0.5">
@@ -2913,8 +2916,11 @@
             <span class="${hdrTxt} font-semibold whitespace-nowrap" title="${escapeHtml(fullDt)}">${escapeHtml(shortDt)}</span>
             <span class="live-progress-pct px-1.5 py-0.5 rounded ${badgeCls} text-[9px] font-extrabold leading-none whitespace-nowrap">${escapeHtml(shortStatus)}</span>
           </div>
-          <div class="text-[9px] ${llmTxt} font-bold truncate" title="${escapeHtml(resItem.model || '-')}">
-            🤖 ${escapeHtml(shortLlm)}
+          <div class="flex items-center justify-between gap-1">
+            <div class="text-[9px] ${llmTxt} font-bold truncate" title="${escapeHtml(resItem.model || '-')}">
+              🤖 ${escapeHtml(shortLlm)}
+            </div>
+            ${promptVerPill}
           </div>
         </div>
         <div class="stock-history-sensitivity-wrap w-full overflow-x-auto bg-white/70 dark:bg-[#111114]/80">
@@ -2957,6 +2963,7 @@
     const fullDt = formatReportDate(r.created_at);
     const shortLlm = formatCompactLlmName(r.model);
     const costBadgeHtml = getCompactOpenRouterCostBadge(r.openrouterUsage);
+    const promptVerPillHtml = renderPromptVersionPill(resolvePromptVersionTag(r), { small: true });
     const matrix = (r.sensitivityMatrix && Array.isArray(r.sensitivityMatrix.rows) && r.sensitivityMatrix.rows.length > 0)
       ? r.sensitivityMatrix
       : extractStockSensitivityScenarios(r.content);
@@ -2984,7 +2991,10 @@
             <div class="text-[9px] text-violet-700 dark:text-violet-300 font-bold truncate" title="${escapeHtml(r.model || '-')}">
               🤖 ${escapeHtml(shortLlm)}
             </div>
-            ${costBadgeHtml}
+            <div class="flex items-center gap-1 shrink-0">
+              ${promptVerPillHtml}
+              ${costBadgeHtml}
+            </div>
           </div>
         </div>
         ${matrixHtml}
@@ -3115,6 +3125,46 @@
     });
   }
 
+  const PROMPT_VERSION_CATEGORY_PREFIX = {
+    GROWTH: 'Growth',
+    VALUE: 'Value',
+    FINANCIAL_SERVICES: 'FinancialServices',
+    CICLICO: 'Ciclico',
+    DIFENSIVO: 'Difensivo',
+    GARP_QUALITY: 'GarpQuality'
+  };
+
+  function resolvePromptVersionTag(r) {
+    if (!r || typeof r !== 'object') return null;
+    if (r.prompt_version && String(r.prompt_version).trim()) return String(r.prompt_version).trim();
+    if (r.promptVersion && String(r.promptVersion).trim()) return String(r.promptVersion).trim();
+    if (r.inputSnapshot?.promptVersion && String(r.inputSnapshot.promptVersion).trim()) {
+      return String(r.inputSnapshot.promptVersion).trim();
+    }
+    if (r.metadata) {
+      try {
+        const meta = typeof r.metadata === 'string' ? JSON.parse(r.metadata) : r.metadata;
+        const pv = meta?.promptVersion || meta?.inputSnapshot?.promptVersion;
+        if (pv && String(pv).trim()) return String(pv).trim();
+      } catch {}
+    }
+    const cat = String(r.equity_category || r.equityCategory || '').trim().toUpperCase();
+    if (cat && PROMPT_VERSION_CATEGORY_PREFIX[cat]) {
+      return `${PROMPT_VERSION_CATEGORY_PREFIX[cat]}_v1`;
+    }
+    return null;
+  }
+
+  function renderPromptVersionPill(versionTag, { print = false, small = false } = {}) {
+    const tag = String(versionTag || '').trim();
+    if (!tag) return '';
+    if (print) {
+      return `<span style="display:inline-block;padding:${small ? '1px 5px' : '2px 7px'};border-radius:999px;background:#f5f3ff;border:1px solid #c4b5fd;color:#5b21b6;font-size:${small ? '9px' : '10px'};font-weight:700;font-family:monospace;white-space:nowrap;">🏷️ ${escapeHtml(tag)}</span>`;
+    }
+    const sizeCls = small ? 'px-1.5 py-0.5 text-[8.5px]' : 'px-2 py-0.5 text-[10px]';
+    return `<span class="inline-flex items-center ${sizeCls} rounded-full font-mono font-bold bg-violet-100 text-violet-800 dark:bg-violet-950/50 dark:text-violet-300 border border-violet-500/25 whitespace-nowrap leading-none" title="Versione Prompt Analisi Asset">🏷️ ${escapeHtml(tag)}</span>`;
+  }
+
   function resolvePdfDataSourceTag(r, snap = null) {
     let resolvedSnap = snap || r?.inputSnapshot || null;
     if (!resolvedSnap && r?.metadata) {
@@ -3170,12 +3220,14 @@
       const bull = findRow('BULL');
       const fmtCell = (row) => row ? `${escapeHtml(row.fairValue || '-')} (${escapeHtml(formatCompactDelta(row.delta))})` : '-';
       const llmLabel = `${r.model || '-'}${r.provider ? ` (${r.provider})` : ''}`;
+      const promptVerPill = renderPromptVersionPill(resolvePromptVersionTag(r), { print: true, small: true });
 
       return `
         <tr>
           <td style="padding:5px 6px;border:1px solid #d1d5db;text-align:center;">#${idx + 1}</td>
           <td style="padding:5px 6px;border:1px solid #d1d5db;white-space:nowrap;">${escapeHtml(formatReportDate(r.created_at))}</td>
           <td style="padding:5px 6px;border:1px solid #d1d5db;">${escapeHtml(llmLabel)}</td>
+          <td style="padding:5px 6px;border:1px solid #d1d5db;white-space:nowrap;">${promptVerPill || '-'}</td>
           <td style="padding:5px 6px;border:1px solid #d1d5db;font-weight:700;">${escapeHtml(r.verdict || '-')}</td>
           <td style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">${fmtCell(bear)}</td>
           <td style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">${fmtCell(base)}</td>
@@ -3188,6 +3240,7 @@
       const dtFull = formatReportDate(r.created_at);
       const llmFull = `${r.model || '-'}${r.provider ? ` (${r.provider})` : ''}`;
       const srcTag = resolvePdfDataSourceTag(r);
+      const secPromptPill = renderPromptVersionPill(resolvePromptVersionTag(r), { print: true });
       const pageBreakStyle = idx > 0 ? 'page-break-before: always; break-before: page; padding-top: 4px;' : 'margin-top: 16px;';
       return `
         <article class="asset-pdf-analysis-section" style="${pageBreakStyle}">
@@ -3200,6 +3253,7 @@
               <span><strong>Data / Ora:</strong> ${escapeHtml(dtFull)}</span>
               <span><strong>LLM utilizzato:</strong> ${escapeHtml(llmFull)}</span>
               ${r.equity_category ? `<span><strong>Categoria:</strong> ${escapeHtml(r.equity_category)}</span>` : ''}
+              ${secPromptPill}
               ${srcTag.pillHtml}
             </div>
           </div>
@@ -3231,6 +3285,7 @@
                 <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:center;">#</th>
                 <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:left;">Data / Ora</th>
                 <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:left;">LLM utilizzato</th>
+                <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:left;">Prompt</th>
                 <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:left;">Rating</th>
                 <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">Bear ↓</th>
                 <th style="padding:5px 6px;border:1px solid #d1d5db;text-align:right;">Base =</th>
@@ -3425,6 +3480,8 @@
       }
     }
     const sourceBadgeInfo = resolvePdfDataSourceTag(r, snap);
+    const promptVerTag = resolvePromptVersionTag(r);
+    const promptVerPillHtml = promptVerTag ? renderPromptVersionPill(promptVerTag, { print: true }) : '';
 
     const orU = r.openrouterUsage;
     const openrouterHtml = orU ? `
@@ -3483,7 +3540,7 @@
 
       <section style="margin-bottom:18px;page-break-before:always;break-before:page;">
         <h2 style="font-size:13px;font-weight:800;text-transform:uppercase;margin:0 0 6px 0;color:#0f172a;border-bottom:1.5px solid #cbd5e1;padding-bottom:4px;">
-          2. Prompt IA Completo Inviato al Modello
+          2. Prompt IA Completo Inviato al Modello ${promptVerPillHtml}
         </h2>
         <pre style="white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:9px;line-height:1.42;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:10px;color:#0f172a;margin:0;">${escapeHtml(r.prompt || 'Prompt non archiviato per questo report.')}</pre>
       </section>
@@ -3509,6 +3566,7 @@
             <span><strong>Rating:</strong> ${escapeHtml(r.verdict || '-')}</span>
             <span><strong>Data Analisi:</strong> ${escapeHtml(reportDt)}</span>
             <span><strong>LLM:</strong> ${escapeHtml(llmLabel)}</span>
+            ${promptVerPillHtml}
             ${sourceBadgeInfo.pillHtml}
           </div>
           ${openrouterHtml}
@@ -3594,22 +3652,26 @@
     const portEl = document.getElementById('viewerReportPortfolio');
     const typeEl = document.getElementById('viewerReportTypeBadge');
     const verdictEl = document.getElementById('viewerReportVerdictBadge');
+    const promptVerBadgeEl = document.getElementById('viewerReportPromptVersionBadge');
     const promptEl = document.getElementById('viewerReportPrompt');
     const contentEl = document.getElementById('viewerReportContent');
 
     const dtText = formatReportDate(resItem.created_at || resItem.scheduled_for);
+    const promptVerTag = resolvePromptVersionTag(resItem);
     if (titleEl) titleEl.textContent = `Analisi Batch Prenotata — ${resItem.ticker}`;
     if (dateEl) dateEl.textContent = dtText;
     if (modelEl) modelEl.textContent = `${resItem.model || '-'} (${resItem.provider || 'openrouter'})`;
     if (portEl) portEl.textContent = `Watchlist (${resItem.ticker})`;
     if (typeEl) typeEl.innerHTML = '<span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-500/20">📦 Batch Asincrona</span>';
     if (verdictEl) verdictEl.innerHTML = `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-500/30">⏳ ${escapeHtml(resItem.status || 'SUBMITTED')}</span>`;
+    if (promptVerBadgeEl) promptVerBadgeEl.innerHTML = promptVerTag ? renderPromptVersionPill(promptVerTag) : '';
     if (promptEl) promptEl.textContent = resItem.prompt || 'Prompt preparato automaticamente al momento dell\'accodamento.';
 
     const mdDetail = [
       `### Prenotazione Analisi Batch in Corso`,
       ``,
       `- **Titolo:** ${resItem.ticker}${resItem.equity_category ? ` (${resItem.equity_category})` : ''}`,
+      promptVerTag ? `- **Versione Prompt:** \`${promptVerTag}\`` : null,
       `- **Stato Batch:** \`${resItem.status || 'SUBMITTED'}\``,
       `- **Modello LLM:** \`${resItem.model || '-'}\` (${resItem.provider || '-'})`,
       `- **Richiesta il:** ${dtText}`,
@@ -4253,6 +4315,7 @@
       const portEl = document.getElementById('viewerReportPortfolio');
       const typeEl = document.getElementById('viewerReportTypeBadge');
       const verdictEl = document.getElementById('viewerReportVerdictBadge');
+      const promptVerBadgeEl = document.getElementById('viewerReportPromptVersionBadge');
       const promptEl = document.getElementById('viewerReportPrompt');
       const contentEl = document.getElementById('viewerReportContent');
 
@@ -4262,6 +4325,10 @@
       if (portEl) portEl.textContent = r.portfolio_name || 'Tutti i portafogli';
       if (typeEl) typeEl.innerHTML = getReportTypeBadge(r.report_type, r.report_title);
       if (verdictEl) verdictEl.innerHTML = getVerdictBadge(r.verdict);
+      if (promptVerBadgeEl) {
+        const pvTag = resolvePromptVersionTag(r);
+        promptVerBadgeEl.innerHTML = pvTag ? renderPromptVersionPill(pvTag) : '';
+      }
       renderViewerOpenRouterTelemetry(r);
       if (promptEl) promptEl.textContent = r.prompt || '';
       if (contentEl) contentEl.innerHTML = renderMarkdown(r.content || '');
@@ -4664,6 +4731,10 @@
     exportAssetAnalysesToPdf,
     buildSingleReportCompletePdfHtml,
     exportSingleStockReportPdf,
+    resolvePromptVersionTag,
+    renderPromptVersionPill,
+    renderCompletedStockTableCard,
+    renderReservedBatchTableCard,
     recallStockAnalysisIntoChat,
     fetchAiReports,
     loadSavedReportsCount,
