@@ -9,6 +9,7 @@
 
 const crypto = require('crypto');
 const { isEquityAssetType, resolveEffectiveEquityCategory } = require('./equityStyle');
+const { calculateHoldingsAndMetrics, getCurrencyRate } = require('./finance');
 
 const PROMPT_VERSION_PREFIX = {
   GROWTH: 'Growth',
@@ -545,6 +546,143 @@ function findQuoteOnOrBefore(quotes, targetDateStr) {
 }
 
 /**
+ * Formats user position state into `{ status, detail }` for prompts without ever exposing
+ * share quantity or total portfolio monetary value (privacy safeguard).
+ */
+function formatPositionContext({
+  currentPrice,
+  currency = 'USD',
+  quantity = null,
+  avgCost = null,
+  portfolioWeightPct = null
+} = {}) {
+  const qtyNum = Number(quantity);
+  if (!quantity || !isFinite(qtyNum) || qtyNum <= 0) {
+    return { status: 'NON DETENUTO', detail: 'Solo in osservazione' };
+  }
+
+  const curUpper = String(currency || 'USD').trim().toUpperCase();
+  const sym = curUpper === 'USD' ? '$' : (curUpper === 'EUR' ? '€' : curUpper);
+  const parts = [];
+  const avgNum = Number(avgCost);
+  const pxNum = Number(currentPrice);
+
+  if (avgCost !== null && avgCost !== undefined && isFinite(avgNum) && avgNum > 0) {
+    parts.push(`PMC: ${sym} ${fmtNum(avgNum, 2)}`);
+    if (currentPrice !== null && currentPrice !== undefined && isFinite(pxNum) && pxNum > 0) {
+      const pnlPct = ((pxNum / avgNum) - 1.0) * 100.0;
+      parts.push(`P&L Latente: ${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%`);
+    }
+  } else {
+    parts.push('PMC: N/D');
+  }
+
+  if (portfolioWeightPct !== null && portfolioWeightPct !== undefined && isFinite(Number(portfolioWeightPct))) {
+    parts.push(`Peso Portafoglio: ${Number(portfolioWeightPct).toFixed(1)}%`);
+  }
+
+  return { status: 'IN PORTAFOGLIO', detail: parts.join(' | ') };
+}
+
+/**
+ * Computes aggregated user position status (held flag, native weighted PMC, portfolio weight %)
+ * across accessible portfolios included in totals, never returning share count or absolute EUR value.
+ */
+function resolveUserPositionForTicker(dbInstance, ticker, userId = null) {
+  const cleanTicker = String(ticker || '').trim().toUpperCase();
+  if (!dbInstance || !cleanTicker) {
+    return { isHeld: false, avgCost: null, portfolioWeightPct: null };
+  }
+
+  try {
+    let portfolios = [];
+    let isAdmin = false;
+    if (userId !== null && userId !== undefined) {
+      try {
+        const uRow = dbInstance.prepare('SELECT role FROM users WHERE id = ?').get(userId);
+        isAdmin = uRow && uRow.role === 'admin';
+      } catch {}
+    } else {
+      isAdmin = true;
+    }
+
+    if (isAdmin) {
+      portfolios = dbInstance.prepare('SELECT * FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL) ORDER BY id ASC').all();
+    } else {
+      portfolios = dbInstance.prepare(`
+        SELECT p.* FROM portfolios p
+        JOIN portfolio_users pu ON p.id = pu.portfolio_id
+        WHERE pu.user_id = ? AND (p.include_in_totals = 1 OR p.include_in_totals IS NULL)
+        ORDER BY p.id ASC
+      `).all(userId);
+    }
+
+    if (!portfolios.length) {
+      return { isHeld: false, avgCost: null, portfolioWeightPct: null };
+    }
+
+    const assetsRows = dbInstance.prepare('SELECT * FROM assets').all();
+    const assetsMap = {};
+    for (const a of assetsRows) {
+      assetsMap[String(a.ticker || '').trim().toUpperCase()] = a;
+    }
+
+    const currencyRatesMap = {};
+    try {
+      const rateRows = dbInstance.prepare('SELECT pair, rate FROM currency_rates').all();
+      for (const r of rateRows) currencyRatesMap[r.pair] = Number(r.rate);
+    } catch {}
+
+    let grandTotalEur = 0;
+    let totalQty = 0;
+    let weightedPmcSum = 0;
+    let pmcQtyWeight = 0;
+    let tickerMarketValueEur = 0;
+
+    for (const p of portfolios) {
+      const txs = dbInstance.prepare('SELECT * FROM transactions WHERE portfolioId = ? ORDER BY date ASC, id ASC').all(p.id);
+      const hasInitialDepositTx = txs.some(t => t.type === 'DEPOSIT' && t.notes === 'Deposito iniziale');
+      const startingCash = hasInitialDepositTx ? 0.0 : (Number(p.initialCash) || 0.0);
+      const pCurr = String(p.currency || 'EUR').toUpperCase();
+      const fxToEur = getCurrencyRate(pCurr, 'EUR', currencyRatesMap);
+
+      const metrics = calculateHoldingsAndMetrics(
+        txs,
+        assetsMap,
+        startingCash,
+        p.costBasisMethod || 'WAC',
+        pCurr,
+        currencyRatesMap
+      );
+      grandTotalEur += (Number(metrics?.totalValue) || 0) * fxToEur;
+
+      for (const h of (metrics?.holdings || [])) {
+        if (String(h.ticker || '').trim().toUpperCase() !== cleanTicker) continue;
+        const qty = Number(h.quantity) || 0;
+        if (qty <= 1e-6) continue;
+        totalQty += qty;
+        const pmcNat = Number(h.pmcNative ?? h.pmc);
+        if (isFinite(pmcNat) && pmcNat > 0) {
+          weightedPmcSum += qty * pmcNat;
+          pmcQtyWeight += qty;
+        }
+        tickerMarketValueEur += (Number(h.marketValue ?? h.currentValue) || 0) * fxToEur;
+      }
+    }
+
+    if (totalQty <= 1e-6) {
+      return { isHeld: false, avgCost: null, portfolioWeightPct: null };
+    }
+
+    const avgCost = pmcQtyWeight > 0 ? Number((weightedPmcSum / pmcQtyWeight).toFixed(4)) : null;
+    const portfolioWeightPct = grandTotalEur > 0 ? Number(((tickerMarketValueEur / grandTotalEur) * 100).toFixed(2)) : null;
+    return { isHeld: true, avgCost, portfolioWeightPct };
+  } catch {
+    return { isHeld: false, avgCost: null, portfolioWeightPct: null };
+  }
+}
+
+/**
  * Compiles comprehensive stock context (fundamentals, multi-year history, quarterly performance, live price).
  */
 async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, marketService, secEdgarService = null, userId = null, skipLive = false }) {
@@ -889,6 +1027,7 @@ async function buildWatchlistStockContext({ dbInstance, ticker, yahooFinance, ma
     fundamentalsSource,
     asset,
     watchlist: watchRow || null,
+    position: resolveUserPositionForTicker(dbInstance, cleanTicker, userId),
     fundamentals: f,
     priceContext,
     historicalPeriods,
@@ -965,6 +1104,18 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
   const takeProfitStr = (w && w.takeProfit) ? `${sym} ${fmtNum(w.takeProfit)}` : 'N/D';
   const alertStr = (w && w.alertType && w.alertPrice) ? `${w.alertType} @ ${sym} ${fmtNum(w.alertPrice)}` : 'Nessuno';
   const watchlistNotesLine = (w && w.notes) ? `\n- Note Tesi Utente: "${w.notes}"` : '';
+
+  const posObj = ctx?.position || {};
+  const posHeldQty = posObj.isHeld ? 1 : (Number(ctx?.quantity) > 0 ? Number(ctx.quantity) : 0);
+  const posFormatted = formatPositionContext({
+    currentPrice: pc.currentPrice,
+    currency: cur,
+    quantity: posHeldQty,
+    avgCost: posObj.avgCost ?? ctx?.avgCost ?? null,
+    portfolioWeightPct: posObj.portfolioWeightPct ?? ctx?.portfolioWeightPct ?? null
+  });
+  const positionStatus = posFormatted.status;
+  const positionDetail = posFormatted.detail;
 
   const evFcfRatio = hasCurrencyMismatch
     ? `N/A (valuta mista ${cur}/${effectiveAcctCur})`
@@ -1185,6 +1336,8 @@ function buildPromptSnapshotMetrics(ctx, { f, pc, qp, cur, acctCur, acctSym, has
     takeProfitStr,
     alertStr,
     watchlistNotesLine,
+    positionStatus,
+    positionDetail,
     evFcfRatio,
     pFcfRatio,
     fcfYieldStr,
@@ -1229,102 +1382,131 @@ function buildSensitivityTableFormatNote(sym) {
   return `*(Regola tabella: mantieni esattamente le 5 colonne (\`Scenario\`, \`Assunzioni Chiave\`, \`Multiplo Target\`, \`Fair Value Stimato\`, \`Scarto vs ...\`) e i nomi \`Bear Case\`, \`Base Case\`, \`Bull Case\`; nella colonna \`Fair Value Stimato\` scrivi esclusivamente il singolo valore numerico con valuta (es. \`${sym} 149,00\`), spostando eventuali calcoli o note sotto la tabella ed evitando \`~\`, \`≈\`, parentesi o formule; in \`Scarto\` usa SEMPRE e SOLO il meno ASCII \`-\` per i negativi es. \`-30,05%\` e \`+\` per i positivi es. \`+9,89%\`, MAI \`−\`, \`–\`, \`~\`, \`≈\` o parentesi.)*`;
 }
 
-const SECTION_5_VERDICT_BLOCKS = {
-  GROWTH: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+/**
+ * Builds the Anti-Anchoring & Position-Status Discipline rule added across all prompt templates.
+ */
+function buildRule6PositionAntiAnchoring(ruleNum = 6, positionStatus = 'NON DETENUTO') {
+  return `${ruleNum}. **Indipendenza dal PMC & Coerenza sullo Stato Posizione:**
+   Il Fair Value, la Matrice di Sensibilità e il Giudizio sul Prezzo devono dipendere **esclusivamente dai fondamentali e dal prezzo odierno**, mai dal Prezzo Medio di Carico (PMC): vieta qualsiasi logica di *"attesa del pareggio"* o *"mediazione al ribasso solo per abbassare il PMC"*.
+   Usa \`${positionStatus}\`, P&L latente e peso in portafoglio **solo nelle Sezioni 4 e 5** per:
+   - Distinguere con precisione \`HOLD\` (solo se **\`IN PORTAFOGLIO\`**) da \`WATCHLIST\` (solo se **\`NON DETENUTO\`**).
+   - Calibrare la gestione operativa (dimensione dell'eventuale incremento rispetto al peso attuale, trailing stop / presa di profitto parziale se in forte guadagno, revisione tesi / riduzione esposizione se in perdita con fondamentali deteriorati).`;
+}
+
+/**
+ * Builds Section 5 Verdetto Finale & Sintesi Operativa for each style, enforcing HOLD/WATCHLIST separation by position status.
+ */
+function buildSection5VerdictBlock(category = 'VALUE', positionStatus = 'NON DETENUTO') {
+  const cat = String(category || 'VALUE').trim().toUpperCase();
+  const statusTag = String(positionStatus || 'NON DETENUTO').trim().toUpperCase();
+  const holdRule = `* **HOLD *(applicabile solo se \`IN PORTAFOGLIO\`)*:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda sana, oppure titolo già detenuto con sconto moderato/red flag da monitorare ma non tali da imporre la vendita.`;
+  const watchlistRule = `* **WATCHLIST *(applicabile solo se \`NON DETENUTO\`)*:** Titolo non idoneo a un nuovo ingresso oggi per prezzo equo (\`-10% / +10%\`), sopravvalutazione moderata nella fascia cuscinetto, oppure per red flag fondamentali / anomalie contabili ancora irrisolte.`;
+  const tailLines = (extraPriceNote = '', tacticTail = `coerente con \`${statusTag}\`, peso in portafoglio, SMA valide e livelli Watchlist.`) => `- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)**${extraPriceNote ? `, ${extraPriceNote}` : ' e il rapporto di **Asimmetria Bull/Bear**.'}
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
+- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | INCREMENTO GRADUALE | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | ALLEGGERIMENTO / CHIUSURA | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico ${tacticTail}`;
+
+  if (cat === 'GROWTH') {
+    return `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
 *Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
 
 * **Rubrica Obbligatoria di Rating Fondamentale — Stile GROWTH (separata dal timing tecnico):**
   * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, crescita organica robusta, traiettoria margini/unit economics sana (o percorso credibile a FCF positivo), bilancio solido e diluizione SBC contenuta.
   * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, motore di crescita intatto, margini stabili o in espansione e cassa/runway adeguati. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
   * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag Growth concreti** (decelerazione organica, margini in compressione, FCF negativo/distorto da verificare, leva elevata o rischio diluizione SBC).
-  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda con crescita e margini sani, senza asimmetria sufficiente per nuovi ingressi.
-  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per: (a) **sopravvalutazione moderata** (Upside Base tra \`-15%\` e \`-10%\`, fascia cuscinetto per titoli Growth/IPO ad alta dispersione valutativa), oppure (b) prezzo equo/scontato ma con **anomalie contabili gravi irrisolte**, cash burn non sostenibile o scarsa visibilità su margini/diluizione.
+  ${holdRule}
+  ${watchlistRule}
   * **SELL:** Upside Base \`< -15%\` (**Sopravvalutazione marcata** con Asimmetria \`< 1.0x\`) oppure deterioramento strutturale confermato (brusca decelerazione organica, insostenibilità dei margini, cash burn critico o diluizione SBC distruttiva).
   * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
 
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
-- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con le sole SMA statisticamente valide e i livelli Watchlist.`,
+${tailLines('', `coerente con \`${statusTag}\`, peso in portafoglio, le sole SMA statisticamente valide e livelli Watchlist.`)}`;
+  }
 
-  CICLICO: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+  if (cat === 'CICLICO') {
+    return `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
 *Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
 
 * **Rubrica Obbligatoria di Rating Fondamentale — Stile CICLICO (separata dal timing tecnico):**
   * **STRONG BUY:** Upside Base mid-cycle \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, ingresso in fase di *trough* / inizio ripresa con bilancio solido (PFN industriale gestibile) e assenza di rischio picco ciclico.
   * **BUY:** Upside Base mid-cycle tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, posizione di ciclo favorevole (non su utili di picco), leva finanziaria sostenibile e cassa operativa sotto controllo. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
   * **ACCUMULATE:** Upside Base mid-cycle tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag ciclici concreti** (leva operativa inversa ancora in atto, PFN industriale elevata, margini/volumi non ancora stabilizzati o visibilità bassa sul recupero).
-  * **HOLD:** Upside Base mid-cycle tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda finanziariamente solida, in fase centrale del ciclo senza sconto sufficiente per nuovi acquisti.
-  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per: (a) **sopravvalutazione moderata** (Upside Base tra \`-15%\` e \`-10%\`, fascia cuscinetto per la forte sensibilità dei titoli ciclici a margini e leva), oppure (b) prezzo apparentemente basso ma con **rischio picco ciclico (trappola del P/E invertito)**, cash burn operativo, debito/cassa da riconciliare o turnaround non confermato.
+  ${holdRule}
+  ${watchlistRule}
   * **SELL:** Upside Base mid-cycle \`< -15%\` (**Sopravvalutazione marcata** con Asimmetria \`< 1.0x\`) oppure combinazione critica di **picco ciclico con multipli estesi**, leva operativa inversa severa, cash burn non sostenibile o rischio diluizione/aumento di capitale.
   * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot (es. DIO/inventari) risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
 
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
-- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200 e livelli Watchlist.`,
+${tailLines()}`;
+  }
 
-  GARP_QUALITY: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+  if (cat === 'GARP_QUALITY') {
+    return `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
 *Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto (integrando l'IRR implicito a 5 anni della Sezione 3).*
 
 * **Rubrica Obbligatoria di Rating Fondamentale — Stile GARP / QUALITY (separata dal timing tecnico):**
   * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\` (con IRR atteso a 5 anni molto attraente), moat intatto, ROIC nettamente sopra il costo del capitale, alta FCF Conversion e assenza di rischio *Nifty Fifty*.
   * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, qualità del compounding confermata (moat solido, ROIC/margini resilienti, FCF Conversion sana). *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia compensato dall'upside Base/Bull; allo stesso modo, un pullback sotto SMA 50/200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
   * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag Quality concreti** (FCF Conversion temporaneamente compressa da CapEx elevato, calo margini trimestrali, leva in aumento o ritorno del CapEx incrementale ancora da dimostrare).
-  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su compounder di alta qualità con IRR base adeguato, senza sconto sufficiente per inseguire il prezzo.
-  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per: (a) **sopravvalutazione moderata** (Upside Base tra \`-12%\` e \`-10%\`, fascia cuscinetto per quality compounder a premio), oppure (b) prezzo equo/scontato ma con segnali di **erosione del moat, calo strutturale del ROIC, FCF Conversion compressa senza visibilità** o anomalie contabili irrisolte.
+  ${holdRule}
+  ${watchlistRule}
   * **SELL:** Upside Base \`< -12%\` (**Rischio Nifty Fifty / multiplo tirato** con Asimmetria \`< 1.0x\` e IRR compresso) oppure deterioramento strutturale confermato del moat, del ROIC o della qualità degli utili.
   * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
 
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)**, il rapporto di **Asimmetria Bull/Bear** e l'**IRR Base a 5 anni**.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
-- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200 (evitando ingressi su estensioni paraboliche) e livelli Watchlist.`,
+${tailLines('il rapporto di **Asimmetria Bull/Bear** e l\'**IRR Base a 5 anni**.', `coerente con \`${statusTag}\`, peso in portafoglio, SMA valide (evitando ingressi su estensioni paraboliche) e livelli Watchlist.`)}`;
+  }
 
-  VALUE: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
-*Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
-
-* **Rubrica Obbligatoria di Rating Fondamentale — Stile VALUE Corporate (separata dal timing tecnico):**
-  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, bilancio solido, generazione di FCF robusta e rischio Value Trap basso.
-  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, fondamentali e generazione di Free Cash Flow sani (dividendo e debito ben coperti anche in stress). *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
-  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag Value concreti** (margini in contrazione, FCF negativo/incerto, leva elevata o dividendo non coperto dal FCF).
-  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda finanziariamente sana, senza catalizzatori immediati né sconto sufficiente per nuovi acquisti.
-  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro su titolo non detenuto oppure per **rischio Value Trap, erosione strutturale, dividendo non coperto da FCF** o anomalie contabili gravi ancora irrisolte.
-  * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato** con Asimmetria \`< 1.0x\`) oppure deterioramento strutturale confermato (Value Trap conclamata o insostenibilità di debito e flussi di cassa).
-  * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
-
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
-- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200 e livelli Watchlist.`,
-
-  FINANCIAL_SERVICES: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+  if (cat === 'FINANCIAL_SERVICES') {
+    return `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
 *Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
 
 * **Rubrica Obbligatoria di Rating Fondamentale — Stile FINANCIAL SERVICES (separata dal timing tecnico):**
   * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, forte sconto su \`P/B\` rispetto al \`ROE/RoTE\` normalizzato, solidità patrimoniale elevata e basso rischio di deterioramento credito/tassi.
   * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, \`ROE/RoTE\` sostenibile superiore al costo dell'equity (\`Ke\`), remunerazione (dividendo/buyback) ben coperta dagli utili normalizzati e profilo di rischio bilanciato. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
   * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag finanziari concreti** (rischio picco ciclo tassi sul NII, segnali di normalizzazione/salita del Costo del Rischio o NPL, payout tirato o visibilità limitata sul capitale regolamentare).
-  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su istituto redditizio e ben capitalizzato, dove il \`P/B\` prezza già il \`ROE\` mid-cycle e la cedola remunera l'attesa.
-  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro oppure per **picco ciclo tassi (NII), deterioramento del credito (CoR/NPL), buffer CET1/capitale insufficiente** o anomalie contabili/di payout ancora irrisolte.
+  ${holdRule}
+  ${watchlistRule}
   * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato** rispetto al \`P/B\` giustificato dal \`ROE\` mid-cycle, con Asimmetria \`< 1.0x\`) oppure deterioramento strutturale confermato della qualità dell'attivo, del capitale regolamentare o della sostenibilità del dividendo.
   * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché KPI regolamentari (es. CET1, Cost/Income, NPL, CoR) risultano \`N/D\` nello snapshot, se gli indicatori di redditività e bilancio disponibili sono sani; elenca sempre tali verifiche nella Sezione 6.
 
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
-- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200, calendario stacco cedola e livelli Watchlist.`,
+${tailLines('', `coerente con \`${statusTag}\`, peso in portafoglio, SMA valide, calendario stacco cedola e livelli Watchlist.`)}`;
+  }
 
-  DIFENSIVO: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+  if (cat === 'DIFENSIVO') {
+    return `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
 *Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
 
 * **Rubrica Obbligatoria di Rating Fondamentale — Stile DIFENSIVO (separata dal timing tecnico):**
   * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, forte visibilità di ricavi/utili, bilancio solido e dividendo ampiamente coperto dal FCF (nessun rischio *Dividend Trap* o *bond-proxy* tirato).
   * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, flussi di cassa stabili, dividendo sostenibile su FCF e leva finanziaria gestibile anche in scenario di tassi alti. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
   * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag difensivi concreti** (payout su FCF tirato, leva elevata sensibile ai tassi, pressione regolatoria/tariffaria o scadenze brevettuali/volumi in lieve calo).
-  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su titolo difensivo solido, dove il rendimento da dividendo e la bassa volatilità giustificano il mantenimento senza margine per nuovi ingressi.
-  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro oppure per **rischio bond-proxy (sensibilità ai tassi), Dividend Trap finanziata a debito, pressione regolatoria/brevetti** o anomalie contabili gravi ancora irrisolte.
+  ${holdRule}
+  ${watchlistRule}
   * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato** con Asimmetria \`< 1.0x\`, tipico di multipli *bond-proxy* eccessivi) oppure deterioramento strutturale confermato (taglio dividendo probabile, perdita brevetti/concessioni non compensata o leva insostenibile).
   * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
 
-- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
-- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
-- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200, stacco cedola e livelli Watchlist.`
+${tailLines('', `coerente con \`${statusTag}\`, peso in portafoglio, SMA valide, stacco cedola e livelli Watchlist.`)}`;
+  }
+
+  return `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+*Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
+
+* **Rubrica Obbligatoria di Rating Fondamentale — Stile VALUE Corporate (separata dal timing tecnico):**
+  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, bilancio solido, generazione di FCF robusta e rischio Value Trap basso.
+  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, fondamentali e generazione di Free Cash Flow sani (dividendo e debito ben coperti anche in stress). *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
+  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag Value concreti** (margini in contrazione, FCF negativo/incerto, leva elevata o dividendo non coperto dal FCF).
+  ${holdRule}
+  ${watchlistRule}
+  * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato** con Asimmetria \`< 1.0x\`) oppure deterioramento strutturale confermato (Value Trap conclamata o insostenibilità di debito e flussi di cassa).
+  * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
+
+${tailLines()}`;
+}
+
+const SECTION_5_VERDICT_BLOCKS = {
+  GROWTH: buildSection5VerdictBlock('GROWTH', 'NON DETENUTO'),
+  CICLICO: buildSection5VerdictBlock('CICLICO', 'NON DETENUTO'),
+  GARP_QUALITY: buildSection5VerdictBlock('GARP_QUALITY', 'NON DETENUTO'),
+  VALUE: buildSection5VerdictBlock('VALUE', 'NON DETENUTO'),
+  FINANCIAL_SERVICES: buildSection5VerdictBlock('FINANCIAL_SERVICES', 'NON DETENUTO'),
+  DIFENSIVO: buildSection5VerdictBlock('DIFENSIVO', 'NON DETENUTO')
 };
 
 const SECTION_5_VERDICT_BLOCK = SECTION_5_VERDICT_BLOCKS.VALUE;
@@ -1351,6 +1533,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GR
 - Storico Disponibile in DB: **${ctx.quotesCount} sedute**
 - Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+- Stato Posizione Utente: **${s.positionStatus}** (${s.positionDetail})
 
 #### 2. FONDAMENTALI & CONSENSO
 - Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}${s.edgarProvenanceLine}
@@ -1402,6 +1585,8 @@ ${s.annualSeriesTable}
 5. **Divieto di Allucinazione (Verifiche su ${s.filingRef.docFull}):**
    Calcola metriche come la **Rule of 40** (Crescita Ricavi YoY % + FCF Margin %) solo se gli input sono presenti o derivabili dai dati forniti. Per voci non incluse nello snapshot (impegni off-balance-sheet, data center/supply commitments, diluizione da SBC, concentrazione clienti, guidance margini), **non inventare cifre**: elencale come **verifiche critiche** rimandando ai documenti della giurisdizione (\`Relazione Finanziaria\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer extra-UE/ADR; \`Form 10-Q / 10-K\` per US).
 
+${buildRule6PositionAntiAnchoring(6, s.positionStatus)}
+
 ---
 
 ### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
@@ -1427,9 +1612,9 @@ ${buildSensitivityTableFormatNote(sym)}
 
 #### 4. Contesto Tecnico & Operatività Watchlist
 - Posizionamento rispetto alle sole medie mobili statisticamente valide (evitando ingressi all-in in downtrend o su estensioni paraboliche; valuta ingressi a tranche/PAC o attesa di conferma).
-- Coerenza operativa dei livelli Watchlist impostati (Stop Loss, Take Profit, Alert) rispetto al profilo di volatilità e agli scenari della matrice.
+- Coerenza operativa dei livelli Watchlist impostati (Stop Loss, Take Profit, Alert) rispetto al profilo di volatilità e agli scenari della matrice. Calibra la gestione operativa sullo stato **${s.positionStatus}** (evitando di suggerire 'nuove aperture' se già detenuto o 'mantenimenti' se non detenuto).
 
-${SECTION_5_VERDICT_BLOCKS.GROWTH}
+${buildSection5VerdictBlock('GROWTH', s.positionStatus)}
 
 #### 6. Verifiche Critiche (${s.filingRef.docShort}) & Disclaimer
 - Elenca **3-4 verifiche puntuali** indispensabili prima di allocare capitale (es. capex/lease commitments, breakdown SBC, concentrazione clienti, guidance margini).
@@ -1464,6 +1649,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **CI
 - Storico Disponibile in DB: **${ctx.quotesCount} sedute**
 - Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+- Stato Posizione Utente: **${s.positionStatus}** (${s.positionDetail})
 
 #### 2. FONDAMENTALI, QUALITÀ CASSA & CONSENSO
 - Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}${s.edgarProvenanceLine}
@@ -1515,6 +1701,8 @@ ${s.annualSeriesTable}
 5. **Divieto di Allucinazione (Verifiche su ${s.filingRef.docFull}):**
    Non inventare trend storici assenti nello snapshot (es. variazione storica del debito, ordini in portafoglio, impegni *take-or-pay* / supply commitments, garanzie capex, concentrazione clienti, breakdown inventari): segnalali come **verifiche critiche** rimandando ai documenti della giurisdizione (\`Relazione Finanziaria\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer extra-UE/ADR; \`Form 10-Q / 10-K\` per US).
 
+${buildRule6PositionAntiAnchoring(6, s.positionStatus)}
+
 ---
 
 ### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
@@ -1540,9 +1728,9 @@ ${buildSensitivityTableFormatNote(sym)}
 
 #### 4. Contesto Tecnico & Disciplina Operativa
 - Valuta autonomamente il regime tecnico rispetto a SMA 50gg e SMA 200gg (se statisticamente valide): se il titolo è sotto entrambe le medie, gestisci il rischio di ingresso prematuro (tranche/PAC o attesa di stabilizzazione/inversione) senza dogmatismi.
-- Valuta l'adeguatezza dei livelli Watchlist (Stop Loss, Take Profit, Alert) rispetto al Beta (${fmtNum(beta, 2)}) e ai livelli Bear/Base.
+- Valuta l'adeguatezza dei livelli Watchlist (Stop Loss, Take Profit, Alert) rispetto al Beta (${fmtNum(beta, 2)}) e ai livelli Bear/Base. Calibra la gestione operativa sullo stato **${s.positionStatus}** (evitando di suggerire 'nuove aperture' se già detenuto o 'mantenimenti' se non detenuto).
 
-${SECTION_5_VERDICT_BLOCKS.CICLICO}
+${buildSection5VerdictBlock('CICLICO', s.positionStatus)}
 
 #### 6. Verifiche Critiche (${s.filingRef.docShort}) & Disclaimer
 - **3-4 verifiche puntuali** (es. supply/capex commitments off-balance-sheet, concentrazione top clienti, dinamica inventari/backlog, guidance Gross Margin prossimo trimestre).
@@ -1572,6 +1760,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **FI
 - Storico Disponibile in DB: **${ctx.quotesCount} sedute**
 - Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+- Stato Posizione Utente: **${s.positionStatus}** (${s.positionDetail})
 
 #### 2. FONDAMENTALI FINANZIARI, REMUNERAZIONE & CONSENSO
 - Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}
@@ -1619,6 +1808,8 @@ ${s.annualSeriesTable}
 5. **Divieto di Allucinazione & Fonti Regolamentari Coerenti con ${ctx.country}:**
    Non inventare mai \`CET1\`, \`NPL\`, \`Cost/Income\`, \`Combined Ratio\` o \`Solvency II\` se risultano \`N/D\` nello snapshot. Elencali come **verifiche critiche** rimandando ai documenti ufficiali della giurisdizione (\`Relazione Finanziaria Trimestrale/Semestrale, Informativa Pillar 3 / Solvency II SFCR e Presentazione Risultati\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer; \`Form 10-Q / 10-K / FFIEC Call Report\` per US).
 
+${buildRule6PositionAntiAnchoring(6, s.positionStatus)}
+
 ---
 
 ### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
@@ -1644,9 +1835,9 @@ ${buildSensitivityTableFormatNote(sym)}
 
 #### 4. Contesto Tecnico & Disciplina d'Ingresso
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg (distinguendo tra normale consolidamento/pullback e downtrend strutturale) e definisci la strategia d'ingresso (tranche/PAC vs attesa supporti/conferme).
-- Commenta la gestione dei livelli Watchlist (Stop Loss, Take Profit, Alert) tenendo conto del Beta (${fmtNum(beta, 2)}) e dello stacco cedola (Dividend Yield ${divYield ? fmtPct(divYield, false) : '0.00%'}).
+- Commenta la gestione dei livelli Watchlist (Stop Loss, Take Profit, Alert) tenendo conto del Beta (${fmtNum(beta, 2)}) e dello stacco cedola (Dividend Yield ${divYield ? fmtPct(divYield, false) : '0.00%'}). Calibra la gestione operativa sullo stato **${s.positionStatus}** (evitando di suggerire 'nuove aperture' se già detenuto o 'mantenimenti' se non detenuto).
 
-${SECTION_5_VERDICT_BLOCKS.FINANCIAL_SERVICES}
+${buildSection5VerdictBlock('FINANCIAL_SERVICES', s.positionStatus)}
 
 #### 6. Verifiche Critiche (Bilancio / Pillar 3 / Guidance) & Disclaimer
 - **3-4 verifiche puntuali** calibrate sul sotto-settore (es. per Banche: CET1 Ratio fully loaded, Cost/Income, Costo del Rischio e NPL Ratio, sensibilità NII a -100 bps di tassi, autorizzazioni BCE su buyback; per Assicurazioni: Solvency II, Combined Ratio, duration bond portfolio).
@@ -1676,6 +1867,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **VA
 - Storico Disponibile in DB: **${ctx.quotesCount} sedute**
 - Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+- Stato Posizione Utente: **${s.positionStatus}** (${s.positionDetail})
 
 #### 2. FONDAMENTALI, FLUSSI DI CASSA & CONSENSO
 - Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}${s.edgarProvenanceLine}
@@ -1726,6 +1918,8 @@ ${s.annualSeriesTable}
 5. **Divieto di Allucinazione & Fonti Coerenti con ${ctx.country}:**
    Non inventare dati assenti nello snapshot. Elenca le voci mancanti come **verifiche critiche** indicando i documenti appropriati per la giurisdizione (Relazione Finanziaria Trimestrale/Annuale per EU/IT; Form 20-F / 6-K per Foreign Private Issuer; Form 10-Q / 10-K per US).
 
+${buildRule6PositionAntiAnchoring(6, s.positionStatus)}
+
 ---
 
 ### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
@@ -1751,9 +1945,9 @@ ${buildSensitivityTableFormatNote(sym)}
 
 #### 4. Contesto Tecnico & Disciplina d'Ingresso
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg (distinguendo tra consolidamento/pullback contenuto e downtrend profondo) e definisci la modalità d'ingresso (tranche/PAC vs attesa supporti/inversione).
-- Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto al Beta (${fmtNum(beta, 2)}) e al rendimento da dividendo.
+- Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto al Beta (${fmtNum(beta, 2)}) e al rendimento da dividendo. Calibra la gestione operativa sullo stato **${s.positionStatus}** (evitando di suggerire 'nuove aperture' se già detenuto o 'mantenimenti' se non detenuto).
 
-${SECTION_5_VERDICT_BLOCKS.VALUE}
+${buildSection5VerdictBlock('VALUE', s.positionStatus)}
 
 #### 6. Verifiche Critiche (Bilancio / Guidance) & Disclaimer
 - **3-4 verifiche puntuali** (es. scadenze e costo medio del debito, CapEx di mantenimento vs crescita, trend quota di mercato, passività potenziali/off-balance-sheet, guidance margini).
@@ -1784,6 +1978,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **DI
 - Storico Disponibile in DB: **${ctx.quotesCount} sedute**
 - Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+- Stato Posizione Utente: **${s.positionStatus}** (${s.positionDetail})
 
 #### 2. FONDAMENTALI DIFENSIVI, DEBITO, DIVIDENDO & CONSENSO
 - Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}${s.edgarProvenanceLine}
@@ -1840,6 +2035,8 @@ ${s.annualSeriesTable}
 6. **Divieto di Allucinazione & Fonti Coerenti con ${ctx.country}:**
    Non inventare dati mancanti nello snapshot (scadenze debito, tasso medio fisso/variabile, crescita organica volumi vs prezzi, scadenze brevetti, RAB/WACC regolatorio): segnalali come **verifiche critiche** indicando i documenti ufficiali della giurisdizione (\`Relazione Finanziaria / Piano Industriale\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer; \`Form 10-Q / 10-K\` per US).
 
+${buildRule6PositionAntiAnchoring(7, s.positionStatus)}
+
 ---
 
 ### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
@@ -1865,9 +2062,9 @@ ${buildSensitivityTableFormatNote(sym)}
 
 #### 4. Contesto Tecnico, Volatilità & Disciplina d'Ingresso
 - Valuta il posizionamento rispetto a SMA 50gg e SMA 200gg rapportandolo al Beta (${fmtNum(beta, 2)}): sui titoli difensivi a bassa volatilità, uno scarto moderato dalle medie segnala spesso consolidamento o rotazione sui tassi più che un crollo strutturale. Definisci una strategia di accumulo coerente (tranche/PAC su supporti o yield target).
-- Valuta la coerenza di Stop Loss, Take Profit e Alert Watchlist tenendo conto del profilo difensivo e dello stacco cedole.
+- Valuta la coerenza di Stop Loss, Take Profit e Alert Watchlist tenendo conto del profilo difensivo e dello stacco cedole. Calibra la gestione operativa sullo stato **${s.positionStatus}** (evitando di suggerire 'nuove aperture' se già detenuto o 'mantenimenti' se non detenuto).
 
-${SECTION_5_VERDICT_BLOCKS.DIFENSIVO}
+${buildSection5VerdictBlock('DIFENSIVO', s.positionStatus)}
 
 #### 6. Verifiche Critiche (Bilancio / Piano Industriale) & Disclaimer
 - **3-4 verifiche puntuali** calibrate sul sotto-settore (es. profilo scadenze debito e quota a tasso fisso; split crescita organica volumi vs prezzi; CapEx di mantenimento vs sviluppo e quadro regolatorio/WACC; scadenze brevetti/pipeline R&D).
@@ -1897,6 +2094,7 @@ Analizza il titolo **${ctx.ticker}** (**${ctx.name}**) — Classificazione: **GA
 - Storico Disponibile in DB: **${ctx.quotesCount} sedute**
 - Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})
 - Livelli Watchlist Utente: Stop Loss = ${s.stopLossStr} | Take Profit = ${s.takeProfitStr} | Alert = ${s.alertStr}${s.watchlistNotesLine}
+- Stato Posizione Utente: **${s.positionStatus}** (${s.positionDetail})
 
 #### 2. FONDAMENTALI QUALITY, CAPITAL ALLOCATION & CONSENSO
 - Profilo: Settore **${ctx.sector}** | Industria **${ctx.industry}** | Paese **${ctx.country}**${s.currencyContextNote}${s.edgarProvenanceLine}
@@ -1948,6 +2146,8 @@ ${s.annualSeriesTable}
 5. **Divieto di Allucinazione & Fonti Coerenti con ${ctx.country}:**
    Non inventare dati assenti nello snapshot (tasso di ritenzione NRR, incidenza SBC sui ricavi, split crescita organica vs M&A, CapEx di crescita vs mantenimento, concentrazione geografica): segnalali come **verifiche critiche** rimandando ai documenti ufficiali della giurisdizione (\`Relazione Finanziaria / Piano Strategico\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer; \`Form 10-Q / 10-K\` per US).
 
+${buildRule6PositionAntiAnchoring(6, s.positionStatus)}
+
 ---
 
 ### FORMATO DI OUTPUT OBBLIGATORIO (ORDINE SEQUENZIALE RIGIDO)
@@ -1973,9 +2173,9 @@ ${buildSensitivityTableFormatNote(sym)}
 
 #### 4. Contesto Tecnico & Disciplina d'Ingresso
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg: sui Quality Compounder i pullback controllati verso o sotto la SMA 200 rappresentano spesso finestre di accumulo a tranche/PAC, purché la tesi fondamentale e i margini restino intatti.
-- Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto a Beta (${fmtNum(beta, 2)}) e volatilità storica.
+- Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto a Beta (${fmtNum(beta, 2)}) e volatilità storica. Calibra la gestione operativa sullo stato **${s.positionStatus}** (evitando di suggerire 'nuove aperture' se già detenuto o 'mantenimenti' se non detenuto).
 
-${SECTION_5_VERDICT_BLOCKS.GARP_QUALITY}
+${buildSection5VerdictBlock('GARP_QUALITY', s.positionStatus)}
 
 #### 6. Verifiche Critiche (Bilancio / Earnings Call) & Disclaimer
 - **3-4 verifiche puntuali** (es. incidenza SBC su FCF e buyback netto reale; split crescita organica vs M&A/cambi; traiettoria CapEx e ROIC incrementale; rischi competitivi/regolatori o esposizione geografica).
@@ -2016,7 +2216,8 @@ function computePromptTemplateSignature(category) {
     key,
     baseVersion: PROMPT_BASE_VERSIONS[key] || 1,
     builderSource: builderFn ? builderFn.toString() : buildWatchlistStockAnalysisPrompt.toString(),
-    section5: SECTION_5_VERDICT_BLOCKS[key] || SECTION_5_VERDICT_BLOCK,
+    section5Builder: buildSection5VerdictBlock.toString(),
+    rule6Builder: buildRule6PositionAntiAnchoring.toString(),
     tableRule: buildSensitivityTableFormatNote.toString(),
     styleCfg: builderFn ? null : styleCfg
   });
@@ -2127,13 +2328,22 @@ function buildWatchlistStockAnalysisPrompt(ctx, options = {}) {
       ? `- Regime Tecnico vs SMA200: ${pc.pctVsSma200 >= 0 ? 'Sopra la media a 200gg' : 'Sotto la media a 200gg'} (${fmtPct(pc.pctVsSma200)})`
       : null);
 
+  const posFallback = formatPositionContext({
+    currentPrice: pc.currentPrice,
+    currency: cur,
+    quantity: ctx?.position?.isHeld ? 1 : (Number(ctx?.quantity) > 0 ? Number(ctx.quantity) : 0),
+    avgCost: ctx?.position?.avgCost ?? ctx?.avgCost ?? null,
+    portfolioWeightPct: ctx?.position?.portfolioWeightPct ?? ctx?.portfolioWeightPct ?? null
+  });
+
   const priceBlock = [
     `- Prezzo Odierno (${pc.quoteDate || 'Live'}): **${sym} ${fmtNum(pc.currentPrice)}** (Var. 1D: ${fmtPct(pc.dayChangePercent)} | Chiusura prec.: ${sym} ${fmtNum(pc.previousClose)})`,
     pc.preMarketPrice ? `- Pre-Market Live: ${sym} ${fmtNum(pc.preMarketPrice)} (${fmtPct(pc.preMarketChangePercent)})` : null,
     `- Range 52 Settimane: Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)} dai min) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)} dai max)`,
     `- Medie Mobili: SMA 50gg = ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA 200gg = ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})`,
     technicalRegimeNote,
-    watchlistBlock
+    watchlistBlock,
+    `- Stato Posizione Utente: **${posFallback.status}** (${posFallback.detail})`
   ].filter(Boolean).join('\n');
 
   // 2. Tutti i Dati Fondamentali
@@ -2237,6 +2447,7 @@ ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
 - **Red Flag, Guidance Margini & Bilancio / Off-Balance-Sheet:** Controlla sempre eventuale compressione di Gross/Operating Margin rispetto allo storico, aumento del **Debito Totale** (**${fmtBigMoney(f.totalDebt, cur)}**) e possibili rischi di bilancio/fuori bilancio (guidance margine prossimo trimestre, impegni di fornitura/supply commitments, garanzie capex/data center, diluizione o concentrazione clienti). Se non presenti nello snapshot sopra, NON inventare cifre: segnalali come **verifiche critiche** rimandando ai documenti della giurisdizione (\`Relazione Finanziaria\` per EU/IT; \`Form 20-F / 6-K\` per Foreign Private Issuer; \`Form 10-Q / 10-K\` per US).
 - **Allineamento Anno Fiscale (FY) vs Anno Solare (CY):** Esplicita l'eventuale sfasamento fiscale tra il periodo dell'ultima trimestrale e le chiusure annuali storiche, evitando di confrontare impropriamente un singolo trimestre (o il suo run-rate) con l'intero anno precedente.
 - **Rischio Tecnico & Disciplina d'Ingresso:** Valuta il divario da SMA 50gg (${fmtPct(pc.pctVsSma50)}) e SMA 200gg (${fmtPct(pc.pctVsSma200)}). Se il titolo scambia sotto entrambe le medie, segnala il rischio di *"afferrare un coltello che cade"* e preferisci ingressi graduali a tranche/PAC o attesa di conferma tecnica rispetto a un ingresso all-in.
+- ${buildRule6PositionAntiAnchoring(6, posFallback.status)}
 
 ### FORMATO DI OUTPUT RICHIESTO (MARKDOWN)
 1. **Sintesi Operativa / Rating:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Riassumi in una frase secca il rating, tenendo conto anche del rischio tecnico e dello scenario Bear al prezzo odierno (${sym} ${fmtNum(pc.currentPrice)}).
@@ -2251,9 +2462,9 @@ ${styleCfg.evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}
      | **🐻 Bear Case (Stress)** | *(es. rallentamento capex / compressione margini)* | ...x | ${sym} ... | -...% |
      | **⚖️ Base Case** | *(scenario centrale normalizzato)* | ...x | ${sym} ... | ...% |
      | **🐂 Bull Case** | *(piena esecuzione stime consenso)* | ...x | ${sym} ... | +...% |
-   - **Esecuzione Tecnica & Livelli Watchlist:** Commenta il posizionamento rispetto a SMA 50/200gg (eventuale strategia PAC/tranche vs attesa inversione) e la coerenza di Stop Loss, Take Profit e Alert Watchlist.
+   - **Esecuzione Tecnica & Livelli Watchlist:** Commenta il posizionamento rispetto a SMA 50/200gg (eventuale strategia PAC/tranche vs attesa inversione) e la coerenza di Stop Loss, Take Profit e Alert Watchlist. Calibra la gestione operativa sullo stato **${posFallback.status}** (evitando di suggerire 'nuove aperture' se già detenuto o 'mantenimenti' se non detenuto).
 
-${SECTION_5_VERDICT_BLOCK}
+${buildSection5VerdictBlock('VALUE', posFallback.status)}
 
 #### 6. Rischi Principali & Verifiche (${filingRef.docFull} / Guidance — 3-4 punti concreti) & Disclaimer
 - Breve disclaimer finale (scopo illustrativo ed educativo, non consulenza finanziaria personalizzata).`;
@@ -2645,7 +2856,8 @@ function buildStockInputSnapshot(ctx, base) {
           { field: 'Range 52 Settimane', value: `Min ${pc.fiftyTwoWeekLow ? `${sym} ${fmtNum(pc.fiftyTwoWeekLow)}` : 'N/D'} (${fmtPct(pc.pctAbove52wLow)}) | Max ${pc.fiftyTwoWeekHigh ? `${sym} ${fmtNum(pc.fiftyTwoWeekHigh)}` : 'N/D'} (${fmtPct(pc.pctFrom52wHigh)})`, source: 'yF + Calc' },
           { field: 'Medie Mobili (SMA 50gg / 200gg)', value: `SMA50 ${pc.fiftyDayAverage ? `${sym} ${fmtNum(pc.fiftyDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma50)}) | SMA200 ${pc.twoHundredDayAverage ? `${sym} ${fmtNum(pc.twoHundredDayAverage)}` : 'N/D'} (${fmtPct(pc.pctVsSma200)})`, source: 'yF + Calc' },
           { field: 'Storico Sedute Disponibile in DB', value: `${ctx?.quotesCount || 0} sedute`, source: dbQuotesSrc },
-          { field: 'Livelli Watchlist (SL / TP / Alert)', value: `SL: ${s.stopLossStr} | TP: ${s.takeProfitStr} | Alert: ${s.alertStr}`, source: 'DB (Watchlist Utente)' }
+          { field: 'Livelli Watchlist (SL / TP / Alert)', value: `SL: ${s.stopLossStr} | TP: ${s.takeProfitStr} | Alert: ${s.alertStr}`, source: 'DB (Watchlist Utente)' },
+          { field: 'Stato Posizione Utente', value: `${s.positionStatus} (${s.positionDetail})`, source: 'DB (Portafoglio Utente — solo PMC/P&L%/Peso%)' }
         ]
       },
       {
@@ -2804,6 +3016,8 @@ module.exports = {
   extractExplicitSection5Verdict,
   extractStockAnalysisVerdict,
   extractStockSensitivityMatrix,
+  formatPositionContext,
+  resolveUserPositionForTicker,
   getWatchlistEquitiesList,
   buildWatchlistStockContext,
   buildWatchlistStockAnalysisPrompt,

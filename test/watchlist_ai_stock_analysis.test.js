@@ -262,16 +262,25 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
     assert.ok(msftPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile GROWTH'));
     assert.ok(msftPrompt.includes('Upside Base `< -15%` (**Sopravvalutazione marcata** con Asimmetria `< 1.0x`)'));
     assert.ok(muBuilt.prompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile CICLICO'));
-    assert.ok(muBuilt.prompt.includes('rischio picco ciclico (trappola del P/E invertito)'));
+    assert.ok(muBuilt.prompt.includes('Trappola del P/E Invertito'));
     assert.ok(vPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile GARP / QUALITY'));
     assert.ok(vPrompt.includes('Upside Base `< -12%` (**Rischio Nifty Fifty / multiplo tirato**'));
     assert.ok(vPrompt.includes("e l'**IRR Base a 5 anni**."));
     assert.ok(eniPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile VALUE Corporate'));
-    assert.ok(eniPrompt.includes('dividendo non coperto da FCF'));
+    assert.ok(eniPrompt.includes('dividendo non coperto dal FCF'));
     assert.ok(ispPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile FINANCIAL SERVICES'));
     assert.ok(ispPrompt.includes('KPI regolamentari (es. CET1, Cost/Income, NPL, CoR)'));
     assert.ok(enelPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile DIFENSIVO'));
-    assert.ok(enelPrompt.includes('Dividend Trap finanziata a debito'));
+    assert.ok(enelPrompt.includes('Dividend Trap'));
+
+    for (const p of [muBuilt.prompt, msftPrompt, ispPrompt, eniPrompt, enelPrompt, vPrompt, fallbackPrompt]) {
+      assert.ok(p.includes('Stato Posizione Utente: **'), 'Section 1 must state user position status');
+      assert.ok(p.includes('Indipendenza dal PMC & Coerenza sullo Stato Posizione:'), 'Prompt must enforce anti-anchoring PMC rule');
+      assert.ok(p.includes('HOLD *(applicabile solo se `IN PORTAFOGLIO`)*:'), 'Section 5 HOLD must be restricted to IN PORTAFOGLIO');
+      assert.ok(p.includes('WATCHLIST *(applicabile solo se `NON DETENUTO`)*:'), 'Section 5 WATCHLIST must be restricted to NON DETENUTO');
+      assert.ok(p.includes('INCREMENTO GRADUALE') && p.includes('ALLEGGERIMENTO / CHIUSURA'), 'Section 5 execution modes must cover held positions');
+      assert.ok(p.includes('Calibra la gestione operativa sullo stato **'), 'Section 4 must calibrate operational guidance to position state');
+    }
 
     const chinaCtx = {
       ...muCtx,
@@ -2407,5 +2416,69 @@ Ottimi margini.
     db.prepare('DELETE FROM ai_batch_jobs WHERE id = ?').run(bInfo.lastInsertRowid);
     db.prepare('DELETE FROM openrouter_transactions WHERE report_id = ?').run(verifiedTx.report_id);
     db.prepare('DELETE FROM ai_reports WHERE id = ?').run(verifiedTx.report_id);
+  });
+
+  test('formatPositionContext and resolveUserPositionForTicker inject privacy-safe IN PORTAFOGLIO / NON DETENUTO state without leaking share count or EUR value', async () => {
+    const db = getDb();
+    const {
+      formatPositionContext,
+      buildWatchlistStockContext,
+      buildWatchlistStockAnalysisPrompt
+    } = require('../src/utils/watchlistAiPrompt');
+
+    // 1. Unit formatting & privacy check (must NEVER contain share count or total portfolio EUR)
+    const heldFmt = formatPositionContext({
+      currentPrice: 153.81,
+      currency: 'USD',
+      quantity: 42,
+      avgCost: 185.40,
+      portfolioWeightPct: 3.8
+    });
+    assert.equal(heldFmt.status, 'IN PORTAFOGLIO');
+    assert.equal(heldFmt.detail, 'PMC: $ 185,40 | P&L Latente: -17.04% | Peso Portafoglio: 3.8%');
+    assert.ok(!heldFmt.detail.includes('42'), 'Share quantity must never be exposed');
+
+    const watchFmt = formatPositionContext({ currentPrice: 153.81, currency: 'USD', quantity: 0 });
+    assert.equal(watchFmt.status, 'NON DETENUTO');
+    assert.equal(watchFmt.detail, 'Solo in osservazione');
+
+    // 2. DB-resolved context for held portfolio stock vs standalone watchlist stock
+    const pInfo = db.prepare(`
+      INSERT INTO portfolios (name, currency, initialCash, costBasisMethod, include_in_totals)
+      VALUES ('Portafoglio Posizione Test', 'USD', 2000, 'WAC', 1)
+    `).run();
+    const portId = pInfo.lastInsertRowid;
+    db.prepare('INSERT OR IGNORE INTO portfolio_users (portfolio_id, user_id, role) VALUES (?, 1, ?)').run(portId, 'owner');
+    db.prepare("INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, currency) VALUES ('NVDA', 'NVIDIA', 'EQUITY', 120.0, 'USD')").run();
+    db.prepare("INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, currency) VALUES ('AMD', 'AMD', 'EQUITY', 140.0, 'USD')").run();
+    db.prepare("INSERT OR REPLACE INTO analysis_watchlist (ticker, name, isMonitored, createdAt, updatedAt) VALUES ('AMD', 'AMD', 1, datetime('now'), datetime('now'))").run();
+    db.prepare(`
+      INSERT INTO transactions (portfolioId, date, type, assetTicker, quantity, price, commission)
+      VALUES (?, '2026-01-10', 'BUY', 'NVDA', 10, 100.0, 0)
+    `).run(portId);
+
+    try {
+      const heldCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'NVDA', userId: 1, skipLive: true });
+      assert.equal(heldCtx.position.isHeld, true);
+      assert.equal(heldCtx.position.avgCost, 100);
+      assert.ok(heldCtx.position.portfolioWeightPct > 0);
+      assert.equal(heldCtx.position.quantity, undefined, 'Share quantity must never be stored on context');
+
+      const heldBuilt = buildWatchlistStockAnalysisPrompt(heldCtx, { dbInstance: db });
+      assert.ok(heldBuilt.prompt.includes('Stato Posizione Utente: **IN PORTAFOGLIO** (PMC: $ 100,00 | P&L Latente: +20.00%'));
+      assert.ok(heldBuilt.prompt.includes('Usa `IN PORTAFOGLIO`'));
+      const posRow = heldBuilt.inputSnapshot.sections[0].rows.find(r => r.field === 'Stato Posizione Utente');
+      assert.ok(posRow && posRow.value.includes('IN PORTAFOGLIO'));
+
+      const watchCtx = await buildWatchlistStockContext({ dbInstance: db, ticker: 'AMD', userId: 1, skipLive: true });
+      assert.equal(watchCtx.position.isHeld, false);
+      const watchBuilt = buildWatchlistStockAnalysisPrompt(watchCtx, { dbInstance: db });
+      assert.ok(watchBuilt.prompt.includes('Stato Posizione Utente: **NON DETENUTO** (Solo in osservazione)'));
+      assert.ok(watchBuilt.prompt.includes('Usa `NON DETENUTO`'));
+    } finally {
+      db.prepare('DELETE FROM transactions WHERE portfolioId = ?').run(portId);
+      db.prepare('DELETE FROM portfolio_users WHERE portfolio_id = ?').run(portId);
+      db.prepare('DELETE FROM portfolios WHERE id = ?').run(portId);
+    }
   });
 });
