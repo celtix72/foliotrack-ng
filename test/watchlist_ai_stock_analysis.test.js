@@ -253,11 +253,25 @@ describe('Watchlist Equity AI Analysis (Growth, Value, Ciclico, Difensivo)', () 
       assert.ok(p.includes('evitando `~`, `≈`, parentesi o formule'), 'Prompt must forbid tilde/approx chars in Fair Value & Scarto cells');
       assert.ok(p.includes('Valore Atteso Ponderato') && p.includes('25% Bear + 50% Base + 25% Bull'), 'Section 5 must include 25/50/25 weighted expected value');
       assert.ok(p.includes('Rubrica Obbligatoria di Rating Fondamentale'), 'Section 5 must enforce fundamental rating rubric');
-      assert.ok(p.includes('Upside Base tra `+10%` e `+15%`, oppure `>= +15%` in presenza di **red flag fondamentali concreti**'), 'ACCUMULATE and BUY thresholds must be disjoint');
+      assert.ok(/tra `\+10%` e `\+15%`, oppure `>= \+15%` in presenza di \*\*red flag/.test(p), 'ACCUMULATE and BUY thresholds must be disjoint');
       assert.ok(p.includes('Regola Anti-Paralisi da `N/D`'), 'Section 5 must include anti-paralysis rule for secondary N/D fields');
       assert.ok(p.includes('Modalità di Esecuzione Tecnica:'), 'Section 5 must separate technical execution mode from fundamental rating');
       assert.ok(p.includes('Form 20-F / 6-K'), 'All styles must mention Form 20-F / 6-K for Foreign Private Issuers');
     }
+
+    assert.ok(msftPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile GROWTH'));
+    assert.ok(msftPrompt.includes('Upside Base `< -15%` (**Sopravvalutazione marcata** con Asimmetria `< 1.0x`)'));
+    assert.ok(muBuilt.prompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile CICLICO'));
+    assert.ok(muBuilt.prompt.includes('rischio picco ciclico (trappola del P/E invertito)'));
+    assert.ok(vPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile GARP / QUALITY'));
+    assert.ok(vPrompt.includes('Upside Base `< -12%` (**Rischio Nifty Fifty / multiplo tirato**'));
+    assert.ok(vPrompt.includes("e l'**IRR Base a 5 anni**."));
+    assert.ok(eniPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile VALUE Corporate'));
+    assert.ok(eniPrompt.includes('dividendo non coperto da FCF'));
+    assert.ok(ispPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile FINANCIAL SERVICES'));
+    assert.ok(ispPrompt.includes('KPI regolamentari (es. CET1, Cost/Income, NPL, CoR)'));
+    assert.ok(enelPrompt.includes('Rubrica Obbligatoria di Rating Fondamentale — Stile DIFENSIVO'));
+    assert.ok(enelPrompt.includes('Dividend Trap finanziata a debito'));
 
     const chinaCtx = {
       ...muCtx,

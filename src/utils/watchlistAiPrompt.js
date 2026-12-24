@@ -1203,21 +1203,105 @@ function buildSensitivityTableFormatNote(sym) {
   return `*(Regola tabella: mantieni esattamente le 5 colonne (\`Scenario\`, \`Assunzioni Chiave\`, \`Multiplo Target\`, \`Fair Value Stimato\`, \`Scarto vs ...\`) e i nomi \`Bear Case\`, \`Base Case\`, \`Bull Case\`; nella colonna \`Fair Value Stimato\` scrivi esclusivamente il singolo valore numerico con valuta (es. \`${sym} 149,00\`), spostando eventuali calcoli o note sotto la tabella ed evitando \`~\`, \`≈\`, parentesi o formule; in \`Scarto\` usa SEMPRE e SOLO il meno ASCII \`-\` per i negativi es. \`-30,05%\` e \`+\` per i positivi es. \`+9,89%\`, MAI \`−\`, \`–\`, \`~\`, \`≈\` o parentesi.)*`;
 }
 
-const SECTION_5_VERDICT_BLOCK = `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+const SECTION_5_VERDICT_BLOCKS = {
+  GROWTH: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
 *Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
 
-* **Rubrica Obbligatoria di Rating Fondamentale (separata dal timing tecnico):**
-  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, bilancio solido e rischio Value Trap basso.
-  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, fondamentali e generazione di cassa sani. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
-  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag fondamentali concreti** (margini in contrazione, FCF negativo/incerto, leva elevata).
-  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda sana, senza catalizzatori immediati.
-  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro oppure per rischio Value Trap / cash burn / anomalie contabili gravi ancora irrisolte.
-  * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato**) oppure deterioramento strutturale confermato (Value Trap conclamata).
-  * *Regola Anti-Paralisi da \`N/D\`*: non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
+* **Rubrica Obbligatoria di Rating Fondamentale — Stile GROWTH (separata dal timing tecnico):**
+  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, crescita organica robusta, traiettoria margini/unit economics sana (o percorso credibile a FCF positivo), bilancio solido e diluizione SBC contenuta.
+  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, motore di crescita intatto, margini stabili o in espansione e cassa/runway adeguati. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
+  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag Growth concreti** (decelerazione organica, margini in compressione, FCF negativo/distorto da verificare, leva elevata o rischio diluizione SBC).
+  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda con crescita e margini sani, senza asimmetria sufficiente per nuovi ingressi.
+  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per: (a) **sopravvalutazione moderata** (Upside Base tra \`-15%\` e \`-10%\`, fascia cuscinetto per titoli Growth/IPO ad alta dispersione valutativa), oppure (b) prezzo equo/scontato ma con **anomalie contabili gravi irrisolte**, cash burn non sostenibile o scarsa visibilità su margini/diluizione.
+  * **SELL:** Upside Base \`< -15%\` (**Sopravvalutazione marcata** con Asimmetria \`< 1.0x\`) oppure deterioramento strutturale confermato (brusca decelerazione organica, insostenibilità dei margini, cash burn critico o diluizione SBC distruttiva).
+  * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
 
 - **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
 - **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
-- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200 e livelli Watchlist.`;
+- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con le sole SMA statisticamente valide e i livelli Watchlist.`,
+
+  CICLICO: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+*Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
+
+* **Rubrica Obbligatoria di Rating Fondamentale — Stile CICLICO (separata dal timing tecnico):**
+  * **STRONG BUY:** Upside Base mid-cycle \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, ingresso in fase di *trough* / inizio ripresa con bilancio solido (PFN industriale gestibile) e assenza di rischio picco ciclico.
+  * **BUY:** Upside Base mid-cycle tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, posizione di ciclo favorevole (non su utili di picco), leva finanziaria sostenibile e cassa operativa sotto controllo. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
+  * **ACCUMULATE:** Upside Base mid-cycle tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag ciclici concreti** (leva operativa inversa ancora in atto, PFN industriale elevata, margini/volumi non ancora stabilizzati o visibilità bassa sul recupero).
+  * **HOLD:** Upside Base mid-cycle tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda finanziariamente solida, in fase centrale del ciclo senza sconto sufficiente per nuovi acquisti.
+  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per: (a) **sopravvalutazione moderata** (Upside Base tra \`-15%\` e \`-10%\`, fascia cuscinetto per la forte sensibilità dei titoli ciclici a margini e leva), oppure (b) prezzo apparentemente basso ma con **rischio picco ciclico (trappola del P/E invertito)**, cash burn operativo, debito/cassa da riconciliare o turnaround non confermato.
+  * **SELL:** Upside Base mid-cycle \`< -15%\` (**Sopravvalutazione marcata** con Asimmetria \`< 1.0x\`) oppure combinazione critica di **picco ciclico con multipli estesi**, leva operativa inversa severa, cash burn non sostenibile o rischio diluizione/aumento di capitale.
+  * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot (es. DIO/inventari) risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
+
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
+- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200 e livelli Watchlist.`,
+
+  GARP_QUALITY: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+*Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto (integrando l'IRR implicito a 5 anni della Sezione 3).*
+
+* **Rubrica Obbligatoria di Rating Fondamentale — Stile GARP / QUALITY (separata dal timing tecnico):**
+  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\` (con IRR atteso a 5 anni molto attraente), moat intatto, ROIC nettamente sopra il costo del capitale, alta FCF Conversion e assenza di rischio *Nifty Fifty*.
+  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, qualità del compounding confermata (moat solido, ROIC/margini resilienti, FCF Conversion sana). *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia compensato dall'upside Base/Bull; allo stesso modo, un pullback sotto SMA 50/200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
+  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag Quality concreti** (FCF Conversion temporaneamente compressa da CapEx elevato, calo margini trimestrali, leva in aumento o ritorno del CapEx incrementale ancora da dimostrare).
+  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su compounder di alta qualità con IRR base adeguato, senza sconto sufficiente per inseguire il prezzo.
+  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per: (a) **sopravvalutazione moderata** (Upside Base tra \`-12%\` e \`-10%\`, fascia cuscinetto per quality compounder a premio), oppure (b) prezzo equo/scontato ma con segnali di **erosione del moat, calo strutturale del ROIC, FCF Conversion compressa senza visibilità** o anomalie contabili irrisolte.
+  * **SELL:** Upside Base \`< -12%\` (**Rischio Nifty Fifty / multiplo tirato** con Asimmetria \`< 1.0x\` e IRR compresso) oppure deterioramento strutturale confermato del moat, del ROIC o della qualità degli utili.
+  * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
+
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)**, il rapporto di **Asimmetria Bull/Bear** e l'**IRR Base a 5 anni**.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
+- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200 (evitando ingressi su estensioni paraboliche) e livelli Watchlist.`,
+
+  VALUE: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+*Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
+
+* **Rubrica Obbligatoria di Rating Fondamentale — Stile VALUE Corporate (separata dal timing tecnico):**
+  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, bilancio solido, generazione di FCF robusta e rischio Value Trap basso.
+  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, fondamentali e generazione di Free Cash Flow sani (dividendo e debito ben coperti anche in stress). *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
+  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag Value concreti** (margini in contrazione, FCF negativo/incerto, leva elevata o dividendo non coperto dal FCF).
+  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su azienda finanziariamente sana, senza catalizzatori immediati né sconto sufficiente per nuovi acquisti.
+  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro su titolo non detenuto oppure per **rischio Value Trap, erosione strutturale, dividendo non coperto da FCF** o anomalie contabili gravi ancora irrisolte.
+  * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato** con Asimmetria \`< 1.0x\`) oppure deterioramento strutturale confermato (Value Trap conclamata o insostenibilità di debito e flussi di cassa).
+  * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
+
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
+- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200 e livelli Watchlist.`,
+
+  FINANCIAL_SERVICES: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+*Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
+
+* **Rubrica Obbligatoria di Rating Fondamentale — Stile FINANCIAL SERVICES (separata dal timing tecnico):**
+  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, forte sconto su \`P/B\` rispetto al \`ROE/RoTE\` normalizzato, solidità patrimoniale elevata e basso rischio di deterioramento credito/tassi.
+  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, \`ROE/RoTE\` sostenibile superiore al costo dell'equity (\`Ke\`), remunerazione (dividendo/buyback) ben coperta dagli utili normalizzati e profilo di rischio bilanciato. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
+  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag finanziari concreti** (rischio picco ciclo tassi sul NII, segnali di normalizzazione/salita del Costo del Rischio o NPL, payout tirato o visibilità limitata sul capitale regolamentare).
+  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su istituto redditizio e ben capitalizzato, dove il \`P/B\` prezza già il \`ROE\` mid-cycle e la cedola remunera l'attesa.
+  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro oppure per **picco ciclo tassi (NII), deterioramento del credito (CoR/NPL), buffer CET1/capitale insufficiente** o anomalie contabili/di payout ancora irrisolte.
+  * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato** rispetto al \`P/B\` giustificato dal \`ROE\` mid-cycle, con Asimmetria \`< 1.0x\`) oppure deterioramento strutturale confermato della qualità dell'attivo, del capitale regolamentare o della sostenibilità del dividendo.
+  * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché KPI regolamentari (es. CET1, Cost/Income, NPL, CoR) risultano \`N/D\` nello snapshot, se gli indicatori di redditività e bilancio disponibili sono sani; elenca sempre tali verifiche nella Sezione 6.
+
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
+- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200, calendario stacco cedola e livelli Watchlist.`,
+
+  DIFENSIVO: `#### 5. Verdetto Finale & Sintesi Operativa (Derivato dai Punti 1–4)
+*Calcola prima il **Valore Atteso Ponderato** (\`25% Bear + 50% Base + 25% Bull\`) e il rapporto di **Asimmetria** (\`Upside Bull / |Downside Bear|\`), poi assegna il rating usando rigidamente la rubrica sotto.*
+
+* **Rubrica Obbligatoria di Rating Fondamentale — Stile DIFENSIVO (separata dal timing tecnico):**
+  * **STRONG BUY:** Upside Base \`>= +30%\`, Valore Ponderato \`>= +20%\`, Asimmetria \`>= 1.8x\`, forte visibilità di ricavi/utili, bilancio solido e dividendo ampiamente coperto dal FCF (nessun rischio *Dividend Trap* o *bond-proxy* tirato).
+  * **BUY:** Upside Base tra \`+15%\` e \`+30%\` (o Valore Ponderato \`>= +12%\`), Asimmetria \`>= 1.4x\`, flussi di cassa stabili, dividendo sostenibile su FCF e leva finanziaria gestibile anche in scenario di tassi alti. *(Nota: un Bear Case negativo NON impedisce il rating \`BUY\`, purché il rischio di coda sia contenuto e compensato dall'upside Base/Bull; allo stesso modo, un trend sotto SMA 200 influenza la **Modalità d'Ingresso**, non degrada automaticamente un \`BUY\` fondamentale a \`WATCHLIST\`).*
+  * **ACCUMULATE:** Upside Base tra \`+10%\` e \`+15%\`, oppure \`>= +15%\` in presenza di **red flag difensivi concreti** (payout su FCF tirato, leva elevata sensibile ai tassi, pressione regolatoria/tariffaria o scadenze brevettuali/volumi in lieve calo).
+  * **HOLD:** Upside Base tra \`-10%\` e \`+10%\` (**Prezzo Equo**) su titolo difensivo solido, dove il rendimento da dividendo e la bassa volatilità giustificano il mantenimento senza margine per nuovi ingressi.
+  * **WATCHLIST:** Titolo non idoneo all'acquisto oggi per prezzo equo/caro oppure per **rischio bond-proxy (sensibilità ai tassi), Dividend Trap finanziata a debito, pressione regolatoria/brevetti** o anomalie contabili gravi ancora irrisolte.
+  * **SELL:** Upside Base \`< -10%\` (**Sopravvalutato** con Asimmetria \`< 1.0x\`, tipico di multipli *bond-proxy* eccessivi) oppure deterioramento strutturale confermato (taglio dividendo probabile, perdita brevetti/concessioni non compensata o leva insostenibile).
+  * *Regola Anti-Paralisi da \`N/D\`:* non declassare il rating solo perché campi secondari dello snapshot risultano \`N/D\`, se i dati disponibili non mostrano anomalie gravi; sposta tali verifiche nella Sezione 6.
+
+- **Giudizio sul Prezzo:** **[SOTTOVALUTATO | PREZZO EQUO (FAIR) | SOPRAVVALUTATO]** — Riporta esplicitamente lo scarto Base Case, il **Valore Ponderato (25/50/25)** e il rapporto di **Asimmetria Bull/Bear**.
+- **Rating Operativo:** **[STRONG BUY | BUY | ACCUMULATE | HOLD | WATCHLIST | SELL]** — Motivazione secca in 2-3 frasi basata sui criteri della rubrica.
+- **Modalità di Esecuzione Tecnica:** **[INGRESSO GRADUALE (TRANCHE/PAC) | INGRESSO DIRETTO | ATTESA SUPPORTO / CONFERMA | MANTENIMENTO | NESSUNA OPERAZIONE]** — Specifica in 1 frase il piano tattico coerente con SMA 50/200, stacco cedola e livelli Watchlist.`
+};
+
+const SECTION_5_VERDICT_BLOCK = SECTION_5_VERDICT_BLOCKS.VALUE;
 
 function buildGrowthWatchlistPrompt(ctx, base) {
   const { f, pc, qp, cur, acctCur, sym, peTrail, peFwd, divYield, beta, peHistLines } = base;
@@ -1319,7 +1403,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Posizionamento rispetto alle sole medie mobili statisticamente valide (evitando ingressi all-in in downtrend o su estensioni paraboliche; valuta ingressi a tranche/PAC o attesa di conferma).
 - Coerenza operativa dei livelli Watchlist impostati (Stop Loss, Take Profit, Alert) rispetto al profilo di volatilità e agli scenari della matrice.
 
-${SECTION_5_VERDICT_BLOCK}
+${SECTION_5_VERDICT_BLOCKS.GROWTH}
 
 #### 6. Verifiche Critiche (${s.filingRef.docShort}) & Disclaimer
 - Elenca **3-4 verifiche puntuali** indispensabili prima di allocare capitale (es. capex/lease commitments, breakdown SBC, concentrazione clienti, guidance margini).
@@ -1432,7 +1516,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta autonomamente il regime tecnico rispetto a SMA 50gg e SMA 200gg (se statisticamente valide): se il titolo è sotto entrambe le medie, gestisci il rischio di ingresso prematuro (tranche/PAC o attesa di stabilizzazione/inversione) senza dogmatismi.
 - Valuta l'adeguatezza dei livelli Watchlist (Stop Loss, Take Profit, Alert) rispetto al Beta (${fmtNum(beta, 2)}) e ai livelli Bear/Base.
 
-${SECTION_5_VERDICT_BLOCK}
+${SECTION_5_VERDICT_BLOCKS.CICLICO}
 
 #### 6. Verifiche Critiche (${s.filingRef.docShort}) & Disclaimer
 - **3-4 verifiche puntuali** (es. supply/capex commitments off-balance-sheet, concentrazione top clienti, dinamica inventari/backlog, guidance Gross Margin prossimo trimestre).
@@ -1536,7 +1620,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg (distinguendo tra normale consolidamento/pullback e downtrend strutturale) e definisci la strategia d'ingresso (tranche/PAC vs attesa supporti/conferme).
 - Commenta la gestione dei livelli Watchlist (Stop Loss, Take Profit, Alert) tenendo conto del Beta (${fmtNum(beta, 2)}) e dello stacco cedola (Dividend Yield ${divYield ? fmtPct(divYield, false) : '0.00%'}).
 
-${SECTION_5_VERDICT_BLOCK}
+${SECTION_5_VERDICT_BLOCKS.FINANCIAL_SERVICES}
 
 #### 6. Verifiche Critiche (Bilancio / Pillar 3 / Guidance) & Disclaimer
 - **3-4 verifiche puntuali** calibrate sul sotto-settore (es. per Banche: CET1 Ratio fully loaded, Cost/Income, Costo del Rischio e NPL Ratio, sensibilità NII a -100 bps di tassi, autorizzazioni BCE su buyback; per Assicurazioni: Solvency II, Combined Ratio, duration bond portfolio).
@@ -1643,7 +1727,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg (distinguendo tra consolidamento/pullback contenuto e downtrend profondo) e definisci la modalità d'ingresso (tranche/PAC vs attesa supporti/inversione).
 - Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto al Beta (${fmtNum(beta, 2)}) e al rendimento da dividendo.
 
-${SECTION_5_VERDICT_BLOCK}
+${SECTION_5_VERDICT_BLOCKS.VALUE}
 
 #### 6. Verifiche Critiche (Bilancio / Guidance) & Disclaimer
 - **3-4 verifiche puntuali** (es. scadenze e costo medio del debito, CapEx di mantenimento vs crescita, trend quota di mercato, passività potenziali/off-balance-sheet, guidance margini).
@@ -1757,7 +1841,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta il posizionamento rispetto a SMA 50gg e SMA 200gg rapportandolo al Beta (${fmtNum(beta, 2)}): sui titoli difensivi a bassa volatilità, uno scarto moderato dalle medie segnala spesso consolidamento o rotazione sui tassi più che un crollo strutturale. Definisci una strategia di accumulo coerente (tranche/PAC su supporti o yield target).
 - Valuta la coerenza di Stop Loss, Take Profit e Alert Watchlist tenendo conto del profilo difensivo e dello stacco cedole.
 
-${SECTION_5_VERDICT_BLOCK}
+${SECTION_5_VERDICT_BLOCKS.DIFENSIVO}
 
 #### 6. Verifiche Critiche (Bilancio / Piano Industriale) & Disclaimer
 - **3-4 verifiche puntuali** calibrate sul sotto-settore (es. profilo scadenze debito e quota a tasso fisso; split crescita organica volumi vs prezzi; CapEx di mantenimento vs sviluppo e quadro regolatorio/WACC; scadenze brevetti/pipeline R&D).
@@ -1865,7 +1949,7 @@ ${buildSensitivityTableFormatNote(sym)}
 - Valuta proporzionalmente il posizionamento rispetto a SMA 50gg e SMA 200gg: sui Quality Compounder i pullback controllati verso o sotto la SMA 200 rappresentano spesso finestre di accumulo a tranche/PAC, purché la tesi fondamentale e i margini restino intatti.
 - Commenta la coerenza di Stop Loss, Take Profit e Alert Watchlist rispetto a Beta (${fmtNum(beta, 2)}) e volatilità storica.
 
-${SECTION_5_VERDICT_BLOCK}
+${SECTION_5_VERDICT_BLOCKS.GARP_QUALITY}
 
 #### 6. Verifiche Critiche (Bilancio / Earnings Call) & Disclaimer
 - **3-4 verifiche puntuali** (es. incidenza SBC su FCF e buyback netto reale; split crescita organica vs M&A/cambi; traiettoria CapEx e ROIC incrementale; rischi competitivi/regolatori o esposizione geografica).
@@ -1906,7 +1990,7 @@ function computePromptTemplateSignature(category) {
     key,
     baseVersion: PROMPT_BASE_VERSIONS[key] || 1,
     builderSource: builderFn ? builderFn.toString() : buildWatchlistStockAnalysisPrompt.toString(),
-    section5: SECTION_5_VERDICT_BLOCK,
+    section5: SECTION_5_VERDICT_BLOCKS[key] || SECTION_5_VERDICT_BLOCK,
     tableRule: buildSensitivityTableFormatNote.toString(),
     styleCfg: builderFn ? null : styleCfg
   });
