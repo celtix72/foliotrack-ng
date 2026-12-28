@@ -146,7 +146,43 @@ async function fetchUnifiedQuote(ticker, exchange, forcedSource = null) {
     try {
       const usedSource = quote.source || preferredSource || 'YAHOO';
       const todayDateStr = getTradingDateStr();
-      const quoteDateStr = quote.quoteDate || todayDateStr;
+      let quoteDateStr = quote.quoteDate || todayDateStr;
+
+      // Never let a stale quote response overwrite newer verified YAHOO/BORSA_ITALIANA historical closes
+      try {
+        const latestVerified = db.prepare(`
+          SELECT date, close, source FROM asset_quotes
+          WHERE ticker = ? AND source IN ('YAHOO', 'BORSA_ITALIANA') AND close > 0
+          ORDER BY date DESC LIMIT 1
+        `).get(symbol);
+        if (latestVerified && latestVerified.date && quoteDateStr < latestVerified.date) {
+          // Attempt live recent historical refresh for YAHOO-sourced tickers first
+          if (usedSource === 'YAHOO') {
+            const sinceDate = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
+            const freshHist = await yahoo.getHistorical(symbol, sinceDate, '1d').catch(() => []);
+            const validFresh = (freshHist || []).filter(b => b && b.date && Number(b.close) > 0).sort((a, b) => a.date.localeCompare(b.date));
+            if (validFresh.length > 0 && validFresh[validFresh.length - 1].date > quoteDateStr) {
+              quote._recentBars = validFresh;
+              const newest = validFresh[validFresh.length - 1];
+              quote.currentPrice = Number(newest.close);
+              quoteDateStr = newest.date;
+              quote.quoteDate = newest.date;
+              quote.previousClose = Number(newest.close);
+              quote.changeValue = 0.0;
+              quote.changePercent = 0.0;
+            }
+          }
+          if (quoteDateStr < latestVerified.date) {
+            quote.currentPrice = Number(latestVerified.close);
+            quoteDateStr = latestVerified.date;
+            quote.quoteDate = latestVerified.date;
+            quote.previousClose = Number(latestVerified.close);
+            quote.changeValue = 0.0;
+            quote.changePercent = 0.0;
+          }
+        }
+      } catch {}
+
       const isPriorDay = Boolean(quoteDateStr < todayDateStr);
 
       const finalChangeVal = isPriorDay ? 0.0 : (quote.changeValue || 0.0);
@@ -242,6 +278,29 @@ async function fetchUnifiedQuote(ticker, exchange, forcedSource = null) {
       `);
 
       upsertQuote.run(symbol, dateStr, quote.currentPrice, quote.volume || 0, usedSource);
+
+      if (Array.isArray(quote._recentBars) && quote._recentBars.length > 0) {
+        try {
+          const syncBars = db.transaction((bars) => {
+            for (const b of bars) {
+              if (b && b.date && Number(b.close) > 0) {
+                upsertQuote.run(symbol, b.date, Number(b.close), Number(b.volume) || 0, usedSource);
+              }
+            }
+            if (bars.length > 5 && usedSource === 'YAHOO') {
+              const minD = bars[0].date;
+              const maxD = bars[bars.length - 1].date;
+              const validDates = new Set(bars.map(b => b.date));
+              const googleRows = db.prepare(`SELECT date FROM asset_quotes WHERE ticker = ? AND source = 'GOOGLE' AND date >= ? AND date <= ?`).all(symbol, minD, maxD);
+              const delStmt = db.prepare(`DELETE FROM asset_quotes WHERE ticker = ? AND date = ? AND source = 'GOOGLE'`);
+              for (const gr of googleRows) {
+                if (!validDates.has(gr.date)) delStmt.run(symbol, gr.date);
+              }
+            }
+          });
+          syncBars(quote._recentBars);
+        } catch {}
+      }
 
       // Auto-classify equity style category when applicable (preserving manual overrides)
       try {
@@ -405,6 +464,20 @@ async function fetchUnifiedHistorical(ticker, period = '5Y', forcedSource = null
         `);
         for (const pt of rows) {
           stmt.run(symbol, pt.date, pt.close, pt.volume || 0, pt.source || preferredSource || 'YAHOO');
+        }
+        // Clean stray GOOGLE fallback points on exchange holidays within live YAHOO/BORSA_ITALIANA range
+        if (rows.length > 5 && symbol !== 'BTP10Y') {
+          const minD = rows[0].date;
+          const maxD = rows[rows.length - 1].date;
+          const validDates = new Set(rows.map(r => r.date));
+          const staleFallbackRows = db.prepare(`
+            SELECT date FROM asset_quotes
+            WHERE ticker = ? AND source = 'GOOGLE' AND date >= ? AND date <= ?
+          `).all(symbol, minD, maxD);
+          const delStmt = db.prepare(`DELETE FROM asset_quotes WHERE ticker = ? AND date = ? AND source = 'GOOGLE'`);
+          for (const sr of staleFallbackRows) {
+            if (!validDates.has(sr.date)) delStmt.run(symbol, sr.date);
+          }
         }
       });
       insertBatch(points);

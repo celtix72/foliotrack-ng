@@ -540,26 +540,55 @@ router.get('/chart/:ticker', optionalAuth, async (req, res) => {
       `).all(ticker, daysBack);
     }
 
-    // Ensure latest quote from assets table (updated today) is included as the final point
+    // Ensure latest quote from assets table (updated today) is included as the final point,
+    // OR reconcile stale assets.currentPrice when verified historical bars are strictly newer.
+    let syncedAssetMeta = null;
     try {
-      const asset = db.prepare('SELECT currentPrice, previousClose, quoteDate, currency FROM assets WHERE ticker = ?').get(ticker.toUpperCase());
-      if (asset && asset.currentPrice > 0 && points && points.length > 0) {
+      const cleanTicker = ticker.toUpperCase();
+      const asset = db.prepare('SELECT currentPrice, previousClose, changePercent, quoteDate, currency FROM assets WHERE ticker = ?').get(cleanTicker);
+      if (asset && points && points.length > 0) {
         const lastPt = points[points.length - 1];
         const todayStr = new Date().toISOString().split('T')[0];
-        const quoteDate = asset.quoteDate ? String(asset.quoteDate).slice(0, 10) : todayStr;
+        const quoteDate = asset.quoteDate ? String(asset.quoteDate).slice(0, 10) : null;
+        const isVerifiedBar = lastPt.source === 'YAHOO' || lastPt.source === 'BORSA_ITALIANA';
 
-        if (lastPt.date < quoteDate) {
-          points.push({
-            date: quoteDate,
-            open: lastPt.close || asset.previousClose || asset.currentPrice,
-            high: Math.max(lastPt.close || asset.currentPrice, asset.currentPrice),
-            low: Math.min(lastPt.close || asset.currentPrice, asset.currentPrice),
-            close: asset.currentPrice,
-            volume: 0,
-            source: 'LIVE_TODAY'
-          });
-        } else if (lastPt.date === quoteDate && asset.currentPrice !== lastPt.close) {
-          lastPt.close = asset.currentPrice;
+        if (isVerifiedBar && quoteDate && Number(lastPt.close) > 0 && lastPt.date > quoteDate) {
+          const prevPt = points.length >= 2 ? points[points.length - 2] : null;
+          const isSameDay = lastPt.date === todayStr;
+          const syncedPrev = (isSameDay && prevPt && Number(prevPt.close) > 0) ? Number(prevPt.close) : Number(lastPt.close);
+          const syncedChgVal = isSameDay ? Number((Number(lastPt.close) - syncedPrev).toFixed(4)) : 0;
+          const syncedChgPct = (isSameDay && syncedPrev > 0) ? Number(((syncedChgVal / syncedPrev) * 100).toFixed(4)) : 0;
+          db.prepare(`
+            UPDATE assets
+            SET currentPrice = ?, previousClose = ?, changeValue = ?, changePercent = ?, quoteDate = ?, updatedAt = datetime('now')
+            WHERE ticker = ?
+          `).run(Number(lastPt.close), syncedPrev, syncedChgVal, syncedChgPct, lastPt.date, cleanTicker);
+          syncedAssetMeta = {
+            currentPrice: Number(lastPt.close),
+            previousClose: syncedPrev,
+            changePercent: syncedChgPct,
+            quoteDate: lastPt.date
+          };
+        } else if (asset.currentPrice > 0 && quoteDate) {
+          if (lastPt.date < quoteDate) {
+            points.push({
+              date: quoteDate,
+              open: lastPt.close || asset.previousClose || asset.currentPrice,
+              high: Math.max(lastPt.close || asset.currentPrice, asset.currentPrice),
+              low: Math.min(lastPt.close || asset.currentPrice, asset.currentPrice),
+              close: asset.currentPrice,
+              volume: 0,
+              source: 'LIVE_TODAY'
+            });
+          } else if (lastPt.date === quoteDate && asset.currentPrice !== lastPt.close) {
+            lastPt.close = asset.currentPrice;
+          }
+          syncedAssetMeta = {
+            currentPrice: asset.currentPrice,
+            previousClose: asset.previousClose,
+            changePercent: asset.changePercent ?? 0,
+            quoteDate
+          };
         }
       }
     } catch { }
@@ -569,6 +598,7 @@ router.get('/chart/:ticker', optionalAuth, async (req, res) => {
       ticker: ticker.toUpperCase(),
       period,
       count: (points || []).length,
+      ...(syncedAssetMeta || {}),
       points: points || [],
       data: points || []
     });

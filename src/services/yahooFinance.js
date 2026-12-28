@@ -416,11 +416,9 @@ async function getQuote(symbol) {
       return null;
     }
 
-    const price = Number(q.regularMarketPrice) || 0.0;
-    const change = Number(q.regularMarketChange) || 0.0;
-    const changePercentRaw = Number(q.regularMarketChangePercent) || 0.0;
-
-    let dividendYield = calculateSanitizedDividendYield(q, price, cleanSymbol);
+    let price = Number(q.regularMarketPrice) || 0.0;
+    let change = Number(q.regularMarketChange) || 0.0;
+    let changePercentRaw = Number(q.regularMarketChangePercent) || 0.0;
 
     // Determine the calendar date of the regular market session trade
     let quoteDateStr = null;
@@ -434,6 +432,46 @@ async function getQuote(symbol) {
     } else {
       quoteDateStr = getTradingDateStr();
     }
+
+    const todayStr = getTradingDateStr();
+    let recentBars = null;
+    let epsVal = q.epsTrailingTwelveMonths || null;
+    let peVal = q.trailingPE || null;
+
+    // Guard against frozen Yahoo quote metadata (e.g. 1ASML.MI where regularMarketTime stalls months behind chart() bars)
+    const quoteMs = quoteDateStr ? Date.parse(`${quoteDateStr}T12:00:00Z`) : NaN;
+    const todayMs = Date.parse(`${todayStr}T12:00:00Z`);
+    const daysBehindToday = (isFinite(quoteMs) && isFinite(todayMs)) ? ((todayMs - quoteMs) / 86400000) : 0;
+    if (daysBehindToday > 4 && price > 0) {
+      try {
+        const sinceDate = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
+        const histBars = await getHistorical(cleanSymbol, sinceDate, '1d');
+        const validBars = (histBars || [])
+          .filter(b => b && b.date && Number(b.close) > 0)
+          .sort((a, b) => a.date.localeCompare(b.date));
+        const lastBar = validBars.length ? validBars[validBars.length - 1] : null;
+        if (lastBar && lastBar.date > quoteDateStr) {
+          recentBars = validBars;
+          price = Number(lastBar.close);
+          quoteDateStr = lastBar.date;
+          regularMarketTimeIso = `${lastBar.date}T16:30:00.000Z`;
+          if (epsVal && Number(epsVal) > 0) {
+            peVal = Number((price / Number(epsVal)).toFixed(2));
+          }
+          if (quoteDateStr === todayStr && validBars.length >= 2) {
+            const prevBar = validBars[validBars.length - 2];
+            const prevCloseBar = Number(prevBar.close) || price;
+            change = Number((price - prevCloseBar).toFixed(4));
+            changePercentRaw = prevCloseBar > 0 ? Number(((change / prevCloseBar) * 100).toFixed(4)) : 0.0;
+          } else {
+            change = 0.0;
+            changePercentRaw = 0.0;
+          }
+        }
+      } catch {}
+    }
+
+    let dividendYield = calculateSanitizedDividendYield(q, price, cleanSymbol);
 
     let preMarketTimeIso = null;
     if (q.preMarketTime) {
@@ -451,7 +489,7 @@ async function getQuote(symbol) {
       postMarketTimeIso = d.toISOString();
     }
 
-    const todayStr = getTradingDateStr();
+    const latestBar = (recentBars && recentBars.length > 0) ? recentBars[recentBars.length - 1] : null;
     const isTodayQuote = Boolean(quoteDateStr && quoteDateStr === todayStr);
 
     // If the asset has not traded in today's regular session yet (e.g. quote is from yesterday),
@@ -463,7 +501,9 @@ async function getQuote(symbol) {
     if (isTodayQuote) {
       changeValue = change;
       changePercent = changePercentRaw;
-      previousClose = Number(q.regularMarketPreviousClose) || (price - change);
+      previousClose = (recentBars && recentBars.length >= 2)
+        ? (Number(recentBars[recentBars.length - 2].close) || (price - change))
+        : (Number(q.regularMarketPreviousClose) || (price - change));
     } else {
       previousClose = price;
       changeValue = 0.0;
@@ -477,13 +517,14 @@ async function getQuote(symbol) {
       currentPrice: price,
       changeValue,
       changePercent,
-      openPrice: isTodayQuote ? (Number(q.regularMarketOpen) || price) : price,
-      highPrice: isTodayQuote ? (Number(q.regularMarketDayHigh) || price) : price,
-      lowPrice: isTodayQuote ? (Number(q.regularMarketDayLow) || price) : price,
+      openPrice: isTodayQuote ? (Number(latestBar?.open ?? q.regularMarketOpen) || price) : (Number(latestBar?.open) || price),
+      highPrice: isTodayQuote ? (Number(latestBar?.high ?? q.regularMarketDayHigh) || price) : (Number(latestBar?.high) || price),
+      lowPrice: isTodayQuote ? (Number(latestBar?.low ?? q.regularMarketDayLow) || price) : (Number(latestBar?.low) || price),
       previousClose,
-      pe: q.trailingPE || null,
+      pe: peVal,
       forwardPE: q.forwardPE || null,
-      eps: q.epsTrailingTwelveMonths || null,
+      eps: epsVal,
+      ...(recentBars ? { _recentBars: recentBars } : {}),
       dividendYield,
       dividendRate: Number(q.dividendRate || q.trailingAnnualDividendRate) || 0.0,
       currency: q.currency || 'EUR',
@@ -609,7 +650,25 @@ async function getFundamentals(symbol) {
 
     let dividendYield = 0.0;
     const cleanUpper = cleanSymbol.toUpperCase();
-    const curPrice = fd.currentPrice || sd.regularMarketPrice || pr.regularMarketPrice || 0;
+    let curPrice = fd.currentPrice || sd.regularMarketPrice || pr.regularMarketPrice || 0;
+    if (pr.regularMarketTime && curPrice > 0) {
+      try {
+        const regD = pr.regularMarketTime instanceof Date
+          ? pr.regularMarketTime
+          : new Date(Number(pr.regularMarketTime) * (Number(pr.regularMarketTime) < 1e11 ? 1000 : 1));
+        const regDateStr = !isNaN(regD.getTime()) ? getTradingDateStr(regD) : null;
+        const todayFundStr = getTradingDateStr();
+        const regDaysOld = regDateStr ? ((Date.parse(`${todayFundStr}T12:00:00Z`) - Date.parse(`${regDateStr}T12:00:00Z`)) / 86400000) : 0;
+        if (regDaysOld > 4) {
+          const sinceDate = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
+          const histBars = await getHistorical(cleanSymbol, sinceDate, '1d');
+          const lastBar = (histBars || []).filter(b => b && b.date && Number(b.close) > 0).sort((a, b) => a.date.localeCompare(b.date)).pop();
+          if (lastBar && lastBar.date > regDateStr) {
+            curPrice = Number(lastBar.close);
+          }
+        }
+      } catch {}
+    }
     if (cleanUpper === 'PYPL' || cleanUpper === 'NEXI.MI') {
       dividendYield = 0.0;
     } else if (cleanUpper === 'NOV.DE') {

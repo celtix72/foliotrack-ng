@@ -1317,14 +1317,14 @@
                 </span>
               </div>
               <div class="text-[10px] sm:text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono">
-                <span>Ultima: <strong class="text-gray-900 dark:text-white font-bold">${fmtPrice(currentPrice, currency)}</strong></span>
+                <span>Ultima: <strong id="modalLastPriceValue" class="text-gray-900 dark:text-white font-bold">${fmtPrice(currentPrice, currency)}</strong></span>
                 ${(assetInfo.preMarketPrice && Number(assetInfo.preMarketPrice) > 0) ? `
                   <span class="inline-flex items-center space-x-1 px-1 py-0.2 rounded text-[9px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 shrink-0">
                     <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
                     <span>PRE: ${fmtPrice(assetInfo.preMarketPrice, currency)}</span>
                   </span>
                 ` : ''}
-                <span>${renderVariationBadge(dayChangePct)}</span>
+                <span id="modalDayChangeBadge">${renderVariationBadge(dayChangePct)}</span>
               </div>
             </div>
 
@@ -1873,6 +1873,24 @@
 
       const chartData = await chartRes.json();
       let points = (chartData && (chartData.points || chartData.data)) || [];
+
+      if (chartData && Number(chartData.currentPrice) > 0) {
+        const syncedPrice = Number(chartData.currentPrice);
+        const lastPriceEl = document.getElementById('modalLastPriceValue');
+        if (lastPriceEl) lastPriceEl.textContent = fmtPrice(syncedPrice, currency);
+        const chgEl = document.getElementById('modalDayChangeBadge');
+        if (chgEl && chartData.changePercent !== undefined && chartData.changePercent !== null) {
+          chgEl.innerHTML = renderVariationBadge(Number(chartData.changePercent));
+        }
+        const assetInMem = allAssets.find(a => a.ticker.toUpperCase() === ticker.toUpperCase());
+        if (assetInMem && Math.abs(Number(assetInMem.currentPrice) - syncedPrice) > 1e-6) {
+          assetInMem.currentPrice = syncedPrice;
+          if (chartData.previousClose) assetInMem.previousClose = Number(chartData.previousClose);
+          if (chartData.quoteDate) assetInMem.quoteDate = chartData.quoteDate;
+          renderDesktopTable();
+          renderMobileList();
+        }
+      }
 
       let allTxs = [];
       if (txRes && txRes.ok) {

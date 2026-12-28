@@ -29,12 +29,15 @@ router.use(requireAuth);
  * @param {number} currentPrice - Latest available price
  * @returns {object} Percentage changes across 1W, 1M, 3M, 1Y, 3Y
  */
-function computePeriodChanges(db, ticker, currentPrice) {
+function computePeriodChanges(db, ticker, currentPrice, quoteDate = null) {
   if (!currentPrice || currentPrice <= 0) {
     return { '1W': null, '1M': null, '3M': null, '1Y': null, '3Y': null };
   }
 
-  const now = new Date();
+  const cleanDate = quoteDate && /^\d{4}-\d{2}-\d{2}/.test(String(quoteDate))
+    ? String(quoteDate).slice(0, 10)
+    : null;
+  const now = cleanDate ? new Date(`${cleanDate}T12:00:00Z`) : new Date();
   const getRefDate = (daysAgo) => {
     const d = new Date(now.getTime() - daysAgo * 24 * 60 * 60 * 1000);
     return d.toISOString().split('T')[0];
@@ -368,6 +371,7 @@ router.get('/', async (req, res) => {
         MAX(a.equityCategory) as equityCategory,
         MAX(a.equityCategorySource) as equityCategorySource,
         MAX(a.previousClose) as previousClose,
+        MAX(a.quoteDate) as quoteDate,
         MAX(a.preMarketPrice) as preMarketPrice,
         MAX(a.preMarketChange) as preMarketChange,
         MAX(a.preMarketChangePercent) as preMarketChangePercent,
@@ -432,6 +436,7 @@ router.get('/', async (req, res) => {
           a.equityCategory,
           a.equityCategorySource,
           a.previousClose,
+          a.quoteDate,
           a.preMarketPrice,
           a.preMarketChange,
           a.preMarketChangePercent,
@@ -549,6 +554,7 @@ router.get('/', async (req, res) => {
         region: resolvedRegion || null,
         marketArea: yahooFinance.classifyEquityMarketArea(sym, resolvedCountry, resolvedRegion),
         previousClose: Number(eq.previousClose) || Number(eq.currentPrice) || 0.0,
+        quoteDate: eq.quoteDate ? String(eq.quoteDate).slice(0, 10) : null,
         preMarketPrice: (eq.preMarketPrice !== undefined && eq.preMarketPrice !== null) ? Number(eq.preMarketPrice) : null,
         preMarketChange: (eq.preMarketChange !== undefined && eq.preMarketChange !== null) ? Number(eq.preMarketChange) : null,
         preMarketChangePercent: (eq.preMarketChangePercent !== undefined && eq.preMarketChangePercent !== null) ? Number(eq.preMarketChangePercent) : null,
@@ -614,6 +620,7 @@ router.get('/', async (req, res) => {
           region: resolvedRegion || null,
           marketArea: yahooFinance.classifyEquityMarketArea(sym, resolvedCountry, resolvedRegion),
           previousClose: Number(w.previousClose) || Number(w.currentPrice) || 0.0,
+          quoteDate: w.quoteDate ? String(w.quoteDate).slice(0, 10) : null,
           preMarketPrice: (w.preMarketPrice !== undefined && w.preMarketPrice !== null) ? Number(w.preMarketPrice) : null,
           preMarketChange: (w.preMarketChange !== undefined && w.preMarketChange !== null) ? Number(w.preMarketChange) : null,
           preMarketChangePercent: (w.preMarketChangePercent !== undefined && w.preMarketChangePercent !== null) ? Number(w.preMarketChangePercent) : null,
@@ -636,9 +643,33 @@ router.get('/', async (req, res) => {
       }
     }
 
+    const latestVerifiedQuoteStmt = db.prepare(`
+      SELECT date, close
+      FROM asset_quotes
+      WHERE UPPER(ticker) = ? AND source IN ('YAHOO', 'BORSA_ITALIANA') AND close > 0
+      ORDER BY date DESC
+      LIMIT 1
+    `);
+    const reconcileStaleAssetStmt = db.prepare(`
+      UPDATE assets
+      SET currentPrice = ?, previousClose = ?, changeValue = 0, changePercent = 0, quoteDate = ?, updatedAt = datetime('now')
+      WHERE UPPER(ticker) = ?
+    `);
+
     const assets = Array.from(itemsMap.values()).map(item => {
+      // If cached asset quoteDate lags behind a newer verified historical close, reconcile immediately
+      try {
+        const latestHist = latestVerifiedQuoteStmt.get(String(item.ticker || '').toUpperCase());
+        if (item.quoteDate && latestHist && latestHist.date && Number(latestHist.close) > 0 && latestHist.date > item.quoteDate) {
+          item.currentPrice = Number(latestHist.close);
+          item.previousClose = Number(latestHist.close);
+          item.quoteDate = latestHist.date;
+          reconcileStaleAssetStmt.run(item.currentPrice, item.previousClose, item.quoteDate, String(item.ticker || '').toUpperCase());
+        }
+      } catch {}
+
       const p = item.currentPrice;
-      const variations = computePeriodChanges(db, item.ticker, p);
+      const variations = computePeriodChanges(db, item.ticker, p, item.quoteDate);
 
       // Stop Loss status
       let slStatus = 'NORMAL';

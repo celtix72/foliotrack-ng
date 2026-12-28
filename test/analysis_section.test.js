@@ -855,4 +855,51 @@ describe('Stock Analysis & Watchlist Section (Analisi, SL/TP & Fundamentals)', (
     const emptyRow = helpers.renderDesktopAssetRow({ ...nvda, latestAiRecommendation: null });
     assert.ok(!emptyRow.includes('ai-rec-pill'));
   });
+
+  test('Reconciles stale asset quoteDate/currentPrice against newer verified historical bars so /api/analysis and /api/market/chart stay consistent', async () => {
+    const db = getDb();
+    // Simulate frozen Yahoo quote metadata (2026-10-02 @ 1652.80) while verified historical bars exist up to 2026-12-23 (@ 1261.00)
+    db.prepare(`
+      INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, previousClose, changePercent, currency, dataSource, exchange, quoteDate)
+      VALUES ('STALE_ASML.MI', 'ASML Holding Stale Test', 'EQUITY', 1652.80, 1652.80, 0, 'EUR', 'DELISTED', 'MIL', '2026-10-02')
+    `).run();
+    db.prepare(`
+      INSERT OR REPLACE INTO analysis_watchlist (ticker, name, isMonitored, createdAt, updatedAt)
+      VALUES ('STALE_ASML.MI', 'ASML Holding Stale Test', 1, datetime('now'), datetime('now'))
+    `).run();
+    db.prepare(`
+      INSERT OR REPLACE INTO asset_quotes (ticker, date, close, volume, source)
+      VALUES
+        ('STALE_ASML.MI', '2026-12-16', 1299.40, 3900, 'YAHOO'),
+        ('STALE_ASML.MI', '2026-12-21', 1295.40, 1946, 'YAHOO'),
+        ('STALE_ASML.MI', '2026-12-23', 1261.00, 1781, 'YAHOO')
+    `).run();
+
+    const analysisRes = await fetch(`${baseUrl}/api/analysis`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(analysisRes.status, 200);
+    const analysisData = await analysisRes.json();
+    const item = analysisData.assets.find(a => a.ticker === 'STALE_ASML.MI');
+    assert.ok(item, 'STALE_ASML.MI should be returned in /api/analysis');
+    assert.equal(item.currentPrice, 1261.00, 'Stale quote should reconcile to latest verified close');
+    assert.equal(item.quoteDate, '2026-12-23');
+    // 1W anchored backward from 2026-12-23 (<= 2026-12-16 = 1299.40): (1261 - 1299.4)/1299.4 = -2.96% (NEVER +27.59%)
+    assert.equal(item.variations['1W'], -2.96);
+
+    // Chart endpoint keeps consistent currentPrice and last point close
+    const chartRes = await fetch(`${baseUrl}/api/market/chart/STALE_ASML.MI?range=1M`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(chartRes.status, 200);
+    const chartData = await chartRes.json();
+    const pts = chartData.points || [];
+    assert.equal(pts[pts.length - 1].close, 1261.00);
+    assert.equal(chartData.currentPrice, 1261.00);
+
+    // Verify DB row itself was reconciled
+    const dbRow = db.prepare("SELECT currentPrice, quoteDate FROM assets WHERE ticker = 'STALE_ASML.MI'").get();
+    assert.equal(dbRow.currentPrice, 1261.00);
+    assert.equal(dbRow.quoteDate, '2026-12-23');
+  });
 });
