@@ -902,4 +902,175 @@ describe('Stock Analysis & Watchlist Section (Analisi, SL/TP & Fundamentals)', (
     assert.equal(dbRow.currentPrice, 1261.00);
     assert.equal(dbRow.quoteDate, '2026-12-23');
   });
+
+  test('AI asset news search identifies top 2 important news per ticker, stores in DB, and exposes them in fundamentals & analysis APIs', async () => {
+    const db = getDb();
+    const {
+      runAiNewsSearchForAssets,
+      getImportantNewsForTicker,
+      saveImportantNewsForTicker
+    } = require('../src/services/newsService');
+
+    db.prepare(`
+      INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, previousClose, currency, country, sector, dataSource, quoteDate)
+      VALUES ('NVDA', 'NVIDIA Corporation', 'EQUITY', 140.0, 138.0, 'USD', 'United States', 'Technology', 'YAHOO', '2026-12-24')
+    `).run();
+    db.prepare(`
+      INSERT OR REPLACE INTO analysis_watchlist (ticker, name, isMonitored, createdAt, updatedAt)
+      VALUES ('NVDA', 'NVIDIA Corporation', 1, datetime('now'), datetime('now'))
+    `).run();
+    db.prepare(`
+      INSERT OR REPLACE INTO analysis_fundamentals_cache (ticker, data, updatedAt)
+      VALUES ('NVDA', ?, datetime('now'))
+    `).run(JSON.stringify({
+      ticker: 'NVDA',
+      companyName: 'NVIDIA Corporation',
+      sector: 'Technology',
+      industry: 'Semiconductors',
+      country: 'United States',
+      currency: 'USD',
+      currentPrice: 140.0,
+      marketCap: 3400000000000,
+      trailingPE: 45.2,
+      forwardPE: 32.1
+    }));
+
+    // 1. Run AI news curation with injected candidates & AI executor (deterministic offline test)
+    const runRes = await runAiNewsSearchForAssets({
+      dbInstance: db,
+      userId: 1,
+      tickers: ['NVDA'],
+      candidateFetcher: async () => ([
+        {
+          title: '3 cheap penny stocks unrelated to semiconductors',
+          link: 'https://example.com/clickbait-spam',
+          publisher: 'SpamBlog',
+          pubDate: '2026-12-27T10:00:00Z',
+          snippet: 'Generic listicle article',
+          source: 'GOOGLE_NEWS_US'
+        },
+        {
+          title: 'NVIDIA announces Q4 Blackwell rack shipments accelerating above guidance',
+          link: 'https://finance.example.com/nvda-blackwell-q4',
+          publisher: 'Reuters',
+          pubDate: '2026-12-27T14:00:00Z',
+          snippet: 'Data center revenue momentum exceeds consensus expectations.',
+          source: 'YAHOO_FINANCE'
+        },
+        {
+          title: 'NVIDIA signs multi-year hyperscaler AI infrastructure expansion deal',
+          link: 'https://finance.example.com/nvda-hyperscaler-deal',
+          publisher: 'Bloomberg',
+          pubDate: '2026-12-26T16:30:00Z',
+          snippet: 'Multi-billion dollar GPU cluster contract through 2028.',
+          source: 'GOOGLE_NEWS_US'
+        }
+      ]),
+      aiExecutor: async () => ({
+        provider: 'gemini',
+        model: 'gemini-flash-latest',
+        text: JSON.stringify({
+          selected: [
+            {
+              candidateIndex: 1,
+              importanceRank: 1,
+              category: 'Guidance',
+              sentiment: 'POSITIVE',
+              summaryIt: 'Le consegne Blackwell nel Q4 accelerano oltre la guidance grazie alla domanda data center.'
+            },
+            {
+              candidateIndex: 2,
+              importanceRank: 2,
+              category: 'Contratto',
+              sentiment: 'POSITIVE',
+              summaryIt: 'Firmato accordo pluriennale da miliardi con un hyperscaler per infrastruttura AI fino al 2028.'
+            }
+          ]
+        })
+      })
+    });
+
+    assert.equal(runRes.success, true);
+    assert.equal(runRes.updatedAssets, 1);
+    assert.equal(runRes.totalNewsSaved, 2);
+    assert.equal(runRes.aiUsedCount, 1);
+
+    const stored = getImportantNewsForTicker('NVDA', 2, db);
+    assert.equal(stored.length, 2);
+    assert.equal(stored[0].rank, 1);
+    assert.equal(stored[0].category, 'Guidance');
+    assert.equal(stored[0].link, 'https://finance.example.com/nvda-blackwell-q4');
+    assert.equal(stored[1].rank, 2);
+    assert.equal(stored[1].category, 'Contratto');
+
+    // 2. Verify GET /api/analysis/:ticker/fundamentals includes importantNews
+    const fundRes = await fetch(`${baseUrl}/api/analysis/NVDA/fundamentals`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(fundRes.status, 200);
+    const fundData = await fundRes.json();
+    assert.ok(Array.isArray(fundData.importantNews));
+    assert.equal(fundData.importantNews.length, 2);
+    assert.equal(fundData.importantNews[0].title, 'NVIDIA announces Q4 Blackwell rack shipments accelerating above guidance');
+
+    // 3. Verify GET /api/analysis/:ticker/news endpoint
+    const newsRes = await fetch(`${baseUrl}/api/analysis/NVDA/news`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(newsRes.status, 200);
+    const newsData = await newsRes.json();
+    assert.equal(newsData.success, true);
+    assert.equal(newsData.news.length, 2);
+
+    // 4. Verify GET /api/analysis attaches importantNews on asset items
+    const listRes = await fetch(`${baseUrl}/api/analysis`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    const nvdaItem = listData.assets.find(a => a.ticker === 'NVDA');
+    assert.ok(nvdaItem);
+    assert.ok(Array.isArray(nvdaItem.importantNews));
+    assert.equal(nvdaItem.importantNews.length, 2);
+
+    // 5. Verify POST /api/analysis/news-search works across all Analisi titles (skipLive mode in test)
+    const searchAllRes = await fetch(`${baseUrl}/api/analysis/news-search`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({ skipLive: true })
+    });
+    assert.equal(searchAllRes.status, 200);
+    const searchAllData = await searchAllRes.json();
+    assert.equal(searchAllData.success, true);
+    assert.ok(searchAllData.totalAssets >= 1);
+
+    // Verify re-saving replaces prior rank entries cleanly without duplicates
+    saveImportantNewsForTicker('NVDA', [
+      { title: 'Updated single headline', link: 'https://finance.example.com/nvda-new', publisher: 'WSJ', pubDate: '2026-12-28T08:00:00Z' }
+    ], { aiProvider: 'gemini', aiModel: 'gemini-flash-latest' }, db);
+    const afterOverwrite = getImportantNewsForTicker('NVDA', 2, db);
+    assert.equal(afterOverwrite.length, 1);
+    assert.equal(afterOverwrite[0].title, 'Updated single headline');
+  });
+
+  test('Desktop & Mobile Analysis templates and analysis.js place AI top-2 news right under data source provenance and expose batch search trigger', () => {
+    const desktopHtml = fs.readFileSync(path.join(__dirname, '..', 'private_views', 'analysis.html'), 'utf8');
+    const mobileHtml = fs.readFileSync(path.join(__dirname, '..', 'private_views', 'analysis_mobile.html'), 'utf8');
+    const analysisJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'analysis.js'), 'utf8');
+
+    assert.ok(desktopHtml.includes('id="aiNewsSearchBtn"'), 'Desktop view must expose Ricerca News IA button');
+    assert.ok(mobileHtml.includes('id="mAiNewsSearchBtn"'), 'Mobile view must expose News IA button');
+
+    const sourceTagPos = analysisJs.indexOf('<!-- SOURCE PROVENANCE TOP TAG -->');
+    const newsCardPos = analysisJs.indexOf('id="modalAssetNewsCard"');
+    const chartCardPos = analysisJs.indexOf('<!-- TOP CARD: GRAFICO PREZZO');
+    assert.ok(sourceTagPos !== -1 && newsCardPos !== -1 && chartCardPos !== -1);
+    assert.ok(sourceTagPos < newsCardPos && newsCardPos < chartCardPos, 'News card must appear immediately under data source provenance and before price chart');
+    assert.ok(analysisJs.includes('function renderAssetImportantNewsHtml('));
+    assert.ok(analysisJs.includes('async function runAiNewsSearchAllAssets('));
+    assert.ok(analysisJs.includes('/api/analysis/news-search'));
+  });
 });

@@ -348,6 +348,25 @@ function createSchema(database) {
       createdAt TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS asset_important_news (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticker TEXT NOT NULL COLLATE NOCASE,
+      rank INTEGER NOT NULL DEFAULT 1,
+      title TEXT NOT NULL,
+      summary TEXT,
+      link TEXT NOT NULL,
+      publisher TEXT,
+      pubDate TEXT,
+      category TEXT,
+      sentiment TEXT,
+      source TEXT DEFAULT 'AI_SEARCH',
+      aiModel TEXT,
+      aiProvider TEXT,
+      userId INTEGER,
+      updatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(ticker, rank)
+    );
+
     CREATE TABLE IF NOT EXISTS analysis_watchlist (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ticker TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -509,6 +528,7 @@ function createSchema(database) {
 
     CREATE INDEX IF NOT EXISTS idx_portfolio_news_ticker ON portfolio_news(ticker);
     CREATE INDEX IF NOT EXISTS idx_portfolio_news_pubDate ON portfolio_news(pubDate DESC);
+    CREATE INDEX IF NOT EXISTS idx_asset_important_news_ticker ON asset_important_news(ticker, rank);
 
     CREATE INDEX IF NOT EXISTS idx_user_sessions_user_id ON user_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_user_sessions_expires_at ON user_sessions(expires_at);

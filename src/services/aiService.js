@@ -642,7 +642,7 @@ async function fetchGeminiSupportedModels(apiKey) {
 /**
  * Resilient multi-tier Google Gemini API caller with automatic model discovery and universal payload.
  */
-async function callGeminiGenerate({ apiKey, model, systemText, contents, temperature = 0.35 }) {
+async function callGeminiGenerate({ apiKey, model, systemText, contents, temperature = 0.35, maxOutputTokens = 8192, responseMimeType = null, tools = null }) {
   const cleanKey = String(apiKey || '').trim();
   if (!cleanKey) {
     throw new Error('Chiave API Google Gemini mancante o vuota.');
@@ -728,17 +728,22 @@ async function callGeminiGenerate({ apiKey, model, systemText, contents, tempera
         }
         const url = `https://generativelanguage.googleapis.com/${cand.version}/models/${cand.id}:generateContent?key=${cleanKey}`;
 
+        const genConfig = {
+          temperature,
+          maxOutputTokens
+        };
+        if (responseMimeType) genConfig.responseMimeType = responseMimeType;
+        const bodyPayload = {
+          contents: payloadContents,
+          generationConfig: genConfig
+        };
+        if (Array.isArray(tools) && tools.length > 0) bodyPayload.tools = tools;
+
         const res = await fetch(url, {
           signal: AbortSignal.timeout(90000),
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: payloadContents,
-            generationConfig: {
-              temperature,
-              maxOutputTokens: 8192
-            }
-          })
+          body: JSON.stringify(bodyPayload)
         });
 
         if (!res.ok) {
@@ -1545,6 +1550,7 @@ module.exports = {
   analyzeWatchlistStockWithAi,
   buildOpenRouterRequestOptions,
   callOpenAiCompatibleChat,
+  callGeminiGenerate,
   DEFAULT_OPENROUTER_MAX_TOKENS,
   fetchGeminiSupportedModels
 };

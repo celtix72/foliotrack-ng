@@ -5,6 +5,11 @@ const { requireAuth } = require('../middlewares/authMiddleware');
 const yahooFinance = require('../services/yahooFinance');
 const secEdgarService = require('../services/secEdgarService');
 const marketService = require('../services/marketService');
+const {
+  getImportantNewsForTicker,
+  getImportantNewsMapForTickers,
+  runAiNewsSearchForAssets
+} = require('../services/newsService');
 const { checkWatchlistPriceAlerts } = require('../services/notificationService');
 const {
   normalizeWatchlistAlertType,
@@ -333,6 +338,63 @@ router.post('/refresh-all', async (req, res) => {
     console.error('[Analysis] Refresh all error:', err);
     return res.status(500).json({ success: false, error: err.message });
   }
+});
+
+/**
+ * POST /api/analysis/news-search
+ * Runs on-demand AI news discovery & ranking across all Analisi equity assets (or a targeted ticker/list)
+ * and persists the top 2 most important and recent news items per asset.
+ */
+router.post('/news-search', async (req, res) => {
+  try {
+    const db = getDb();
+    const rawTicker = req.body?.ticker ? String(req.body.ticker).trim().toUpperCase() : null;
+    const rawTickers = Array.isArray(req.body?.tickers)
+      ? req.body.tickers.map(t => String(t || '').trim().toUpperCase()).filter(Boolean)
+      : (rawTicker ? [rawTicker] : null);
+
+    const result = await runAiNewsSearchForAssets({
+      dbInstance: db,
+      userId: req.user.id,
+      tickers: rawTickers,
+      provider: req.body?.provider || null,
+      model: req.body?.model || null,
+      skipLive: req.body?.skipLive === true
+    });
+
+    const importantNewsByTicker = {};
+    if (Array.isArray(rawTickers) && rawTickers.length > 0) {
+      for (const sym of rawTickers) {
+        importantNewsByTicker[sym] = getImportantNewsForTicker(sym, 2, db);
+      }
+    }
+
+    return res.json({
+      ...result,
+      importantNewsByTicker
+    });
+  } catch (err) {
+    console.error('[Analysis] AI news search error:', err);
+    return res.status(500).json({ success: false, error: 'Errore ricerca IA news: ' + err.message });
+  }
+});
+
+/**
+ * GET /api/analysis/:ticker/news
+ * Returns the top 2 AI-curated important news items for a single ticker.
+ */
+router.get('/:ticker/news', (req, res) => {
+  const ticker = String(req.params.ticker || '').trim().toUpperCase();
+  if (!ticker) {
+    return res.status(400).json({ success: false, error: 'Ticker obbligatorio' });
+  }
+  const db = getDb();
+  const news = getImportantNewsForTicker(ticker, 2, db);
+  return res.json({
+    success: true,
+    ticker,
+    news
+  });
 });
 
 /**
@@ -710,6 +772,11 @@ router.get('/', async (req, res) => {
       };
     });
 
+    const newsMap = getImportantNewsMapForTickers(assets.map(a => a.ticker), db);
+    for (const a of assets) {
+      a.importantNews = newsMap.get(String(a.ticker || '').toUpperCase()) || [];
+    }
+
     // Sort: OPEN first, then CLOSE, then WATCHLIST, then alphabetically by ticker
     const originPriority = { OPEN: 1, CLOSE: 2, WATCHLIST: 3 };
     assets.sort((a, b) => {
@@ -813,6 +880,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
           success: true,
           ticker,
           fundamentals: parsed,
+          importantNews: getImportantNewsForTicker(ticker, 2, db),
           cachedAt: cached.updatedAt,
           source: 'CACHE'
         });
@@ -832,6 +900,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
         success: true,
         ticker,
         fundamentals: liveFundamentals,
+        importantNews: getImportantNewsForTicker(ticker, 2, db),
         cachedAt: new Date().toISOString(),
         source: 'LIVE'
       });
@@ -845,6 +914,7 @@ router.get('/:ticker/fundamentals', async (req, res) => {
           success: true,
           ticker,
           fundamentals: parsed,
+          importantNews: getImportantNewsForTicker(ticker, 2, db),
           cachedAt: cached.updatedAt,
           source: 'STALE_CACHE'
         });
