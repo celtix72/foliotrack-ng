@@ -260,7 +260,8 @@ function formatMoverRow(item, fontStyle = 'standard') {
  * @param {boolean} [isTest=false]
  * @returns {{top3: Array<object>, flop3: Array<object>}}
  */
-function getUserTopAndBottomMovers(userId, isTest = false) {
+function getUserTopAndBottomMovers(userId, isTest = false, options = {}) {
+  const includeMeta = Boolean(options && options.includeMeta);
   const db = getDb();
   let portfolios = [];
   try {
@@ -287,13 +288,17 @@ function getUserTopAndBottomMovers(userId, isTest = false) {
         for (const h of snap.metrics.holdings) {
           if (!h.ticker || (Number(h.quantity) || 0) <= 1e-6) continue;
           const cleanTicker = h.ticker.toUpperCase().trim();
+          const hPct = Number(h.changePercent) || 0;
           const existing = holdingsByTicker.get(cleanTicker) || {
             ticker: cleanTicker,
             name: h.name || cleanTicker,
-            changePercent: Number(h.changePercent) || 0,
+            changePercent: hPct,
             valueCreatedEur: 0,
             marketValue: 0
           };
+          if (Math.abs(hPct) > Math.abs(existing.changePercent)) {
+            existing.changePercent = hPct;
+          }
           existing.valueCreatedEur += (Number(h.dayPnlEur) || 0);
           existing.marketValue += (Number(h.marketValue) || 0);
           holdingsByTicker.set(cleanTicker, existing);
@@ -314,7 +319,10 @@ function getUserTopAndBottomMovers(userId, isTest = false) {
 
   if (!isTest) {
     if (activeMovers.length === 0) {
-      return { top3: [], flop3: [] };
+      const flatSorted = [...holdingsList].sort((a, b) => (b.marketValue || 0) - (a.marketValue || 0)).slice(0, 6);
+      return includeMeta
+        ? { top3: [], flop3: [], holdingsCount: holdingsList.length, activeMoversCount: 0, flatHoldings: flatSorted }
+        : { top3: [], flop3: [] };
     }
     const sortedDesc = [...activeMovers].sort((a, b) => b.changePercent - a.changePercent);
     const sortedAsc = [...activeMovers].sort((a, b) => a.changePercent - b.changePercent);
@@ -326,7 +334,9 @@ function getUserTopAndBottomMovers(userId, isTest = false) {
       flop3 = sortedAsc.slice(0, Math.min(3, activeMovers.length));
     }
 
-    return { top3, flop3 };
+    return includeMeta
+      ? { top3, flop3, holdingsCount: holdingsList.length, activeMoversCount: activeMovers.length, flatHoldings: [] }
+      : { top3, flop3 };
   }
 
   if (holdingsList.length >= 2) {
@@ -440,13 +450,37 @@ async function checkMarketOpenNotification(userId, now = new Date()) {
     return { sent: false, reason: `Notifica già inviata per la data ${todayRomeStr}` };
   }
 
-  // Build top 3 and bottom 3 table with emoticons and value created
-  const moversTable = buildMoversTableText(userId, false);
+  const moversMeta = getUserTopAndBottomMovers(userId, false, { includeMeta: true });
+
+  // Wait during opening auction / feed delay (09:00-09:29 CET) until at least one holding has non-zero intraday quotes
+  if (moversMeta.holdingsCount > 0 && moversMeta.activeMoversCount === 0 && currentHHMM < '09:30') {
+    return {
+      sent: false,
+      reason: 'In attesa dei primi prezzi intraday post-apertura (09:00-09:30 CET)'
+    };
+  }
+
+  const totals = getUserPortfolioTotals(userId);
+  const hasDayDelta = Math.abs(Number(totals.dayPnl) || 0) >= 0.5;
+  const daySign = totals.dayPnl >= 0 ? '+' : '-';
+  const summaryHeader = totals.totalValue > 0
+    ? `Borse europee attive • Lordo: €${Math.round(totals.totalValue).toLocaleString('it-IT')}${hasDayDelta ? ` (Δ 1D: ${daySign}€${Math.round(Math.abs(totals.dayPnl)).toLocaleString('it-IT')})` : ''}`
+    : 'Borse europee attive. Quotazioni in tempo reale.';
+
+  let moversSection = '';
+  if (moversMeta.activeMoversCount > 0) {
+    moversSection = buildMoversTableText(userId, false);
+  } else if (moversMeta.flatHoldings && moversMeta.flatHoldings.length > 0) {
+    const fontStyle = settings.fontStyle || 'standard';
+    moversSection = moversMeta.flatHoldings.map(h => formatMoverRow(h, fontStyle)).join('\n');
+  } else {
+    moversSection = 'Nessuna variazione intraday disponibile al momento.';
+  }
 
   // Send push notification
   const payload = {
     title: '🔔 Apertura Mercati Finanziari (09:00 CET)',
-    body: `Borse europee attive. Quotazioni in tempo reale.\n\n${moversTable}`,
+    body: `${summaryHeader}\n\n${moversSection}`,
     icon: '/icons/icon-192.png',
     badge: '/favicon.svg',
     url: '/dashboard',

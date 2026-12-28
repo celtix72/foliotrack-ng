@@ -21,6 +21,8 @@ let lastSnapshotDate = null;
 let lastBackupDate = null;
 let lastDigestDate = null;
 let lastQuotesSyncTime = null;
+let lastClosedMarketLogTime = null;
+let lastOpenSessionSyncDate = null;
 let lastNewsSyncTime = null;
 let lastBatchPollTime = null;
 let cachedFrequencyMinutes = null;
@@ -111,22 +113,26 @@ function getQuotesSchedulerStatus() {
  * 3. Daily NAV snapshot (once daily at close).
  * 4. Daily backup (nightly, e.g. at 02:00 or once daily).
  */
-async function runScheduledTick() {
+async function runScheduledTick(options = {}) {
   if (isTickRunning) {
     return;
   }
   isTickRunning = true;
   try {
-  const now = new Date();
+  const now = options.nowOverride ? new Date(options.nowOverride) : new Date();
+  const quoteUpdater = options.quoteUpdater || updateAllAssetPrices;
   const currentDateStr = now.toISOString().split('T')[0];
   const currentHour = now.getHours();
   const nowMs = now.getTime();
 
   let todayRomeStr = '';
+  let currentRomeHHMM = '';
   try {
     todayRomeStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(now);
+    currentRomeHHMM = new Intl.DateTimeFormat('it-IT', { timeZone: 'Europe/Rome', hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
   } catch {
     todayRomeStr = currentDateStr;
+    currentRomeHHMM = '09:01';
   }
 
   // At the start of every trading day (or on startup), reset prior day deltas so today's session starts strictly at 0 delta
@@ -160,18 +166,44 @@ async function runScheduledTick() {
     } catch {}
   }
 
-  if (lastQuotesSyncTime === null || isNaN(lastQuotesSyncTime) || (nowMs - lastQuotesSyncTime) >= freqMs) {
-    const marketStatus = isFinancialMarketOpen(now);
-    const syncOnlyMarketHours = getSetting(1, 'sync_only_market_hours', false) !== 'false';
+  const marketStatus = isFinancialMarketOpen(now);
+  const syncOnlyMarketHours = getSetting(1, 'sync_only_market_hours', false) !== 'false';
 
-    if (syncOnlyMarketHours && !marketStatus.isOpen) {
-      lastQuotesSyncTime = nowMs;
+  let hasPendingMarketOpenSync = false;
+  if (marketStatus.isOpen && currentRomeHHMM >= '09:00' && currentRomeHHMM < '09:30') {
+    try {
+      const db = getDb();
+      const users = db.prepare('SELECT id FROM users').all();
+      for (const u of users) {
+        const enabled = getSetting(u.id, 'notif_market_open_enabled', false);
+        const sentDate = getSetting(u.id, 'notif_last_market_open_date', false);
+        if (enabled !== 'false' && sentDate !== todayRomeStr) {
+          hasPendingMarketOpenSync = true;
+          break;
+        }
+      }
+    } catch {}
+  }
+
+  if (syncOnlyMarketHours && !marketStatus.isOpen) {
+    // Throttle closed-market log independently without clobbering lastQuotesSyncTime (so 09:00 CET open sync runs immediately!)
+    if (lastClosedMarketLogTime === null || (nowMs - lastClosedMarketLogTime) >= freqMs) {
+      lastClosedMarketLogTime = nowMs;
       console.log(`[Scheduler] Mercati finanziari chiusi (${marketStatus.reason}). Aggiornamento periodico quotazioni sospeso.`);
-    } else {
+    }
+  } else {
+    const isFirstOpenSyncToday = marketStatus.isOpen && lastOpenSessionSyncDate !== todayRomeStr;
+    const isIntervalDue = lastQuotesSyncTime === null || isNaN(lastQuotesSyncTime) || (nowMs - lastQuotesSyncTime) >= freqMs;
+    const isOpeningRetryDue = hasPendingMarketOpenSync && (lastQuotesSyncTime === null || (nowMs - lastQuotesSyncTime) >= 60 * 1000);
+
+    if (isFirstOpenSyncToday || isIntervalDue || isOpeningRetryDue) {
       try {
         console.log(`[Scheduler] Esecuzione aggiornamento periodico quotazioni realtime (frequenza: ${freqMinutes}m)...`);
-        const res = await updateAllAssetPrices({ delayMs: 150 });
+        const res = await quoteUpdater({ delayMs: 150 });
         lastQuotesSyncTime = Date.now();
+        if (marketStatus.isOpen) {
+          lastOpenSessionSyncDate = todayRomeStr;
+        }
         console.log(`[Scheduler] Aggiornamento quotazioni completato: ${res.updated}/${res.total} (errori: ${res.failed})`);
 
         // Check asset percentage change and portfolio value change notifications
@@ -340,6 +372,12 @@ module.exports = {
   stopScheduler,
   getQuoteSyncFrequencyMinutes,
   setQuoteSyncFrequencyMinutes,
-  getQuotesSchedulerStatus
+  getQuotesSchedulerStatus,
+  __resetSchedulerStateForTest: () => {
+    lastResetDate = null;
+    lastQuotesSyncTime = null;
+    lastClosedMarketLogTime = null;
+    lastOpenSessionSyncDate = null;
+  }
 };
 

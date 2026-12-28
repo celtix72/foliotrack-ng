@@ -198,6 +198,83 @@ describe('Smartphone App Push Notifications & Market Closed Logic', () => {
       assert.ok(satRes.reason.includes('Weekend'));
     });
 
+    test('checkMarketOpenNotification defers 09:05 CET when intraday movers are all 0 and fires with real movers after quotes sync', async () => {
+      const db = getDb();
+      const { runScheduledTick, __resetSchedulerStateForTest } = require('../src/services/schedulerService');
+      const prevFontStyle = getNotificationSettings(1).fontStyle;
+      saveNotificationSettings(1, { marketOpenEnabled: true, syncOnlyMarketHours: true, fontStyle: 'standard' });
+      db.prepare("DELETE FROM settings WHERE key = 'notif_last_market_open_date'").run();
+
+      const pInfo = db.prepare(`
+        INSERT INTO portfolios (name, initialCash, currentCash, include_in_totals)
+        VALUES ('Morning Market Open Test', 5000, 5000, 1)
+      `).run();
+      const portId = pInfo.lastInsertRowid;
+      db.prepare('INSERT INTO portfolio_users (portfolio_id, user_id, role) VALUES (?, 1, ?)').run(portId, 'owner');
+      db.prepare(`
+        INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, previousClose, changePercent, changeValue, currency, quoteDate)
+        VALUES ('ASML.MI', 'ASML Milan Test', 'EQUITY', 1000.0, 1000.0, 0, 0, 'EUR', '2026-11-10')
+      `).run();
+      db.prepare(`
+        INSERT INTO transactions (portfolioId, date, type, assetTicker, quantity, price, amount)
+        VALUES (?, '2026-01-10', 'BUY', 'ASML.MI', 5, 900.0, 4500.0)
+      `).run(portId);
+
+      const capturedPayloads = [];
+      const originalSend = pushService.sendPushNotification;
+      pushService.sendPushNotification = async (_uId, payload) => {
+        capturedPayloads.push(payload);
+        return { sent: 1, failed: 0, pruned: 0 };
+      };
+
+      try {
+        // 1. At 09:05 CET (08:05 UTC in winter) when quotes are still 0 -> must DEFER (not send 6 empty 0,00% rows!)
+        const earlyRes = await checkMarketOpenNotification(1, new Date('2026-11-11T08:05:00Z'));
+        assert.equal(earlyRes.sent, false);
+        assert.ok(earlyRes.reason.includes('In attesa'));
+        assert.equal(capturedPayloads.length, 0);
+
+        // 2. Scheduler transition from 08:58 CET (closed) -> 09:02 CET (open) must NOT throttle quote sync
+        __resetSchedulerStateForTest();
+        await runScheduledTick({
+          nowOverride: new Date('2026-11-11T07:58:00Z'), // 08:58 CET (closed)
+          quoteUpdater: async () => ({ updated: 0, total: 0, failed: 0 })
+        });
+        assert.equal(capturedPayloads.length, 0);
+
+        let updaterCalledAtOpen = false;
+        await runScheduledTick({
+          nowOverride: new Date('2026-11-11T08:02:00Z'), // 09:02 CET (open!)
+          quoteUpdater: async () => {
+            updaterCalledAtOpen = true;
+            // Note: finance.js checks assetQuoteDate < todayRomeStr(new Date()) in real time; use today's Rome date for synced bar
+            const todayRealRome = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Rome' }).format(new Date());
+            db.prepare(`
+              UPDATE assets
+              SET currentPrice = 1040.0, previousClose = 1000.0, changeValue = 40.0, changePercent = 4.0, quoteDate = ?
+              WHERE ticker = 'ASML.MI'
+            `).run(todayRealRome);
+            return { updated: 1, total: 1, failed: 0 };
+          }
+        });
+        assert.equal(updaterCalledAtOpen, true, '09:02 CET tick must sync quotes immediately even if 08:58 tick skipped closed market');
+        const marketOpenPush = capturedPayloads.find(p => p.title && p.title.includes('Apertura Mercati'));
+        assert.ok(marketOpenPush, 'Market Open notification should fire immediately once quotes arrive');
+        assert.ok(marketOpenPush.body.includes('ASML.MI'), 'Notification must contain real ticker variation');
+        assert.ok(marketOpenPush.body.includes('+4,0%'), 'Notification must show real non-zero percentage variation');
+        assert.ok(marketOpenPush.body.includes('+€200'), 'Notification must show real non-zero EUR day variation');
+      } finally {
+        pushService.sendPushNotification = originalSend;
+        saveNotificationSettings(1, { fontStyle: prevFontStyle });
+        __resetSchedulerStateForTest();
+        db.prepare('DELETE FROM transactions WHERE portfolioId = ?').run(portId);
+        db.prepare('DELETE FROM portfolio_users WHERE portfolio_id = ?').run(portId);
+        db.prepare('DELETE FROM portfolios WHERE id = ?').run(portId);
+        db.prepare("DELETE FROM assets WHERE ticker = 'ASML.MI'").run();
+        db.prepare("DELETE FROM settings WHERE key = 'notif_last_market_open_date'").run();
+      }
+    });
+
     test('checkPortfolioChangeNotification establishes initial baseline and fires on delta >= threshold', async () => {
       const db = getDb();
 
