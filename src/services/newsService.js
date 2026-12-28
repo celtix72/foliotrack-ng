@@ -478,13 +478,52 @@ function sanitizeNewsUrl(rawUrl) {
 }
 
 /**
- * Strips HTML tags and normalizes whitespace from RSS snippets.
+ * Strips HTML tags (including HTML-encoded entities like &lt;a ...&gt; and truncated tags)
+ * and normalizes whitespace from RSS/web snippets.
  */
 function stripHtmlText(raw) {
   if (!raw || typeof raw !== 'string') return '';
-  return decodeHtmlEntities(raw.replace(/<[^>]+>/g, ' '))
+  let text = decodeHtmlEntities(decodeHtmlEntities(raw));
+  text = text
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/<[^>]*$/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  return text;
+}
+
+/**
+ * Truncates text cleanly at a sentence or word boundary without breaking mid-word.
+ */
+function trimCleanText(raw, maxLen = 360) {
+  const txt = stripHtmlText(raw);
+  if (!txt || txt.length <= maxLen) return txt;
+  const slice = txt.slice(0, maxLen);
+  const lastSentence = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('; '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (lastSentence >= Math.floor(maxLen * 0.55)) {
+    return slice.slice(0, lastSentence + 1).trim();
+  }
+  const lastSpace = slice.lastIndexOf(' ');
+  return `${(lastSpace > 40 ? slice.slice(0, lastSpace) : slice).trim()}...`;
+}
+
+/**
+ * Sanitizes stored or AI-generated news summaries: removes residual HTML tags/entities
+ * and prevents raw headline duplication.
+ */
+function sanitizeNewsSummaryText(summary, title = '', maxLen = 600) {
+  const clean = trimCleanText(summary, maxLen);
+  if (!clean) return null;
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cleanNorm = norm(clean);
+  const titleNorm = norm(stripHtmlText(title));
+  if (!cleanNorm || cleanNorm.length < 12) return null;
+  if (titleNorm && (cleanNorm === titleNorm || (cleanNorm.startsWith(titleNorm) && cleanNorm.length <= titleNorm.length + 24))) {
+    return null;
+  }
+  return clean;
 }
 
 /**
@@ -504,6 +543,8 @@ function getImportantNewsForTicker(ticker, limit = 2, dbInstance = getDb()) {
     `).all(cleanTicker, lim);
     return rows.map(r => ({
       ...r,
+      title: stripHtmlText(r.title),
+      summary: sanitizeNewsSummaryText(r.summary, r.title, 600),
       timeAgo: formatRelativeTime(r.pubDate)
     }));
   } catch {
@@ -536,7 +577,12 @@ function getImportantNewsMapForTickers(tickers = [], dbInstance = getDb()) {
       if (!map.has(key)) map.set(key, []);
       const arr = map.get(key);
       if (arr.length < 2) {
-        arr.push({ ...r, timeAgo: formatRelativeTime(r.pubDate) });
+        arr.push({
+          ...r,
+          title: stripHtmlText(r.title),
+          summary: sanitizeNewsSummaryText(r.summary, r.title, 600),
+          timeAgo: formatRelativeTime(r.pubDate)
+        });
       }
     }
   } catch {
@@ -554,14 +600,14 @@ function saveImportantNewsForTicker(ticker, items = [], meta = {}, dbInstance = 
 
   const validItems = [];
   for (const item of (Array.isArray(items) ? items : [])) {
-    const title = String(item?.title || '').trim();
+    const title = stripHtmlText(item?.title || '');
     const link = sanitizeNewsUrl(item?.link);
     if (!title || !link) continue;
     validItems.push({
       title,
-      summary: item?.summary ? String(item.summary).trim().slice(0, 400) : null,
+      summary: sanitizeNewsSummaryText(item?.summary, title, 600),
       link,
-      publisher: item?.publisher ? String(item.publisher).trim().slice(0, 120) : 'Market News',
+      publisher: item?.publisher ? stripHtmlText(item.publisher).slice(0, 120) : 'Market News',
       pubDate: item?.pubDate || new Date().toISOString(),
       category: item?.category ? String(item.category).trim().slice(0, 40) : null,
       sentiment: ['POSITIVE', 'NEGATIVE', 'NEUTRAL'].includes(String(item?.sentiment || '').toUpperCase())
@@ -630,12 +676,16 @@ async function fetchGoogleNewsRssItems(query, { hl = 'en-US', gl = 'US', ceid = 
       const link = sanitizeNewsUrl(rawLink);
       if (!rawTitle || !link) continue;
 
-      let title = decodeHtmlEntities(rawTitle.replace(/^<!\[CDATA\[|\]\]>$/g, '').trim());
-      const publisher = decodeHtmlEntities(sourceMatch.replace(/^<!\[CDATA\[|\]\]>$/g, '').trim()) || 'Google News';
+      let title = stripHtmlText(rawTitle.replace(/^<!\[CDATA\[|\]\]>$/g, '').trim());
+      const publisher = stripHtmlText(sourceMatch.replace(/^<!\[CDATA\[|\]\]>$/g, '').trim()) || 'Google News';
       if (publisher && title.endsWith(` - ${publisher}`)) {
         title = title.substring(0, title.length - (publisher.length + 3)).trim();
       }
-      const snippet = stripHtmlText(descRaw.replace(/^<!\[CDATA\[|\]\]>$/g, ''));
+      // Google News RSS <description> usually wraps `<a href=...>Title</a> Publisher` -> discard if redundant/empty
+      const rawSnippet = sanitizeNewsSummaryText(descRaw.replace(/^<!\[CDATA\[|\]\]>$/g, ''), title, 360) || '';
+      const cleanSnippet = (publisher && rawSnippet.toLowerCase() === `${title} ${publisher}`.toLowerCase())
+        ? ''
+        : rawSnippet;
 
       let pubDateIso = new Date().toISOString();
       if (pubDateRaw) {
@@ -648,7 +698,7 @@ async function fetchGoogleNewsRssItems(query, { hl = 'en-US', gl = 'US', ceid = 
         link,
         publisher,
         pubDate: pubDateIso,
-        snippet: snippet.slice(0, 260),
+        snippet: cleanSnippet,
         source: `GOOGLE_NEWS_${gl}`
       });
     }
@@ -656,6 +706,126 @@ async function fetchGoogleNewsRssItems(query, { hl = 'en-US', gl = 'US', ceid = 
     // Non-blocking network timeout/error
   }
   return items;
+}
+
+/**
+ * Unwraps Bing News apiclick redirect URLs to extract the direct publisher article URL.
+ */
+function unwrapBingNewsUrl(rawLink) {
+  const decoded = decodeHtmlEntities(String(rawLink || '').trim());
+  if (!decoded) return null;
+  try {
+    const parsed = new URL(decoded);
+    const targetUrl = parsed.searchParams.get('url');
+    if (targetUrl) {
+      const cleanTarget = sanitizeNewsUrl(targetUrl);
+      if (cleanTarget) return cleanTarget;
+    }
+  } catch {}
+  return sanitizeNewsUrl(decoded);
+}
+
+/**
+ * Fetches Bing News RSS feed items (includes genuine multi-sentence descriptions and direct publisher URLs).
+ */
+async function fetchBingNewsRssItems(query, { mkt = 'en-US', maxItems = 6 } = {}) {
+  const url = `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&mkt=${encodeURIComponent(mkt)}`;
+  const items = [];
+  try {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(7000),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'application/rss+xml, application/xml, text/xml'
+      }
+    });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const rawItems = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+    for (const raw of rawItems.slice(0, maxItems)) {
+      const rawTitle = raw.match(/<title>([\s\S]*?)<\/title>/)?.[1] || '';
+      const rawLink = raw.match(/<link>([\s\S]*?)<\/link>/)?.[1] || '';
+      const pubDateRaw = raw.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] || '';
+      const sourceMatch = raw.match(/<(?:News:Source|source)[^>]*>([\s\S]*?)<\/(?:News:Source|source)>/i)?.[1] || '';
+      const descRaw = raw.match(/<description>([\s\S]*?)<\/description>/)?.[1] || '';
+      const link = unwrapBingNewsUrl(rawLink);
+      if (!rawTitle || !link) continue;
+
+      const title = stripHtmlText(rawTitle.replace(/^<!\[CDATA\[|\]\]>$/g, '').trim());
+      const publisher = stripHtmlText(sourceMatch.replace(/^<!\[CDATA\[|\]\]>$/g, '').trim())
+        || (() => { try { return new URL(link).hostname.replace(/^www\./, ''); } catch { return 'Bing News'; } })();
+      const snippet = sanitizeNewsSummaryText(descRaw.replace(/^<!\[CDATA\[|\]\]>$/g, ''), title, 400) || '';
+
+      let pubDateIso = new Date().toISOString();
+      if (pubDateRaw) {
+        const parsed = new Date(pubDateRaw);
+        if (!isNaN(parsed.getTime())) pubDateIso = parsed.toISOString();
+      }
+
+      items.push({
+        title,
+        link,
+        publisher,
+        pubDate: pubDateIso,
+        snippet,
+        source: `BING_NEWS_${mkt}`
+      });
+    }
+  } catch {
+    // Non-blocking network timeout/error
+  }
+  return items;
+}
+
+/**
+ * Best-effort extraction of meta description and opening editorial paragraph from a direct publisher URL.
+ * Skips Google News redirect wrappers (`news.google.com`) that do not expose article text without JS.
+ */
+async function fetchDirectArticleExcerpt(articleUrl, title = '') {
+  const cleanUrl = sanitizeNewsUrl(articleUrl);
+  if (!cleanUrl || /(?:^|\.)news\.google\.com$/i.test(new URL(cleanUrl).hostname)) {
+    return '';
+  }
+  try {
+    const res = await fetch(cleanUrl, {
+      signal: AbortSignal.timeout(3500),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml'
+      }
+    });
+    if (!res.ok) return '';
+    const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('html')) return '';
+    const html = (await res.text()).slice(0, 120000);
+
+    const metaCandidates = [
+      html.match(/<meta[^>]+(?:property|name)=["']og:description["'][^>]+content=["']([^"']+)["']/i)?.[1],
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:description["']/i)?.[1],
+      html.match(/<meta[^>]+(?:property|name)=["']description["'][^>]+content=["']([^"']+)["']/i)?.[1],
+      html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']description["']/i)?.[1]
+    ].filter(Boolean);
+
+    const paragraphs = [];
+    const pMatches = html.match(/<p\b[^>]*>[\s\S]*?<\/p>/gi) || [];
+    for (const pHtml of pMatches.slice(0, 12)) {
+      const pTxt = stripHtmlText(pHtml);
+      if (pTxt.length < 75) continue;
+      if (/\b(cookie|privacy|javascript|subscribe|sign in|abbonat|acconsenti|accetta tutti)\b/i.test(pTxt)) continue;
+      paragraphs.push(pTxt);
+      if (paragraphs.join(' ').length >= 340) break;
+    }
+
+    const bestMeta = metaCandidates.map(m => stripHtmlText(m)).find(m => m.length >= 60) || '';
+    const bodyExcerpt = paragraphs.join(' ').trim();
+    const combined = bodyExcerpt.length > bestMeta.length + 40
+      ? bodyExcerpt
+      : (bestMeta && bodyExcerpt && !bodyExcerpt.includes(bestMeta.slice(0, 40)) ? `${bestMeta} ${bodyExcerpt}` : (bestMeta || bodyExcerpt));
+
+    return sanitizeNewsSummaryText(combined, title, 400) || '';
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -702,9 +872,9 @@ async function scrapeImportantNewsCandidates(ticker, name, { country = null, cur
             if (!isNaN(parsed.getTime())) pubDateIso = parsed.toISOString();
           }
           return {
-            title: decodeHtmlEntities(String(n.title).trim()),
+            title: stripHtmlText(String(n.title)),
             link,
-            publisher: decodeHtmlEntities(String(n.publisher || 'Yahoo Finance').trim()),
+            publisher: stripHtmlText(String(n.publisher || 'Yahoo Finance')),
             pubDate: pubDateIso,
             snippet: '',
             source: 'YAHOO_FINANCE'
@@ -714,11 +884,19 @@ async function scrapeImportantNewsCandidates(ticker, name, { country = null, cur
         return [];
       }
     })(),
-    // 2. Global English Financial RSS
-    fetchGoogleNewsRssItems(enQuery, { hl: 'en-US', gl: 'US', ceid: 'US:en', maxItems: 6 })
+    // 2. Bing News RSS (returns real multi-line descriptions + direct publisher URLs)
+    fetchBingNewsRssItems(
+      isItalian || String(currency || '').toUpperCase() === 'EUR'
+        ? `${cleanName || rootTicker} azioni borsa`
+        : `${cleanName || cleanTicker} stock news`,
+      { mkt: isItalian ? 'it-IT' : 'en-US', maxItems: 6 }
+    ),
+    // 3. Global English Financial Google News RSS
+    fetchGoogleNewsRssItems(enQuery, { hl: 'en-US', gl: 'US', ceid: 'US:en', maxItems: 5 })
   ];
 
   if (isItalian || String(currency || '').toUpperCase() === 'EUR') {
+    tasks.push(fetchBingNewsRssItems(`${cleanName || rootTicker} trimestrale ricavi`, { mkt: 'it-IT', maxItems: 4 }));
     tasks.push(fetchGoogleNewsRssItems(itQuery, { hl: 'it', gl: 'IT', ceid: 'IT:it', maxItems: 5 }));
   }
 
@@ -786,6 +964,17 @@ async function scrapeImportantNewsCandidates(ticker, name, { country = null, cur
     if (normTitle) seenTitles.add(normTitle);
     deduped.push(item);
     if (deduped.length >= 12) break;
+  }
+
+  // Enrich up to 5 top direct-URL candidates lacking a multi-line snippet so AI & fallback have real text
+  const needExcerpt = deduped.filter(c => (!c.snippet || c.snippet.length < 110) && !/news\.google\.com/i.test(c.link)).slice(0, 5);
+  if (needExcerpt.length > 0) {
+    await Promise.allSettled(needExcerpt.map(async (cand) => {
+      const excerpt = await fetchDirectArticleExcerpt(cand.link, cand.title);
+      if (excerpt && excerpt.length > (cand.snippet || '').length) {
+        cand.snippet = excerpt;
+      }
+    }));
   }
 
   return deduped;
@@ -908,11 +1097,15 @@ function selectImportantNewsHeuristically(ticker, name, candidates = [], maxItem
     if (hasPos && !hasNeg) sentiment = 'POSITIVE';
     else if (hasNeg && !hasPos) sentiment = 'NEGATIVE';
 
+    // Prefer candidates with actual multi-line snippets and direct links when scores tie closely
+    if (c.snippet && c.snippet.length >= 80) score += 12;
+    if (c.link && !/news\.google\.com/i.test(c.link)) score += 6;
+
     return {
       ...c,
       category,
       sentiment,
-      summary: c.snippet ? c.snippet.slice(0, 220) : c.title,
+      summary: sanitizeNewsSummaryText(c.snippet, c.title, 380) || null,
       _score: score,
       _idx: idx
     };
@@ -1052,8 +1245,8 @@ Restituisci ESCLUSIVAMENTE un oggetto JSON valido con questa struttura (usa SOLO
 
   const candidateLines = candidates.map((c, idx) => {
     const dt = c.pubDate ? String(c.pubDate).slice(0, 10) : 'N/D';
-    const snip = c.snippet ? ` — "${c.snippet.slice(0, 140)}"` : '';
-    return `[${idx}] (${dt} | ${c.publisher || 'News'}) ${c.title}${snip}`;
+    const snip = c.snippet ? ` — Estratto: "${c.snippet.slice(0, 320)}"` : '';
+    return `[${idx}] (${dt} | ${c.publisher || 'News'}${c.snippet ? '' : ' | Solo titolo'}) ${c.title}${snip}`;
   }).join('\n');
 
   const systemPrompt = 'Sei un analista finanziario istituzionale. Seleziona solo le news realmente rilevanti e market-moving per l\'azienda indicata, scartando omonimie, spam SEO e liste generiche. Rispondi esclusivamente in JSON valido.';
@@ -1063,9 +1256,10 @@ Notizie candidate raccolte:
 ${candidateLines}
 
 Compito:
-1. Seleziona al massimo le 2 notizie PIÙ IMPORTANTI e RECENTI realmente riferite a ${cleanName} (${cleanTicker}) (es. trimestrali, guidance, contratti rilevanti, M&A, decisioni regolatorie, rating di banche d'affari, prodotti strategici, dividendi/buyback).
+1. Seleziona al massimo le 2 notizie PIÙ IMPORTANTI e RECENTI realmente riferite a ${cleanName} (${cleanTicker}) (es. trimestrali, guidance, contratti rilevanti, M&A, decisioni regolatorie, rating di banche d'affari, prodotti strategici, dividendi/buyback), privilegiando quando disponibili quelle corredate da estratto informativo completo.
 2. Scarta articoli su omonimi o contenuti clickbait/generici.
-3. Restituisci esclusivamente JSON nel formato:
+3. Per ogni notizia selezionata scrivi in "summaryIt" un riassunto chiaro, concreto e informativo di **2-3 righe (180-340 caratteri)** in italiano che spieghi i fatti principali, i numeri/dettagli chiave e l'impatto per gli azionisti (NON ripetere semplicemente il titolo e NON inserire tag HTML o URL).
+4. Restituisci esclusivamente JSON nel formato:
 {
   "selected": [
     {
@@ -1073,7 +1267,7 @@ Compito:
       "importanceRank": 1,
       "category": "Trimestrale|M&A|Guidance|Prodotto|Analisti|Regolatorio|Contratto|Dividendi|Corporate",
       "sentiment": "POSITIVE|NEGATIVE|NEUTRAL",
-      "summaryIt": "Sintesi chiara e fattuale in italiano (1-2 frasi brevi, max 190 caratteri)"
+      "summaryIt": "Sintesi chiara di 2-3 righe (180-340 caratteri) con fatti chiave e contesto operativo sul titolo."
     }
   ]
 }`;
@@ -1163,12 +1357,14 @@ Compito:
       if (!Number.isInteger(idx) || idx < 0 || idx >= candidates.length || seenIdx.has(idx)) continue;
       seenIdx.add(idx);
       const base = candidates[idx];
+      const cleanedAiSummary = sanitizeNewsSummaryText(sel?.summaryIt || sel?.summary, base.title, 600);
+      const cleanedFallbackSnippet = sanitizeNewsSummaryText(base.snippet, base.title, 600);
       mapped.push({
         title: base.title,
         link: base.link,
         publisher: base.publisher,
         pubDate: base.pubDate,
-        summary: String(sel?.summaryIt || sel?.summary || base.snippet || base.title).trim(),
+        summary: cleanedAiSummary || cleanedFallbackSnippet || null,
         category: String(sel?.category || 'Corporate').trim(),
         sentiment: ['POSITIVE', 'NEGATIVE', 'NEUTRAL'].includes(String(sel?.sentiment || '').toUpperCase())
           ? String(sel.sentiment).toUpperCase()
@@ -1434,6 +1630,12 @@ module.exports = {
   cleanCompanyName,
   decodeHtmlEntities,
   scrapeGoogleNewsForAsset,
+  fetchGoogleNewsRssItems,
+  fetchBingNewsRssItems,
+  unwrapBingNewsUrl,
+  fetchDirectArticleExcerpt,
+  stripHtmlText,
+  sanitizeNewsSummaryText,
   scrapeYahooNewsForAsset,
   saveNewsArticles,
   scrapePortfolioNews,

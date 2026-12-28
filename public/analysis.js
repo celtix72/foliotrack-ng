@@ -561,8 +561,18 @@
           </a>`
         : `<span class="font-sans font-bold text-xs text-gray-900 dark:text-white leading-snug">${escapeHtml(n.title || '')}</span>`;
 
+      const rawSummaryClean = String(n.summary || '')
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/<[^>]*$/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const showSummary = rawSummaryClean && rawSummaryClean.toLowerCase() !== String(n.title || '').trim().toLowerCase()
+        ? rawSummaryClean
+        : '';
+
       return `
-        <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-amber-500/15 space-y-1">
+        <div class="p-2.5 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-amber-500/15 space-y-1.5">
           <div class="flex flex-wrap items-center justify-between gap-1 text-[9px] font-mono text-gray-500 dark:text-gray-400">
             <div class="flex flex-wrap items-center gap-1">
               <span class="font-bold text-amber-700 dark:text-amber-400">#${idx + 1}</span>
@@ -575,7 +585,17 @@
             </div>
           </div>
           <div>${titleHtml}</div>
-          ${n.summary && n.summary !== n.title ? `<p class="font-sans text-[11px] text-gray-600 dark:text-gray-300 leading-snug">${escapeHtml(n.summary)}</p>` : ''}
+          ${showSummary
+            ? `<p class="font-sans text-[11px] text-gray-700 dark:text-gray-300 leading-relaxed">${escapeHtml(showSummary)}</p>`
+            : `<p class="font-sans text-[11px] italic text-gray-400 dark:text-gray-500 leading-snug">Estratto breve non esposto dal feed della testata; consulta l'articolo completo dal link qui sotto.</p>`}
+          ${safeUrl ? `
+            <div class="pt-0.5 flex items-center justify-end">
+              <a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 text-[10px] font-mono font-semibold text-amber-700 dark:text-amber-300 hover:underline">
+                <span>Leggi news completa (${escapeHtml(n.publisher || 'Fonte')})</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            </div>
+          ` : ''}
         </div>
       `;
     }).join('');

@@ -1096,16 +1096,37 @@ describe('Stock Analysis & Watchlist Section (Analisi, SL/TP & Fundamentals)', (
     const htmlWithNews = windowObj.AnalysisPageHelpers.renderAssetImportantNewsHtml('NVDA', [
       {
         title: 'NVDA Q4 Beat',
-        summary: 'Ricavi oltre le stime.',
+        summary: 'Ricavi oltre le stime grazie alla domanda AI e accelerazione delle consegne Blackwell verso i principali hyperscaler globali.',
         link: 'https://example.com/nvda',
         publisher: 'Reuters',
         category: 'Trimestrale',
         sentiment: 'POSITIVE',
         timeAgo: '1 ora fa'
+      },
+      {
+        title: 'Azioni Fincantieri: quotazione, target price e dividendo',
+        summary: '<a href="https://news.google.com/rss/articles/CBMiTest?oc=5" target="_blank">Azioni Fincantieri: quotazione,',
+        link: 'https://news.google.com/rss/articles/CBMiTest?oc=5',
+        publisher: 'Finanza Report',
+        category: 'Analisti',
+        sentiment: 'NEUTRAL',
+        timeAgo: '4 gg fa'
       }
     ]);
     assert.ok(htmlWithNews.includes('NVDA Q4 Beat'));
     assert.ok(htmlWithNews.includes('Trimestrale'));
     assert.ok(htmlWithNews.includes('Positiva'));
+    assert.ok(htmlWithNews.includes('Leggi news completa (Reuters)'));
+    assert.ok(!htmlWithNews.includes('&lt;a href='), 'Must strip truncated HTML anchor fragments from legacy summaries');
+
+    const { stripHtmlText, sanitizeNewsSummaryText, unwrapBingNewsUrl } = require('../src/services/newsService');
+    const escapedGoogleRss = '&lt;a href=&quot;https://news.google.com/rss/articles/CBMi123?oc=5&quot; target=&quot;_blank&quot;&gt;Azioni Fincantieri: quotazione, target price e dividendo&lt;/a&gt;&amp;nbsp;&amp;nbsp;&lt;font color=&quot;#6f6f6f&quot;&gt;Finanza Report&lt;/font&gt;';
+    const strippedGoogle = stripHtmlText(escapedGoogleRss);
+    assert.ok(!strippedGoogle.includes('<a '), 'Encoded Google RSS <a> tag must be completely stripped');
+    assert.equal(sanitizeNewsSummaryText(escapedGoogleRss, 'Azioni Fincantieri: quotazione, target price e dividendo'), null, 'Headline-only RSS description must not masquerade as summary');
+    assert.equal(
+      unwrapBingNewsUrl('http://www.bing.com/news/apiclick.aspx?ref=FexRss&url=https%3a%2f%2fwww.fxempire.it%2farticle%2ffincantieri&mkt=it-it'),
+      'https://www.fxempire.it/article/fincantieri'
+    );
   });
 });
