@@ -1069,8 +1069,43 @@ describe('Stock Analysis & Watchlist Section (Analisi, SL/TP & Fundamentals)', (
     const chartCardPos = analysisJs.indexOf('<!-- TOP CARD: GRAFICO PREZZO');
     assert.ok(sourceTagPos !== -1 && newsCardPos !== -1 && chartCardPos !== -1);
     assert.ok(sourceTagPos < newsCardPos && newsCardPos < chartCardPos, 'News card must appear immediately under data source provenance and before price chart');
-    assert.ok(analysisJs.includes('function renderAssetImportantNewsHtml('));
-    assert.ok(analysisJs.includes('async function runAiNewsSearchAllAssets('));
+
+    const domReadyPos = analysisJs.indexOf("document.addEventListener('DOMContentLoaded'");
+    const renderNewsFnPos = analysisJs.indexOf('function renderAssetImportantNewsHtml(');
+    const searchAllFnPos = analysisJs.indexOf('async function runAiNewsSearchAllAssets(');
+    assert.ok(domReadyPos !== -1 && renderNewsFnPos !== -1 && searchAllFnPos !== -1);
+    assert.ok(renderNewsFnPos < domReadyPos && searchAllFnPos < domReadyPos, 'News helpers must live in outer IIFE scope accessible to openFundamentalsModal');
     assert.ok(analysisJs.includes('/api/analysis/news-search'));
+
+    // Execute renderAssetImportantNewsHtml inside a minimal vm context just like openFundamentalsModal does
+    const vm = require('vm');
+    const windowObj = {};
+    const ctx = {
+      window: windowObj,
+      document: {
+        addEventListener: () => {},
+        getElementById: () => null,
+        querySelectorAll: () => []
+      },
+      Chart: undefined,
+      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      URL,
+      console
+    };
+    vm.runInNewContext(analysisJs, ctx);
+    const htmlWithNews = windowObj.AnalysisPageHelpers.renderAssetImportantNewsHtml('NVDA', [
+      {
+        title: 'NVDA Q4 Beat',
+        summary: 'Ricavi oltre le stime.',
+        link: 'https://example.com/nvda',
+        publisher: 'Reuters',
+        category: 'Trimestrale',
+        sentiment: 'POSITIVE',
+        timeAgo: '1 ora fa'
+      }
+    ]);
+    assert.ok(htmlWithNews.includes('NVDA Q4 Beat'));
+    assert.ok(htmlWithNews.includes('Trimestrale'));
+    assert.ok(htmlWithNews.includes('Positiva'));
   });
 });

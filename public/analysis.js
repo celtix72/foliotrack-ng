@@ -524,6 +524,189 @@
     `;
   }
 
+  // AI News Search helpers (outer IIFE scope so openFundamentalsModal and DOMContentLoaded handlers share them)
+  function renderAssetImportantNewsHtml(ticker, newsList) {
+    const items = Array.isArray(newsList) ? newsList.slice(0, 2) : [];
+    if (items.length === 0) {
+      return `
+        <div class="text-[11px] font-sans text-gray-500 dark:text-gray-400 py-1 leading-relaxed">
+          Nessuna news rilevante ancora identificata tramite IA per <strong>${escapeHtml(ticker)}</strong>.
+          Clicca <strong>✨ Cerca / Aggiorna IA</strong> qui sopra oppure <strong>📰 Ricerca News IA</strong> nella pagina Analisi per scansionare tutti i titoli.
+        </div>
+      `;
+    }
+
+    return items.map((n, idx) => {
+      const safeUrl = sanitizeSafeHttpUrl(n.link);
+      const sent = String(n.sentiment || 'NEUTRAL').toUpperCase();
+      const sentBadge = sent === 'POSITIVE'
+        ? '<span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">🟢 Positiva</span>'
+        : sent === 'NEGATIVE'
+          ? '<span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25">🔴 Negativa</span>'
+          : '<span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-gray-500/15 text-gray-600 dark:text-gray-300 border border-gray-500/20">⚪ Neutra</span>';
+
+      const catBadge = n.category
+        ? `<span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/25">${escapeHtml(n.category)}</span>`
+        : '';
+
+      let dateLabel = n.timeAgo || '';
+      if (!dateLabel && n.pubDate) {
+        try { dateLabel = new Date(n.pubDate).toLocaleDateString('it-IT'); } catch {}
+      }
+
+      const titleHtml = safeUrl
+        ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="font-sans font-bold text-xs text-gray-900 dark:text-white hover:text-amber-700 dark:hover:text-amber-300 hover:underline leading-snug inline-flex items-start gap-1">
+            <span>${escapeHtml(n.title || '')}</span>
+            <span class="text-[10px] opacity-70 shrink-0" aria-hidden="true">↗</span>
+          </a>`
+        : `<span class="font-sans font-bold text-xs text-gray-900 dark:text-white leading-snug">${escapeHtml(n.title || '')}</span>`;
+
+      return `
+        <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-amber-500/15 space-y-1">
+          <div class="flex flex-wrap items-center justify-between gap-1 text-[9px] font-mono text-gray-500 dark:text-gray-400">
+            <div class="flex flex-wrap items-center gap-1">
+              <span class="font-bold text-amber-700 dark:text-amber-400">#${idx + 1}</span>
+              ${catBadge}
+              ${sentBadge}
+            </div>
+            <div class="flex items-center gap-1.5 truncate">
+              <span class="font-semibold text-gray-600 dark:text-gray-300 truncate max-w-[140px]">${escapeHtml(n.publisher || 'News')}</span>
+              ${dateLabel ? `<span>•</span><span>${escapeHtml(dateLabel)}</span>` : ''}
+            </div>
+          </div>
+          <div>${titleHtml}</div>
+          ${n.summary && n.summary !== n.title ? `<p class="font-sans text-[11px] text-gray-600 dark:text-gray-300 leading-snug">${escapeHtml(n.summary)}</p>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function updateModalAssetNewsMetaBadge(newsList) {
+    const badge = document.getElementById('modalAssetNewsMetaBadge');
+    if (!badge) return;
+    const items = Array.isArray(newsList) ? newsList : [];
+    if (items.length === 0) {
+      badge.className = 'hidden text-[9px] font-mono px-1.5 py-0.2 rounded-full';
+      badge.textContent = '';
+      return;
+    }
+    const first = items[0] || {};
+    const modelLabel = first.aiModel && first.aiProvider !== 'heuristic'
+      ? `✨ ${first.aiModel}`
+      : 'Filtro rilevanza';
+    badge.textContent = modelLabel;
+    badge.className = 'inline-flex items-center text-[9px] font-mono px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30';
+  }
+
+  async function refreshSingleAssetImportantNews(ticker) {
+    const cleanTicker = String(ticker || '').trim().toUpperCase();
+    if (!cleanTicker) return;
+    const btn = document.getElementById('modalAssetNewsRefreshBtn');
+    const bodyEl = document.getElementById('modalAssetNewsBody');
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="animate-spin inline-block">⏳</span><span>Ricerca IA...</span>';
+    }
+    try {
+      const res = await fetch('/api/analysis/news-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticker: cleanTicker })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Errore ricerca news IA');
+      }
+      const newsList = data.importantNewsByTicker?.[cleanTicker] || [];
+      const assetItem = allAssets.find(x => x.ticker.toUpperCase() === cleanTicker);
+      if (assetItem) assetItem.importantNews = newsList;
+      if (bodyEl) {
+        bodyEl.innerHTML = renderAssetImportantNewsHtml(cleanTicker, newsList);
+      }
+      updateModalAssetNewsMetaBadge(newsList);
+      if (typeof window.showToast === 'function') {
+        window.showToast(newsList.length > 0
+          ? `✓ Trovate ${newsList.length} news importanti per ${cleanTicker}`
+          : `Nessuna news recente trovata per ${cleanTicker}`);
+      }
+    } catch (err) {
+      if (typeof window.showToast === 'function') {
+        window.showToast(`✕ Errore news IA (${cleanTicker}): ${err.message}`, true);
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml || '<span>✨</span><span>Cerca / Aggiorna IA</span>';
+      }
+    }
+  }
+
+  async function runAiNewsSearchAllAssets() {
+    const btnDesktop = document.getElementById('aiNewsSearchBtn');
+    const btnMobile = document.getElementById('mAiNewsSearchBtn');
+    const iconDesktop = document.getElementById('iconAiNewsSearch');
+    const iconMobile = document.getElementById('mIconAiNewsSearch');
+    const banner = document.getElementById('analysisRefreshBanner');
+    const labelDesktop = btnDesktop?.querySelector('span:last-child');
+    const origLabel = labelDesktop?.textContent || 'Ricerca News IA';
+
+    if (btnDesktop) btnDesktop.disabled = true;
+    if (btnMobile) btnMobile.disabled = true;
+    if (iconDesktop) iconDesktop.classList.add('animate-pulse');
+    if (iconMobile) iconMobile.classList.add('animate-pulse');
+    if (labelDesktop) labelDesktop.textContent = 'Ricerca IA...';
+
+    if (banner) {
+      banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-amber-50/70 dark:bg-amber-950/20 border-amber-500/30 text-amber-800 dark:text-amber-200';
+      banner.textContent = '⏳ Ricerca IA News su tutti i titoli in corso (identificazione delle 2 notizie più recenti e importanti per ogni asset)...';
+    }
+
+    try {
+      const res = await fetch('/api/analysis/news-search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      await loadAnalysisData();
+
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Errore durante la ricerca IA delle news.');
+      }
+
+      const aiTag = data.aiUsedCount > 0 ? `✨ IA: ${data.aiModel}` : 'Filtro locale (nessuna chiave IA attiva)';
+      const msg = `✓ News IA completate: ${data.totalNewsSaved} news salvate su ${data.updatedAssets}/${data.totalAssets} titoli (${aiTag})`;
+      if (banner) {
+        banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-amber-50/80 dark:bg-amber-950/30 border-amber-500/30 text-amber-800 dark:text-amber-200';
+        banner.innerHTML = `<span>${escapeHtml(msg)}</span><button type="button" onclick="this.parentElement.classList.add('hidden')" class="font-bold opacity-70 hover:opacity-100 px-1">✕</button>`;
+      }
+      if (typeof window.showToast === 'function') window.showToast(msg);
+
+      if (currentFundamentalsTicker) {
+        const updatedAsset = allAssets.find(x => x.ticker.toUpperCase() === currentFundamentalsTicker.toUpperCase());
+        const bodyEl = document.getElementById('modalAssetNewsBody');
+        if (bodyEl && updatedAsset) {
+          bodyEl.innerHTML = renderAssetImportantNewsHtml(currentFundamentalsTicker, updatedAsset.importantNews || []);
+          updateModalAssetNewsMetaBadge(updatedAsset.importantNews || []);
+        }
+      }
+    } catch (err) {
+      const errMsg = `✕ Errore Ricerca News IA: ${err.message}`;
+      if (banner) {
+        banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-rose-50/80 dark:bg-rose-950/30 border-rose-500/30 text-rose-800 dark:text-rose-200';
+        banner.innerHTML = `<span>${escapeHtml(errMsg)}</span><button type="button" onclick="this.parentElement.classList.add('hidden')" class="font-bold opacity-70 hover:opacity-100 px-1">✕</button>`;
+      }
+      if (typeof window.showToast === 'function') window.showToast(errMsg, true);
+    } finally {
+      if (btnDesktop) btnDesktop.disabled = false;
+      if (btnMobile) btnMobile.disabled = false;
+      if (iconDesktop) iconDesktop.classList.remove('animate-pulse');
+      if (iconMobile) iconMobile.classList.remove('animate-pulse');
+      if (labelDesktop) labelDesktop.textContent = origLabel;
+    }
+  }
+
   function renderWatchlistAlertBadge(asset, isMobile = false) {
     const alertType = asset?.alertType;
     const alertPrice = Number(asset?.alertPrice);
@@ -2758,191 +2941,6 @@
 
     document.getElementById('refreshQuotesBtn')?.addEventListener('click', refreshAllAnalysisAssets);
     document.getElementById('mRefreshBtn')?.addEventListener('click', refreshAllAnalysisAssets);
-
-    // AI News Search helper & button bindings (All Analisi stocks or single ticker in detail modal)
-    function renderAssetImportantNewsHtml(ticker, newsList) {
-      const items = Array.isArray(newsList) ? newsList.slice(0, 2) : [];
-      if (items.length === 0) {
-        return `
-          <div class="text-[11px] font-sans text-gray-500 dark:text-gray-400 py-1 leading-relaxed">
-            Nessuna news rilevante ancora identificata tramite IA per <strong>${escapeHtml(ticker)}</strong>.
-            Clicca <strong>✨ Cerca / Aggiorna IA</strong> qui sopra oppure <strong>📰 Ricerca News IA</strong> nella pagina Analisi per scansionare tutti i titoli.
-          </div>
-        `;
-      }
-
-      return items.map((n, idx) => {
-        const safeUrl = sanitizeSafeHttpUrl(n.link);
-        const sent = String(n.sentiment || 'NEUTRAL').toUpperCase();
-        const sentBadge = sent === 'POSITIVE'
-          ? '<span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">🟢 Positiva</span>'
-          : sent === 'NEGATIVE'
-            ? '<span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25">🔴 Negativa</span>'
-            : '<span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-gray-500/15 text-gray-600 dark:text-gray-300 border border-gray-500/20">⚪ Neutra</span>';
-
-        const catBadge = n.category
-          ? `<span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/25">${escapeHtml(n.category)}</span>`
-          : '';
-
-        let dateLabel = n.timeAgo || '';
-        if (!dateLabel && n.pubDate) {
-          try { dateLabel = new Date(n.pubDate).toLocaleDateString('it-IT'); } catch {}
-        }
-
-        const titleHtml = safeUrl
-          ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="font-sans font-bold text-xs text-gray-900 dark:text-white hover:text-amber-700 dark:hover:text-amber-300 hover:underline leading-snug inline-flex items-start gap-1">
-              <span>${escapeHtml(n.title || '')}</span>
-              <span class="text-[10px] opacity-70 shrink-0" aria-hidden="true">↗</span>
-            </a>`
-          : `<span class="font-sans font-bold text-xs text-gray-900 dark:text-white leading-snug">${escapeHtml(n.title || '')}</span>`;
-
-        return `
-          <div class="p-2 rounded-lg bg-white/80 dark:bg-white/[0.03] border border-amber-500/15 space-y-1">
-            <div class="flex flex-wrap items-center justify-between gap-1 text-[9px] font-mono text-gray-500 dark:text-gray-400">
-              <div class="flex flex-wrap items-center gap-1">
-                <span class="font-bold text-amber-700 dark:text-amber-400">#${idx + 1}</span>
-                ${catBadge}
-                ${sentBadge}
-              </div>
-              <div class="flex items-center gap-1.5 truncate">
-                <span class="font-semibold text-gray-600 dark:text-gray-300 truncate max-w-[140px]">${escapeHtml(n.publisher || 'News')}</span>
-                ${dateLabel ? `<span>•</span><span>${escapeHtml(dateLabel)}</span>` : ''}
-              </div>
-            </div>
-            <div>${titleHtml}</div>
-            ${n.summary && n.summary !== n.title ? `<p class="font-sans text-[11px] text-gray-600 dark:text-gray-300 leading-snug">${escapeHtml(n.summary)}</p>` : ''}
-          </div>
-        `;
-      }).join('');
-    }
-
-    function updateModalAssetNewsMetaBadge(newsList) {
-      const badge = document.getElementById('modalAssetNewsMetaBadge');
-      if (!badge) return;
-      const items = Array.isArray(newsList) ? newsList : [];
-      if (items.length === 0) {
-        badge.className = 'hidden text-[9px] font-mono px-1.5 py-0.2 rounded-full';
-        badge.textContent = '';
-        return;
-      }
-      const first = items[0] || {};
-      const modelLabel = first.aiModel && first.aiProvider !== 'heuristic'
-        ? `✨ ${first.aiModel}`
-        : 'Filtro rilevanza';
-      badge.textContent = modelLabel;
-      badge.className = 'inline-flex items-center text-[9px] font-mono px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30';
-    }
-
-    async function refreshSingleAssetImportantNews(ticker) {
-      const cleanTicker = String(ticker || '').trim().toUpperCase();
-      if (!cleanTicker) return;
-      const btn = document.getElementById('modalAssetNewsRefreshBtn');
-      const bodyEl = document.getElementById('modalAssetNewsBody');
-      const origHtml = btn ? btn.innerHTML : '';
-      if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<span class="animate-spin inline-block">⏳</span><span>Ricerca IA...</span>';
-      }
-      try {
-        const res = await fetch('/api/analysis/news-search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ticker: cleanTicker })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.success) {
-          throw new Error(data.error || 'Errore ricerca news IA');
-        }
-        const newsList = data.importantNewsByTicker?.[cleanTicker] || [];
-        const assetItem = allAssets.find(x => x.ticker.toUpperCase() === cleanTicker);
-        if (assetItem) assetItem.importantNews = newsList;
-        if (bodyEl) {
-          bodyEl.innerHTML = renderAssetImportantNewsHtml(cleanTicker, newsList);
-        }
-        updateModalAssetNewsMetaBadge(newsList);
-        if (typeof window.showToast === 'function') {
-          window.showToast(newsList.length > 0
-            ? `✓ Trovate ${newsList.length} news importanti per ${cleanTicker}`
-            : `Nessuna news recente trovata per ${cleanTicker}`);
-        }
-      } catch (err) {
-        if (typeof window.showToast === 'function') {
-          window.showToast(`✕ Errore news IA (${cleanTicker}): ${err.message}`, true);
-        }
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.innerHTML = origHtml || '<span>✨</span><span>Cerca / Aggiorna IA</span>';
-        }
-      }
-    }
-
-    async function runAiNewsSearchAllAssets() {
-      const btnDesktop = document.getElementById('aiNewsSearchBtn');
-      const btnMobile = document.getElementById('mAiNewsSearchBtn');
-      const iconDesktop = document.getElementById('iconAiNewsSearch');
-      const iconMobile = document.getElementById('mIconAiNewsSearch');
-      const banner = document.getElementById('analysisRefreshBanner');
-      const labelDesktop = btnDesktop?.querySelector('span:last-child');
-      const origLabel = labelDesktop?.textContent || 'Ricerca News IA';
-
-      if (btnDesktop) btnDesktop.disabled = true;
-      if (btnMobile) btnMobile.disabled = true;
-      if (iconDesktop) iconDesktop.classList.add('animate-pulse');
-      if (iconMobile) iconMobile.classList.add('animate-pulse');
-      if (labelDesktop) labelDesktop.textContent = 'Ricerca IA...';
-
-      if (banner) {
-        banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-amber-50/70 dark:bg-amber-950/20 border-amber-500/30 text-amber-800 dark:text-amber-200';
-        banner.textContent = '⏳ Ricerca IA News su tutti i titoli in corso (identificazione delle 2 notizie più recenti e importanti per ogni asset)...';
-      }
-
-      try {
-        const res = await fetch('/api/analysis/news-search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({})
-        });
-        const data = await res.json();
-        await loadAnalysisData();
-
-        if (!res.ok || !data.success) {
-          throw new Error(data.error || 'Errore durante la ricerca IA delle news.');
-        }
-
-        const aiTag = data.aiUsedCount > 0 ? `✨ IA: ${data.aiModel}` : 'Filtro locale (nessuna chiave IA attiva)';
-        const msg = `✓ News IA completate: ${data.totalNewsSaved} news salvate su ${data.updatedAssets}/${data.totalAssets} titoli (${aiTag})`;
-        if (banner) {
-          banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-amber-50/80 dark:bg-amber-950/30 border-amber-500/30 text-amber-800 dark:text-amber-200';
-          banner.innerHTML = `<span>${escapeHtml(msg)}</span><button type="button" onclick="this.parentElement.classList.add('hidden')" class="font-bold opacity-70 hover:opacity-100 px-1">✕</button>`;
-        }
-        if (typeof window.showToast === 'function') window.showToast(msg);
-
-        // If a detail modal is currently open, update its news body live
-        if (currentFundamentalsTicker) {
-          const updatedAsset = allAssets.find(x => x.ticker.toUpperCase() === currentFundamentalsTicker.toUpperCase());
-          const bodyEl = document.getElementById('modalAssetNewsBody');
-          if (bodyEl && updatedAsset) {
-            bodyEl.innerHTML = renderAssetImportantNewsHtml(currentFundamentalsTicker, updatedAsset.importantNews || []);
-            updateModalAssetNewsMetaBadge(updatedAsset.importantNews || []);
-          }
-        }
-      } catch (err) {
-        const errMsg = `✕ Errore Ricerca News IA: ${err.message}`;
-        if (banner) {
-          banner.className = 'px-3 py-2 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 bg-rose-50/80 dark:bg-rose-950/30 border-rose-500/30 text-rose-800 dark:text-rose-200';
-          banner.innerHTML = `<span>${escapeHtml(errMsg)}</span><button type="button" onclick="this.parentElement.classList.add('hidden')" class="font-bold opacity-70 hover:opacity-100 px-1">✕</button>`;
-        }
-        if (typeof window.showToast === 'function') window.showToast(errMsg, true);
-      } finally {
-        if (btnDesktop) btnDesktop.disabled = false;
-        if (btnMobile) btnMobile.disabled = false;
-        if (iconDesktop) iconDesktop.classList.remove('animate-pulse');
-        if (iconMobile) iconMobile.classList.remove('animate-pulse');
-        if (labelDesktop) labelDesktop.textContent = origLabel;
-      }
-    }
-
     document.getElementById('aiNewsSearchBtn')?.addEventListener('click', runAiNewsSearchAllAssets);
     document.getElementById('mAiNewsSearchBtn')?.addEventListener('click', runAiNewsSearchAllAssets);
 
@@ -3374,7 +3372,8 @@
   window.AnalysisPageHelpers = {
     renderAiRecommendationPill,
     renderDesktopAssetRow,
-    renderMobileAssetCard
+    renderMobileAssetCard,
+    renderAssetImportantNewsHtml
   };
 
 })();
