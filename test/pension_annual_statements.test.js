@@ -607,12 +607,11 @@ TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
 
     // Real out-of-pocket contributions: 2024 (41465.41) + 2025 CT (2404.99) + 2025 CU (3300.00) = 47170.40
     // Must NOT double-count 49620.54 switch-in or 14.53 RSDA rebate as user deposits!
+    // Pension rules: ZERO dividends, ZERO realized P&L / closedPositions on switches!
     assert.ok(Math.abs(opsSaved.portfolio.investedCapital - 47170.40) < 0.1, `Expected investedCapital ~47170.40, got ${opsSaved.portfolio.investedCapital}`);
-    assert.ok(opsSaved.portfolio.metrics.totalDividends >= 14.52);
-
-    const closedDinamico = (opsSaved.portfolio.metrics.closedPositions || []).find(c => c.name === 'Cometa Switch Comparto - DINAMICO');
-    assert.ok(closedDinamico, 'DINAMICO should appear as closed position after SO switch out');
-    assert.equal(closedDinamico.isTotal, true);
+    assert.equal(opsSaved.portfolio.metrics.totalDividends, 0);
+    assert.equal(opsSaved.portfolio.metrics.realizedPnl, 0);
+    assert.equal((opsSaved.portfolio.metrics.closedPositions || []).length, 0);
   });
 
   test('Known compartment rename (YELLOW -> DINAMICO) bridges 2024->2025 without orphan YELLOW position, and healOutdatedPensionSwitchPortfolios auto-repairs legacy DB state', async () => {
@@ -643,17 +642,11 @@ TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
       })
     });
 
-    // Save ops across 2020 (should be skipped since <= 2020-12-31), 2021-2024 in YELLOW totaling +374.869 -> 1604.512,
-    // then 2025 in DINAMICO (+87.350) -> SO DINAMICO (-1691.859) -> SIA+ PRUDENTE (+2014.720) -> CU PRUDENTE (+133.988)
     const opsPayload = [
-      // Redundant 2020 op covered by 2020-12-31 initial position
       { opType: 'CT', opDate: '2020-10-19', valDate: '2020-10-30', year: 2020, compartment: 'YELLOW', contrLav: 106.89, contrDatLav: 32, tfr: 29.47, altro: 0, uscite: 0, spese: 0, investedAmount: 168.36, unitValue: 21.866, units: 7.7, actionType: 'BUY' },
-      // 2021-2024 YELLOW net additions = 374.869 -> brings YELLOW to 1604.512 at end of 2024
       { opType: 'CT', opDate: '2024-10-16', valDate: '2024-10-31', year: 2024, compartment: 'YELLOW', contrLav: 6000, contrDatLav: 2000, tfr: 1594.77, altro: 0, uscite: 0, spese: 0, investedAmount: 9594.77, unitValue: 25.595, units: 374.869, actionType: 'BUY' },
-      // 2025 DINAMICO contributions + RSDA = 87.350
       { opType: 'CT', opDate: '2025-10-16', valDate: '2025-10-31', year: 2025, compartment: 'DINAMICO', contrLav: 1479.99, contrDatLav: 517.99, tfr: 407.01, altro: 0, uscite: 0, spese: 20.00, investedAmount: 2384.99, unitValue: 27.467, units: 86.823, actionType: 'BUY' },
       { opType: 'RSDA', opDate: '2025-06-30', valDate: '2025-06-30', year: 2025, compartment: 'DINAMICO', contrLav: 0, contrDatLav: 0, tfr: 0, altro: 0, uscite: 0, spese: -14.53, investedAmount: 14.53, unitValue: 27.582, units: 0.527, actionType: 'BUY' },
-      // Switch out all DINAMICO (1691.859) -> Switch in PRUDENTE (2014.720) -> CU PRUDENTE (133.988)
       { opType: 'SO', opDate: '2025-11-28', valDate: '2025-11-28', year: 2025, compartment: 'DINAMICO', contrLav: 0, contrDatLav: 0, tfr: 0, altro: 0, uscite: 49620.54, spese: 0, investedAmount: 49620.54, unitValue: 29.329, units: 1691.859, actionType: 'SELL' },
       { opType: 'SIA+', opDate: '2025-11-28', valDate: '2025-11-28', year: 2025, compartment: 'PRUDENTE', contrLav: 0, contrDatLav: 0, tfr: 0, altro: 49620.54, uscite: 0, spese: 0, investedAmount: 49620.54, unitValue: 24.629, units: 2014.720, actionType: 'BUY' },
       { opType: 'CU', opDate: '2025-12-15', valDate: '2025-12-31', year: 2025, compartment: 'PRUDENTE', contrLav: 3300, contrDatLav: 0, tfr: 0, altro: 0, uscite: 0, spese: 0, investedAmount: 3300, unitValue: 24.629, units: 133.988, actionType: 'BUY' }
@@ -667,27 +660,177 @@ TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
     assert.equal(saveRes.status, 200);
     const saved = await saveRes.json();
 
-    // Only PRUDENTE must remain open (2148.708 units = 52920.54 EUR); YELLOW and DINAMICO must both be completely closed!
     assert.equal(saved.portfolio.currentCash, 0);
     assert.equal(saved.portfolio.metrics.holdings.length, 1);
     assert.equal(saved.portfolio.metrics.holdings[0].name, 'Fondo Telemaco Rename Switch - PRUDENTE');
     assert.equal(saved.portfolio.metrics.holdings[0].quantity, 2148.708);
     assert.ok(Math.abs(saved.portfolio.totalValue - 52920.54) < 0.05);
-
-    // Real out-of-pocket contributions: 2020-12-31 init (28349.41) + 2024 (9594.77) + 2025 CT (2404.99) + 2025 CU (3300) = 43649.17
-    // (must NOT include 2020 double-count 168.36, 49620.54 switch, or 14.53 RSDA!)
+    assert.equal(saved.portfolio.metrics.totalDividends, 0);
+    assert.equal(saved.portfolio.metrics.realizedPnl, 0);
     assert.ok(Math.abs(saved.portfolio.investedCapital - 43649.17) < 0.1, `Expected 43649.17, got ${saved.portfolio.investedCapital}`);
 
-    // Simulate broken pre-fix SELL row (87.35 units * 29.329 != 49620.54) and verify healOutdatedPensionSwitchPortfolios fixes it
     const db = getDb();
-    db.prepare(`UPDATE transactions SET quantity = 87.35 WHERE portfolioId = ? AND type = 'SELL' AND notes LIKE '[FP_OP_2025] SO%'`).run(pId);
+    db.prepare(`UPDATE transactions SET quantity = 87.35 WHERE portfolioId = ? AND type = 'SELL' AND notes LIKE '[FP_OP_2025]%SO%'`).run(pId);
     const healed = healOutdatedPensionSwitchPortfolios(db);
     assert.ok(healed.includes(pId));
-    const fixedSell = db.prepare(`SELECT quantity FROM transactions WHERE portfolioId = ? AND type = 'SELL' AND notes LIKE '[FP_OP_2025] SO%'`).get(pId);
+    const fixedSell = db.prepare(`SELECT quantity FROM transactions WHERE portfolioId = ? AND type = 'SELL' AND notes LIKE '[FP_OP_2025]%SO%'`).get(pId);
     assert.ok(Math.abs(fixedSell.quantity - 1691.862) < 0.01);
-    // Re-running heal when already clean should do nothing
     assert.equal(healOutdatedPensionSwitchPortfolios(db).includes(pId), false);
     assert.ok(typeof syncPensionAnnualTransactions === 'function');
+  });
+
+  test('Full Fondo Telemaco PDF upload: handles all operation types, IN CORSO, tax-free switches, 0 dividends, yearly KPIs, dedup incremental reload, and reset', async () => {
+    const buildSimplePdf = (lines) => {
+      const esc = (s) => s.replace(/€/g, '').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+      const streamLines = ['BT', '/F1 9 Tf'];
+      let y = 780;
+      for (const ln of lines) {
+        streamLines.push(`1 0 0 1 30 ${y} Tm (${esc(ln)}) Tj`);
+        y -= 14;
+      }
+      streamLines.push('ET');
+      const streamContent = streamLines.join('\n');
+      const objs = [
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 820] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+        `4 0 obj\n<< /Length ${Buffer.byteLength(streamContent, 'latin1')} >>\nstream\n${streamContent}\nendstream\nendobj\n`,
+        '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n'
+      ];
+      let pdf = '%PDF-1.4\n';
+      const offsets = [];
+      for (const o of objs) {
+        offsets.push(Buffer.byteLength(pdf, 'latin1'));
+        pdf += o;
+      }
+      const xrefPos = Buffer.byteLength(pdf, 'latin1');
+      pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+      for (const off of offsets) {
+        pdf += String(off).padStart(10, '0') + ' 00000 n \n';
+      }
+      pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+      return Buffer.from(pdf, 'latin1');
+    };
+
+    const pdfLinesV1 = [
+      'Codice Fiscale: MNTMRA72L09L736Z Valore Posizione: 57.796,75€ Data Valore Quota: 30/11/2026',
+      'Contributo una tantum 18/12/2026 3.100,00€ 0,00€ 0,00€ 0,00€ 0,00€ 3.100,00€ 0,000 0,000€ IN CORSO Abbinato',
+      'Attivazione LifeCycle 30/11/2025 21.247,39€ 7.664,18€ 5.926,31€ 14.782,66€ 0,00€ 49.620,54€ PRUDENTE 2.014,720 24,629€ 28/11/2025 Abbinato',
+      'Switch uscita 30/11/2025 -21.247,39€ -7.664,18€ -5.926,31€ -14.782,66€ 0,00€ -49.620,54€ DINAMICO -1.691,859 29,329€ 28/11/2025 Abbinato',
+      'Distribuzione avanzo 31/12/2024 0,00€ 0,00€ 0,00€ 0,00€ -14,53€ 14,53€ DINAMICO 0,527 27,582€ 30/06/2025 Abbinato',
+      'Contributo 30/11/2024 FIBERCOP S.P.A 22.000,00€ 7.500,00€ 5.279,44€ 0,00€ 20,00€ 34.759,44€ DINAMICO 1.188,965 29,235€ 31/01/2025 Abbinato',
+      'Prelievo spese 31/01/2015 TELECOM ITALIA SPA 0,00€ 0,00€ 0,00€ 0,00€ 21,00€ -21,00€ DINAMICO -1,135 18,503€ 31/01/2015 Abbinato',
+      'Switch ingresso 31/12/2013 0,00€ 0,00€ 0,00€ 8.618,45€ 0,00€ 8.618,45€ DINAMICO 503,502 17,117€ 31/12/2013 Abbinato',
+      'Switch uscita 31/12/2013 0,00€ 0,00€ 0,00€ -8.618,45€ 0,00€ -8.618,45€ CRESCITA -500,578 17,217€ 31/12/2013 Abbinato',
+      'Anticipazione 30/04/2012 0,00€ 0,00€ 0,00€ -5.000,00€ 0,00€ -5.000,00€ CRESCITA -347,850 14,374€ 30/04/2012 Abbinato',
+      'Contributo 31/12/2011 TELECOM ITALIA SPA 10.000,00€ 3.000,00€ 1.800,00€ 0,00€ 0,00€ 14.800,00€ CRESCITA 848,428 17,444€ 31/01/2012 Abbinato',
+      'Storno 30/09/2003 TELECOM ITALIA SPA 0,00€ -17,29€ -17,29€ 0,00€ 0,00€ -34,58€ MONOCOMPARTO -3,216 10,758€ 31/01/2002 Abbinato',
+      'Contributo 30/11/2000 TELECOM ITALIA SPA 4,65€ 4,65€ 0,00€ 0,00€ 9,30€ 0,00€ MONOCOMPARTO 0,000 10,329€ 28/02/2001 Abbinato',
+      'Contributo 31/10/2000 TELECOM ITALIA SPA 2,93€ 2,93€ 2,93€ 0,00€ 0,00€ 8,79€ MONOCOMPARTO 3,216 10,329€ 31/01/2001 Abbinato'
+    ];
+
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Fondo Telemaco PDF Test',
+        type: 'Pensione',
+        currency: 'EUR',
+        initialCash: 50000,
+        taxRate: 15
+      })
+    });
+    const pId = (await pRes.json()).portfolio.id;
+
+    // 1. Parse binary PDF via multipart /pension-pdf/parse
+    const pdfBufV1 = buildSimplePdf(pdfLinesV1);
+    const fd1 = new FormData();
+    fd1.append('file', new Blob([pdfBufV1], { type: 'application/pdf' }), 'telemaco.pdf');
+    const parseRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-pdf/parse`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` },
+      body: fd1
+    });
+    assert.equal(parseRes.status, 200);
+    const parsedData = await parseRes.json();
+    assert.equal(parsedData.success, true);
+    assert.equal(parsedData.parsed.operations.length, 13);
+    assert.equal(parsedData.parsed.statementMeta.reportedPositionValue, 57796.75);
+    assert.equal(parsedData.parsed.statementMeta.reportedNavDate, '2026-11-30');
+    assert.equal(parsedData.parsed.dedup.newCount, 13);
+
+    // 2. Import with mode='reset' -> wipes initialCash=50000 completely and builds from 0
+    const imp1Res = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-pdf/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        operations: parsedData.parsed.operations,
+        statementMeta: parsedData.parsed.statementMeta,
+        mode: 'reset'
+      })
+    });
+    assert.equal(imp1Res.status, 200);
+    const imp1 = await imp1Res.json();
+    assert.equal(imp1.counts.inserted, 13);
+    assert.equal(imp1.portfolio.currentCash, 3100); // Pending IN CORSO cash only!
+    assert.equal(imp1.portfolio.metrics.totalDividends, 0); // Zero dividends!
+    assert.equal((imp1.portfolio.metrics.closedPositions || []).length, 0); // Zero fake switch sales in closed positions!
+    assert.equal(imp1.portfolio.metrics.holdings.length, 1);
+    assert.equal(imp1.portfolio.metrics.holdings[0].name, 'Fondo Telemaco PDF Test - PRUDENTE');
+    assert.ok(Math.abs(imp1.portfolio.metrics.totalAssetValue - 57796.75) < 0.05);
+    assert.ok(Math.abs(imp1.portfolio.totalValue - (57796.75 + 3100)) < 0.05);
+    // Yearly KPI table populated cleanly with switches noted but excluded from annual contributions
+    assert.ok(imp1.pensionKpis && Array.isArray(imp1.pensionKpis.yearly));
+    const kpi2025 = imp1.pensionKpis.yearly.find(y => y.year === 2025);
+    assert.ok(kpi2025 && kpi2025.switchSummary && kpi2025.switchSummary.includes('DINAMICO'));
+    assert.equal(imp1.pensionKpis.summary.inCorso, 3100);
+
+    // 3. Re-upload updated PDF with mode='append': all 12 settled rows skipped, IN CORSO 3100 upgraded, +1 new 2027 row added!
+    const pdfLinesV2 = [
+      'Codice Fiscale: MNTMRA72L09L736Z Valore Posizione: 61.500,00€ Data Valore Quota: 31/01/2027',
+      'Contributo 31/01/2027 FIBERCOP S.P.A 130,00€ 52,00€ 36,00€ 0,00€ 0,00€ 218,00€ PRUDENTE 8,500 25,647€ 31/01/2027 Abbinato',
+      'Contributo una tantum 18/12/2026 3.100,00€ 0,00€ 0,00€ 0,00€ 0,00€ 3.100,00€ PRUDENTE 121,000 25,620€ 31/01/2027 Abbinato',
+      ...pdfLinesV1.slice(2)
+    ];
+    const pdfBufV2 = buildSimplePdf(pdfLinesV2);
+    const fd2 = new FormData();
+    fd2.append('file', new Blob([pdfBufV2], { type: 'application/pdf' }), 'telemaco_v2.pdf');
+    const parse2Res = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-pdf/parse`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` },
+      body: fd2
+    });
+    const parsed2 = await parse2Res.json();
+    assert.equal(parsed2.parsed.dedup.duplicateCount, 12);
+    assert.equal(parsed2.parsed.dedup.upgradeCount, 1);
+    assert.equal(parsed2.parsed.dedup.newCount, 1);
+
+    const imp2Res = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-pdf/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        operations: parsed2.parsed.operations,
+        statementMeta: parsed2.parsed.statementMeta,
+        mode: 'append'
+      })
+    });
+    assert.equal(imp2Res.status, 200);
+    const imp2 = await imp2Res.json();
+    assert.equal(imp2.counts.skipped, 12);
+    assert.equal(imp2.counts.upgraded, 1);
+    assert.equal(imp2.counts.inserted, 1);
+    assert.equal(imp2.portfolio.currentCash, 0);
+    assert.ok(Math.abs(imp2.portfolio.totalValue - 61500) < 0.05);
+
+    // 4. Reset endpoint wipes everything cleanly to 0
+    const rstRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-reset`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(rstRes.status, 200);
+    const rstData = await rstRes.json();
+    assert.equal(rstData.portfolio.totalValue, 0);
+    assert.equal(rstData.operations.length, 0);
   });
 
   test('Frontend pension_annual_modal.js and portfolio detail views integrate cleanly', () => {
@@ -697,8 +840,8 @@ TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
     const portPageJs = fs.readFileSync(path.join(__dirname, '../public/portfolios_page.js'), 'utf8');
 
     assert.doesNotThrow(() => new vm.Script(modalJs));
-    assert.ok(detailDesktop.includes('pensionAnnualBtn') && detailDesktop.includes('/pension_annual_modal.js'));
-    assert.ok(detailMobile.includes('mPensionAnnualBtn') && detailMobile.includes('/pension_annual_modal.js'));
+    assert.ok(detailDesktop.includes('pensionAnnualBtn') && detailDesktop.includes('pensionYearlyKpiCard') && detailDesktop.includes('/pension_annual_modal.js'));
+    assert.ok(detailMobile.includes('mPensionAnnualBtn') && detailMobile.includes('mPensionYearlyKpiCard') && detailMobile.includes('/pension_annual_modal.js'));
     assert.ok(portPageJs.includes('openPensionAnnual=1'));
   });
 });

@@ -1,4 +1,5 @@
 const express = require('express');
+const multer = require('multer');
 const { db } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { calculateHoldingsAndMetrics, calculateROI, calculateXIRR } = require('../utils/finance');
@@ -8,9 +9,14 @@ const { exportWealthfolioCsv } = require('../utils/exportFormats');
 const {
   parsePensionAnnualText,
   parsePensionOperationsText,
+  parseTelemacoPdfBuffer,
   getPensionAnnualSnapshots,
   getPensionOperations,
   getPensionInitialPositions,
+  getPensionStatementMeta,
+  previewPensionImportDedup,
+  importPensionOperations,
+  buildPensionYearlyKpis,
   upsertAndSyncPensionAnnualSnapshots,
   deletePensionAnnualYear,
   upsertAndSyncPensionOperations,
@@ -18,6 +24,11 @@ const {
   upsertAndSyncPensionInitialPositions,
   deletePensionInitialPosition
 } = require('../utils/pensionStatement');
+
+const pensionPdfUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 }
+});
 
 const router = express.Router();
 
@@ -427,6 +438,9 @@ router.get('/:id', (req, res) => {
   const full = recalculatePortfolio(portfolioId);
   if (!full) {
     return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+  if (full.type === 'Pensione') {
+    full.pensionKpis = buildPensionYearlyKpis(db, portfolioId);
   }
 
   return res.json({
@@ -909,6 +923,8 @@ router.get('/:id/pension-annual', (req, res) => {
   const initialPositions = getPensionInitialPositions(db, portfolioId);
   const snapshots = getPensionAnnualSnapshots(db, portfolioId);
   const operations = getPensionOperations(db, portfolioId);
+  const statementMeta = getPensionStatementMeta(db, portfolioId);
+  const pensionKpis = buildPensionYearlyKpis(db, portfolioId);
   return res.json({
     success: true,
     portfolio,
@@ -916,7 +932,9 @@ router.get('/:id/pension-annual', (req, res) => {
     snapshots,
     yearsSummary: summarizePensionSnapshotsByYear(snapshots),
     operations,
-    operationsSummary: summarizePensionOperationsByYear(operations)
+    operationsSummary: summarizePensionOperationsByYear(operations),
+    statementMeta,
+    pensionKpis
   });
 });
 
@@ -1092,6 +1110,9 @@ router.post('/:id/pension-operations', (req, res) => {
     });
     const snapshots = getPensionAnnualSnapshots(db, portfolioId);
     const updatedPortfolio = rebuildPensionPortfolioAndHistory(portfolioId, snapshots, savedOps);
+    if (updatedPortfolio && updatedPortfolio.type === 'Pensione') {
+      updatedPortfolio.pensionKpis = buildPensionYearlyKpis(db, portfolioId);
+    }
 
     return res.json({
       success: true,
@@ -1100,6 +1121,7 @@ router.post('/:id/pension-operations', (req, res) => {
       operationsSummary: summarizePensionOperationsByYear(savedOps),
       snapshots,
       yearsSummary: summarizePensionSnapshotsByYear(snapshots),
+      pensionKpis: updatedPortfolio?.pensionKpis || buildPensionYearlyKpis(db, portfolioId),
       portfolio: updatedPortfolio
     });
   } catch (err) {
@@ -1264,6 +1286,9 @@ router.delete('/:id/pension-initial/:posId', (req, res) => {
     const snapshots = getPensionAnnualSnapshots(db, portfolioId);
     const operations = getPensionOperations(db, portfolioId);
     const updatedPortfolio = rebuildPensionPortfolioAndHistory(portfolioId, snapshots, operations, initialPositions);
+    if (updatedPortfolio && updatedPortfolio.type === 'Pensione') {
+      updatedPortfolio.pensionKpis = buildPensionYearlyKpis(db, portfolioId);
+    }
 
     return res.json({
       success: true,
@@ -1273,11 +1298,165 @@ router.delete('/:id/pension-initial/:posId', (req, res) => {
       yearsSummary: summarizePensionSnapshotsByYear(snapshots),
       operations,
       operationsSummary: summarizePensionOperationsByYear(operations),
+      pensionKpis: updatedPortfolio?.pensionKpis || buildPensionYearlyKpis(db, portfolioId),
       portfolio: updatedPortfolio
     });
   } catch (err) {
     return res.status(400).json({ success: false, error: err.message });
   }
+});
+
+/**
+ * POST /api/portfolios/:id/pension-pdf/parse
+ * Extracts & previews Fondo Telemaco PDF operations (or raw text) along with deduplication statistics.
+ */
+router.post('/:id/pension-pdf/parse', pensionPdfUpload.single('file'), async (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.hasAccess) {
+    return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio.' });
+  }
+
+  try {
+    let parsed;
+    if (req.file && req.file.buffer) {
+      parsed = await parseTelemacoPdfBuffer(req.file.buffer);
+    } else if (req.body?.rawText) {
+      parsed = parsePensionOperationsText(req.body.rawText);
+    } else {
+      return res.status(400).json({ success: false, error: 'Allega un file PDF o incolla il testo dell\'estratto conto.' });
+    }
+
+    if (!parsed.success) {
+      return res.status(400).json(parsed);
+    }
+
+    const dedup = previewPensionImportDedup(db, portfolioId, parsed.operations);
+    return res.json({
+      success: true,
+      parsed: {
+        ...parsed,
+        dedup
+      }
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message || 'Errore lettura PDF fondo pensione.' });
+  }
+});
+
+/**
+ * POST /api/portfolios/:id/pension-pdf/import
+ * Imports parsed operations either from scratch (mode='reset') or incrementally skipping existing rows (mode='append').
+ */
+router.post('/:id/pension-pdf/import', async (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.isOwner && access.role !== 'editor') {
+    return res.status(403).json({ success: false, error: 'Permessi insufficienti per modificare i dati del portafoglio.' });
+  }
+  const portfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!portfolio) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+  if (portfolio.is_archived) {
+    return res.status(400).json({ success: false, error: 'Portafoglio archiviato.' });
+  }
+
+  try {
+    let operations = Array.isArray(req.body?.operations) ? req.body.operations : null;
+    let statementMeta = req.body?.statementMeta || null;
+    if ((!operations || operations.length === 0) && req.body?.rawText) {
+      const parsed = parsePensionOperationsText(req.body.rawText);
+      if (!parsed.success) return res.status(400).json({ success: false, error: parsed.error || 'Formato non riconosciuto.' });
+      operations = parsed.operations;
+      if (!statementMeta) statementMeta = parsed.statementMeta || null;
+    }
+
+    const mode = req.body?.mode === 'reset' ? 'reset' : 'append';
+    const result = importPensionOperations({
+      dbInstance: db,
+      portfolioId,
+      operations: operations || [],
+      statementMeta,
+      mode
+    });
+
+    const snapshots = getPensionAnnualSnapshots(db, portfolioId);
+    const updatedPortfolio = rebuildPensionPortfolioAndHistory(portfolioId, snapshots, result.operations);
+    const pensionKpis = buildPensionYearlyKpis(db, portfolioId);
+    if (updatedPortfolio && updatedPortfolio.type === 'Pensione') {
+      updatedPortfolio.pensionKpis = pensionKpis;
+    }
+
+    const msg = mode === 'reset'
+      ? `Portafoglio azzerato e importati ${result.counts.inserted} movimenti dall'estratto.`
+      : `Import completato: ${result.counts.inserted} nuovi, ${result.counts.upgraded} aggiornati (da IN CORSO), ${result.counts.skipped} già presenti saltati.`;
+
+    return res.json({
+      success: true,
+      message: msg,
+      counts: result.counts,
+      operations: result.operations,
+      operationsSummary: summarizePensionOperationsByYear(result.operations),
+      snapshots,
+      yearsSummary: summarizePensionSnapshotsByYear(snapshots),
+      statementMeta: result.statementMeta,
+      pensionKpis,
+      portfolio: updatedPortfolio
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/portfolios/:id/pension-reset
+ * Completely clears pension portfolio operations, snapshots, initial positions, and transactions ("Riparti da 0").
+ */
+router.post('/:id/pension-reset', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.isOwner && access.role !== 'editor') {
+    return res.status(403).json({ success: false, error: 'Permessi insufficienti per modificare i dati del portafoglio.' });
+  }
+  const portfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!portfolio) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+
+  db.transaction(() => {
+    db.prepare('DELETE FROM pension_operations WHERE portfolio_id = ?').run(portfolioId);
+    db.prepare('DELETE FROM pension_annual_snapshots WHERE portfolio_id = ?').run(portfolioId);
+    db.prepare('DELETE FROM pension_initial_positions WHERE portfolio_id = ?').run(portfolioId);
+    db.prepare('DELETE FROM pension_statement_meta WHERE portfolio_id = ?').run(portfolioId);
+    db.prepare('DELETE FROM transactions WHERE portfolioId = ?').run(portfolioId);
+    db.prepare('DELETE FROM assets WHERE ticker LIKE ?').run(`FP_${portfolioId}_%`);
+    db.prepare('UPDATE portfolios SET initialCash = 0, currentCash = 0 WHERE id = ?').run(portfolioId);
+  })();
+
+  const updatedPortfolio = rebuildPensionPortfolioAndHistory(portfolioId, [], [], []);
+  if (updatedPortfolio) updatedPortfolio.pensionKpis = { summary: null, yearly: [], meta: null };
+
+  return res.json({
+    success: true,
+    message: `Portafoglio "${portfolio.name}" azzerato completamente.`,
+    initialPositions: [],
+    snapshots: [],
+    yearsSummary: [],
+    operations: [],
+    operationsSummary: [],
+    pensionKpis: { summary: null, yearly: [], meta: null },
+    portfolio: updatedPortfolio
+  });
 });
 
 module.exports = {

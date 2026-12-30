@@ -1,8 +1,10 @@
+const crypto = require('crypto');
+
 /**
- * Pension Fund Annual Statement Parser & Transaction/Quotes Synchronizer.
- * Parses multi-year Italian pension fund statements (Comparto, Quota %, N. quote, Valore quota, Valore posizione individuale),
- * including compartment switches across years resolved via TOTALE row matching,
- * and reconciles FONDO_PENSIONE assets, year-end asset_quotes, and deterministic [FP_ANNUAL_YYYY] transactions.
+ * Pension Fund Annual & Full PDF Statement Parser, Dedup Importer & KPI Engine.
+ * Supports multi-year annual tables, cumulative initial positions, detailed periodic operations,
+ * and full Fondo Telemaco PDF statements (including Switch, LifeCycle, Prelievo spese,
+ * Distribuzione avanzo, Anticipazione, Storno, Arretrato, Premio Produttivita, and IN CORSO rows).
  */
 
 function parseItalianOrDecimalNumber(raw) {
@@ -470,15 +472,64 @@ function getPensionAnnualSnapshots(dbInstance, portfolioId) {
 
 function getPensionOperations(dbInstance, portfolioId) {
   return dbInstance.prepare(`
-    SELECT id, portfolio_id as portfolioId, op_type as opType, op_date as opDate,
-           val_date as valDate, year, compartment, ticker,
+    SELECT id, portfolio_id as portfolioId, op_type as opType, op_label as opLabel,
+           employer, op_date as opDate, val_date as valDate, year, compartment, ticker,
            contr_lav as contrLav, contr_dat_lav as contrDatLav, tfr, altro,
            uscite, spese, invested_amount as investedAmount,
-           unit_value as unitValue, units, action_type as actionType, created_at as createdAt
+           unit_value as unitValue, units, action_type as actionType,
+           status, is_pending as isPending, row_hash as rowHash,
+           created_at as createdAt
     FROM pension_operations
     WHERE portfolio_id = ?
     ORDER BY val_date ASC, op_date ASC, id ASC
   `).all(portfolioId);
+}
+
+function getPensionStatementMeta(dbInstance, portfolioId) {
+  if (!dbInstance) return null;
+  try {
+    const row = dbInstance.prepare(`
+      SELECT portfolio_id as portfolioId,
+             reported_position_value as reportedPositionValue,
+             reported_nav_date as reportedNavDate,
+             pdf_totals_json as pdfTotalsJson,
+             updated_at as updatedAt
+      FROM pension_statement_meta
+      WHERE portfolio_id = ?
+    `).get(portfolioId);
+    if (!row) return null;
+    let pdfTotals = null;
+    if (row.pdfTotalsJson) {
+      try { pdfTotals = JSON.parse(row.pdfTotalsJson); } catch {}
+    }
+    return {
+      reportedPositionValue: row.reportedPositionValue !== null && row.reportedPositionValue !== undefined ? Number(row.reportedPositionValue) : null,
+      reportedNavDate: row.reportedNavDate || null,
+      pdfTotals,
+      updatedAt: row.updatedAt || null
+    };
+  } catch {
+    return null;
+  }
+}
+
+function upsertPensionStatementMeta(dbInstance, portfolioId, meta = null) {
+  if (!dbInstance || !meta) return;
+  const repVal = meta.reportedPositionValue !== undefined && meta.reportedPositionValue !== null && isFinite(Number(meta.reportedPositionValue))
+    ? Number(meta.reportedPositionValue)
+    : null;
+  const repDate = meta.reportedNavDate ? String(meta.reportedNavDate).trim() : null;
+  const totalsJson = meta.pdfTotals ? JSON.stringify(meta.pdfTotals) : null;
+  if (repVal === null && !repDate && !totalsJson) return;
+  dbInstance.prepare(`
+    INSERT INTO pension_statement_meta (portfolio_id, reported_position_value, reported_nav_date, pdf_totals_json, updated_at)
+    VALUES (?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(portfolio_id) DO UPDATE SET
+      reported_position_value = COALESCE(excluded.reported_position_value, pension_statement_meta.reported_position_value),
+      reported_nav_date = COALESCE(excluded.reported_nav_date, pension_statement_meta.reported_nav_date),
+      pdf_totals_json = COALESCE(excluded.pdf_totals_json, pension_statement_meta.pdf_totals_json),
+      updated_at = datetime('now')
+  `).run(portfolioId, repVal, repDate, totalsJson);
 }
 
 function getPensionInitialPositions(dbInstance, portfolioId) {
@@ -531,22 +582,340 @@ function resolveValuationDateIso(rawValDate, opDateIso) {
   return `${valYear}-${String(valMonth).padStart(2, '0')}-${String(valDay).padStart(2, '0')}`;
 }
 
+function mapOperationLabelToCode(opLabel) {
+  const lbl = String(opLabel || '').trim().toLowerCase();
+  if (!lbl) return 'CT';
+  if (/^switch\s+uscita/.test(lbl)) return 'SO';
+  if (/^(switch\s+ingresso|attivazione\s+lifecycle)/.test(lbl)) return 'SIA+';
+  if (/^prelievo\s+spese/.test(lbl)) return 'SP';
+  if (/^distribuzione\s+avanzo/.test(lbl)) return 'RSDA';
+  if (/^anticipazione/.test(lbl)) return 'ANT';
+  if (/^storno/.test(lbl)) return 'ST';
+  if (/^arretrato/.test(lbl)) return 'AR';
+  if (/^premio\s+produttivit/.test(lbl)) return 'PP';
+  if (/^contributo\s+volontario/.test(lbl)) return 'CV';
+  if (/^contributo\s+una\s+tantum/.test(lbl)) return 'CU';
+  if (/^contributo/.test(lbl)) return 'CT';
+  return String(opLabel || 'CT').trim().toUpperCase().replace(/[^A-Z0-9+/_-]/g, '').slice(0, 12) || 'CT';
+}
+
+function isSwitchOutOp(op) {
+  const t = String(op?.opType || '').trim().toUpperCase();
+  const lbl = String(op?.opLabel || '').trim();
+  return ['SO', 'SU', 'SWU', 'SWO'].includes(t) || /^switch\s+uscita$/i.test(lbl);
+}
+
+function isSwitchInOp(op) {
+  const t = String(op?.opType || '').trim().toUpperCase();
+  const lbl = String(op?.opLabel || '').trim();
+  return /^(?:SIA\+?|SI|SWI|SC|SWITCH)/i.test(t) || /^(?:switch\s+ingresso|attivazione\s+lifecycle)$/i.test(lbl);
+}
+
+function isFeeUnitsOp(op) {
+  const t = String(op?.opType || '').trim().toUpperCase();
+  const lbl = String(op?.opLabel || '').trim();
+  return t === 'SP' || /^prelievo\s+spese$/i.test(lbl);
+}
+
+function isFeeRebateOp(op) {
+  const t = String(op?.opType || '').trim().toUpperCase();
+  const lbl = String(op?.opLabel || '').trim();
+  if (t === 'RSDA' || /^distribuzione\s+avanzo$/i.test(lbl)) return true;
+  const contr = (Number(op?.contrLav) || 0) + (Number(op?.contrDatLav) || 0) + (Number(op?.tfr) || 0) + (Number(op?.altro) || 0);
+  return Number(op?.spese) < 0 && Math.abs(contr) < 0.005 && !isSwitchOutOp(op) && !isSwitchInOp(op);
+}
+
+function isStornoOp(op) {
+  const t = String(op?.opType || '').trim().toUpperCase();
+  const lbl = String(op?.opLabel || '').trim();
+  return t === 'ST' || /^storno$/i.test(lbl);
+}
+
+function isAnticipazioneOp(op) {
+  const t = String(op?.opType || '').trim().toUpperCase();
+  const lbl = String(op?.opLabel || '').trim();
+  return t === 'ANT' || /^anticipazione$/i.test(lbl);
+}
+
+function computePensionRowBaseKey(op) {
+  const unitsSigned = (String(op.actionType || '').toUpperCase() === 'SELL' ? -1 : 1) * (Number(op.units) || 0);
+  return [
+    String(op.opType || 'CT').trim().toUpperCase(),
+    String(op.opDate || ''),
+    op.isPending ? 'IN_CORSO' : String(op.valDate || ''),
+    normalizeCompartmentName(op.compartment || ''),
+    Number(op.contrLav || 0).toFixed(2),
+    Number(op.contrDatLav || 0).toFixed(2),
+    Number(op.tfr || 0).toFixed(2),
+    Number(op.altro || 0).toFixed(2),
+    Number(op.spese || 0).toFixed(2),
+    Number(op.investedAmount || 0).toFixed(2),
+    Number(op.unitValue || 0).toFixed(6),
+    Number(unitsSigned).toFixed(6)
+  ].join('|');
+}
+
+function computePensionPendingSignature(op) {
+  return [
+    String(op.opType || 'CU').trim().toUpperCase(),
+    String(op.opDate || ''),
+    Number(op.contrLav || 0).toFixed(2),
+    Number(op.contrDatLav || 0).toFixed(2),
+    Number(op.tfr || 0).toFixed(2),
+    Number(op.investedAmount || 0).toFixed(2)
+  ].join('|');
+}
+
+function assignRowHashes(ops = [], existingHashesCountMap = null) {
+  const seen = existingHashesCountMap ? new Map(existingHashesCountMap) : new Map();
+  return ops.map(op => {
+    const base = computePensionRowBaseKey(op);
+    const idx = (seen.get(base) || 0) + 1;
+    seen.set(base, idx);
+    const hash = crypto.createHash('sha1').update(`${base}#${idx}`).digest('hex').slice(0, 24);
+    return { ...op, baseKey: base, occurrenceIdx: idx, rowHash: hash };
+  });
+}
+
 function classifyOperationAction(opType, uscite, investedAmount, units = 0) {
   const cleanType = String(opType || '').trim().toUpperCase();
   if (Number(uscite) !== 0 || Number(investedAmount) < 0 || Number(units) < 0) return 'SELL';
-  if (['SU', 'SO', 'SWU', 'SWO', 'LIQ', 'ANT', 'USC'].includes(cleanType)) return 'SELL';
+  if (['SU', 'SO', 'SWU', 'SWO', 'LIQ', 'ANT', 'USC', 'SP', 'ST'].includes(cleanType)) return 'SELL';
   return 'BUY';
 }
 
 /**
- * Parses detailed monthly/quarterly pension fund operations table (Tipo Ope, Data Ope, Comparto,
- * Entrate [Contr. lav, Contr. dat. lav, TFR, Altro], Uscite, Spese, Ammontare investito/disinvestito,
- * Data val. quota, Val. quota, N. quota).
+ * Parses full Fondo Telemaco PDF ("Dettaglio operazioni") text lines and metadata.
+ */
+function parseTelemacoDetailOperationsText(cleanText) {
+  const rawLines = String(cleanText || '').split(/\r?\n/).map(l => l.trim().replace(/\s+/g, ' ')).filter(Boolean);
+  let reportedPositionValue = null;
+  let reportedNavDate = null;
+  let pdfTotals = null;
+
+  const operations = [];
+  const warnings = [];
+  const knownOpPrefixRe = /^(Contributo(?:\s+una\s+tantum|\s+volontario)?|Arretrato|Premio\s+Produttivit[aà']*|Prelievo\s+spese|Distribuzione\s+avanzo|Storno|Anticipazione|Switch\s+uscita|Switch\s+ingresso|Attivazione\s+LifeCycle)\s+(\d{2}\/\d{2}\/\d{4})\s+(.+)$/i;
+
+  for (const line of rawLines) {
+    const valPosMatch = line.match(/Valore\s+Posizione:\s*(-?\d[\d.]*(?:,\d+)?)\s*€?/i);
+    if (valPosMatch) {
+      const parsedVal = parseItalianOrDecimalNumber(valPosMatch[1]);
+      if (parsedVal !== null) reportedPositionValue = Number(parsedVal.toFixed(2));
+    }
+    const navDateMatch = line.match(/Data\s+Valore\s+Quota:\s*(\d{2}\/\d{2}\/\d{4})/i);
+    if (navDateMatch) {
+      const isoNav = normalizeItalianDateToIso(navDateMatch[1]);
+      if (isoNav) reportedNavDate = isoNav;
+    }
+
+    const totMatch = line.match(/^Totale\s+(.+)$/i);
+    if (totMatch) {
+      const nums = totMatch[1].trim().split(/\s+/).map(parseItalianOrDecimalNumber).filter(n => n !== null);
+      if (nums.length >= 6) {
+        pdfTotals = {
+          aderente: Number(nums[0].toFixed(2)),
+          azienda: Number(nums[1].toFixed(2)),
+          tfr: Number(nums[2].toFixed(2)),
+          altro: Number(nums[3].toFixed(2)),
+          spese: Number(nums[4].toFixed(2)),
+          netto: Number(nums[5].toFixed(2))
+        };
+      }
+      continue;
+    }
+
+    const m = line.match(knownOpPrefixRe);
+    if (!m) continue;
+
+    const opLabel = m[1].trim();
+    const opDateIso = normalizeItalianDateToIso(m[2]);
+    if (!opDateIso) continue;
+
+    const body = m[3].trim().replace(/\s+(?:Abbinato|Attenzione|Ristoro(?:\s+Posizione)?)$/i, '').trim();
+    const tailMatch = body.match(/^(.*?)\s+(-?\d[\d.]*(?:,\d+)?)\s+(-?\d[\d.]*(?:,\d+)?)\s*€?\s+(\d{2}\/\d{2}\/\d{4}|IN\s+CORSO)$/i);
+    if (!tailMatch) continue;
+
+    const leftPart = tailMatch[1].trim();
+    const unitsVal = parseItalianOrDecimalNumber(tailMatch[2]);
+    const unitVal = parseItalianOrDecimalNumber(tailMatch[3]);
+    const rawValDate = tailMatch[4].trim();
+    const isPending = /^IN\s+CORSO$/i.test(rawValDate);
+    const valDateIso = isPending ? opDateIso : (normalizeItalianDateToIso(rawValDate) || opDateIso);
+    const statoMatch = m[3].trim().match(/\b(Abbinato|Attenzione|Ristoro(?:\s+Posizione)?)$/i);
+    const status = isPending ? 'IN_CORSO' : (statoMatch ? statoMatch[1] : 'Abbinato');
+
+    if (unitsVal === null || unitVal === null) continue;
+
+    const tokens = leftPart.split(/\s+/).filter(Boolean);
+    const numericIndices = [];
+    for (let i = 0; i < tokens.length; i++) {
+      if (/^-?\d[\d.]*(?:,\d+)?€?$/.test(tokens[i])) {
+        numericIndices.push(i);
+      }
+    }
+    if (numericIndices.length < 6) continue;
+
+    let moneyStartIdx = -1;
+    for (let k = numericIndices.length - 6; k >= 0; k--) {
+      if (numericIndices[k + 5] - numericIndices[k] === 5) {
+        moneyStartIdx = numericIndices[k];
+        break;
+      }
+    }
+    if (moneyStartIdx === -1) continue;
+
+    const employer = tokens.slice(0, moneyStartIdx).join(' ').trim() || null;
+    const rawCompTokens = tokens.slice(moneyStartIdx + 6);
+    const compartment = rawCompTokens.length > 0
+      ? normalizeCompartmentName(rawCompTokens.join(' '))
+      : (isPending ? 'IN_CORSO' : 'UNICO');
+
+    const aderente = parseItalianOrDecimalNumber(tokens[moneyStartIdx]) ?? 0;
+    const azienda = parseItalianOrDecimalNumber(tokens[moneyStartIdx + 1]) ?? 0;
+    const tfr = parseItalianOrDecimalNumber(tokens[moneyStartIdx + 2]) ?? 0;
+    const altro = parseItalianOrDecimalNumber(tokens[moneyStartIdx + 3]) ?? 0;
+    const spese = parseItalianOrDecimalNumber(tokens[moneyStartIdx + 4]) ?? 0;
+    const netto = parseItalianOrDecimalNumber(tokens[moneyStartIdx + 5]) ?? 0;
+
+    const opType = mapOperationLabelToCode(opLabel);
+    const isOut = unitsVal < 0 || netto < 0 || ['SO', 'SP', 'ST', 'ANT'].includes(opType);
+    const actionType = isOut ? 'SELL' : 'BUY';
+    const year = parseInt(valDateIso.slice(0, 4), 10) || parseInt(opDateIso.slice(0, 4), 10);
+
+    operations.push({
+      opType,
+      opLabel,
+      employer,
+      opDate: opDateIso,
+      valDate: valDateIso,
+      year,
+      compartment,
+      contrLav: Number(aderente.toFixed(2)),
+      contrDatLav: Number(azienda.toFixed(2)),
+      tfr: Number(tfr.toFixed(2)),
+      altro: Number(altro.toFixed(2)),
+      uscite: isOut ? Number(Math.abs(netto).toFixed(2)) : 0,
+      spese: Number(spese.toFixed(2)),
+      investedAmount: Number(Math.abs(netto).toFixed(2)),
+      unitValue: Number(Math.abs(unitVal).toFixed(6)),
+      units: Number(Math.abs(unitsVal).toFixed(6)),
+      actionType,
+      status,
+      isPending
+    });
+  }
+
+  if (operations.length === 0) return null;
+
+  operations.sort((a, b) => {
+    const da = a.valDate || a.opDate || '';
+    const db = b.valDate || b.opDate || '';
+    if (da !== db) return da.localeCompare(db);
+    if (a.opDate !== b.opDate) return a.opDate.localeCompare(b.opDate);
+    const sa = isSwitchOutOp(a) ? 0 : (isSwitchInOp(a) ? 2 : 1);
+    const sb = isSwitchOutOp(b) ? 0 : (isSwitchInOp(b) ? 2 : 1);
+    return sa - sb;
+  });
+
+  const hashedOps = assignRowHashes(operations);
+
+  if (pdfTotals) {
+    const sumAd = hashedOps.reduce((s, o) => s + o.contrLav, 0);
+    const sumAz = hashedOps.reduce((s, o) => s + o.contrDatLav, 0);
+    const sumTfr = hashedOps.reduce((s, o) => s + o.tfr, 0);
+    const sumAltro = hashedOps.reduce((s, o) => s + o.altro, 0);
+    const sumSpese = hashedOps.reduce((s, o) => s + o.spese, 0);
+    const sumNetto = hashedOps.reduce((s, o) => s + (o.actionType === 'SELL' ? -o.investedAmount : o.investedAmount), 0);
+
+    if (Math.abs(sumAd - pdfTotals.aderente) > 0.5) warnings.push(`Totale Aderente estratto (€ ${sumAd.toFixed(2)}) diverso da PDF (€ ${pdfTotals.aderente.toFixed(2)}).`);
+    if (Math.abs(sumAz - pdfTotals.azienda) > 0.5) warnings.push(`Totale Azienda estratto (€ ${sumAz.toFixed(2)}) diverso da PDF (€ ${pdfTotals.azienda.toFixed(2)}).`);
+    if (Math.abs(sumTfr - pdfTotals.tfr) > 0.5) warnings.push(`Totale TFR estratto (€ ${sumTfr.toFixed(2)}) diverso da PDF (€ ${pdfTotals.tfr.toFixed(2)}).`);
+    if (Math.abs(sumAltro - pdfTotals.altro) > 0.5) warnings.push(`Totale Altro estratto (€ ${sumAltro.toFixed(2)}) diverso da PDF (€ ${pdfTotals.altro.toFixed(2)}).`);
+    if (Math.abs(sumSpese - pdfTotals.spese) > 0.5) warnings.push(`Totale Spese estratto (€ ${sumSpese.toFixed(2)}) diverso da PDF (€ ${pdfTotals.spese.toFixed(2)}).`);
+    if (Math.abs(sumNetto - pdfTotals.netto) > 0.5) warnings.push(`Totale Netto estratto (€ ${sumNetto.toFixed(2)}) diverso da PDF (€ ${pdfTotals.netto.toFixed(2)}).`);
+  }
+
+  const years = [...new Set(hashedOps.map(o => o.year))].sort((a, b) => a - b);
+  return {
+    success: true,
+    format: 'TELEMACO_PDF',
+    years,
+    operations: hashedOps,
+    totalsByCompartment: {},
+    statementMeta: {
+      reportedPositionValue,
+      reportedNavDate,
+      pdfTotals
+    },
+    warnings
+  };
+}
+
+/**
+ * Extracts text row-by-row from a PDF buffer and parses Telemaco detailed operations.
+ */
+async function parseTelemacoPdfBuffer(buffer) {
+  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { success: false, error: 'File PDF vuoto o non valido.', operations: [], warnings: [] };
+  }
+  const pdfParse = require('pdf-parse');
+  // Copy into a standalone Uint8Array so pdfjs-dist never reads from a pooled Node Buffer slab with byteOffset > 0
+  const parsedPdf = await pdfParse(Uint8Array.from(buffer), {
+    pagerender: async (pageData) => {
+      const textContent = await pageData.getTextContent({ normalizeWhitespace: true });
+      const items = (textContent.items || [])
+        .filter(it => it && String(it.str || '').trim() !== '')
+        .map(it => ({
+          str: String(it.str).trim(),
+          x: Number(it.transform?.[4] || 0),
+          y: Number(it.transform?.[5] || 0)
+        }));
+      items.sort((a, b) => (Math.abs(b.y - a.y) > 3 ? b.y - a.y : a.x - b.x));
+      const lines = [];
+      let curLine = [];
+      let curY = null;
+      for (const item of items) {
+        if (curY === null || Math.abs(item.y - curY) <= 3) {
+          curLine.push(item);
+          if (curY === null) curY = item.y;
+        } else {
+          curLine.sort((a, b) => a.x - b.x);
+          lines.push(curLine.map(i => i.str).join(' '));
+          curLine = [item];
+          curY = item.y;
+        }
+      }
+      if (curLine.length > 0) {
+        curLine.sort((a, b) => a.x - b.x);
+        lines.push(curLine.map(i => i.str).join(' '));
+      }
+      return lines.join('\n') + '\n';
+    }
+  });
+
+  const result = parsePensionOperationsText(parsedPdf.text || '');
+  if (!result.success) {
+    return {
+      ...result,
+      error: result.error || 'Nessuna operazione riconosciuta nel PDF allegato.'
+    };
+  }
+  return result;
+}
+
+/**
+ * Parses detailed monthly/quarterly or full Telemaco PDF operations text.
  */
 function parsePensionOperationsText(rawText) {
   const cleanText = String(rawText || '').trim();
   if (!cleanText) {
-    return { success: false, error: 'Incolla la tabella dei movimenti dettagliati del fondo pensione.', operations: [], totalsByCompartment: {}, warnings: [] };
+    return { success: false, error: 'Incolla la tabella dei movimenti dettagliati o carica il PDF.', operations: [], totalsByCompartment: {}, warnings: [] };
+  }
+
+  const telemacoParsed = parseTelemacoDetailOperationsText(cleanText);
+  if (telemacoParsed && telemacoParsed.operations.length > 0) {
+    return telemacoParsed;
   }
 
   const rawLines = cleanText
@@ -724,6 +1093,7 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
   const initialPositions = getPensionInitialPositions(dbInstance, portfolioId);
   const snapshots = getPensionAnnualSnapshots(dbInstance, portfolioId);
   const operations = getPensionOperations(dbInstance, portfolioId);
+  const statementMeta = getPensionStatementMeta(dbInstance, portfolioId);
 
   // Preserve non-pension-sync user transactions, calculate baseline cash prior to synced entries
   const existingTxs = dbInstance.prepare(`
@@ -766,13 +1136,16 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       WHERE portfolioId = ? AND (notes LIKE '[FP_INIT_%' OR notes LIKE '[FP_ANNUAL_%' OR notes LIKE '[FP_OP_%')
     `).run(portfolioId);
 
-    if (initialPositions.length === 0 && snapshots.length === 0 && operations.length === 0) return;
+    if (initialPositions.length === 0 && snapshots.length === 0 && operations.length === 0) {
+      dbInstance.prepare(`DELETE FROM assets WHERE ticker LIKE ?`).run(`FP_${portfolioId}_%`);
+      return;
+    }
 
     // 2. Determine chronologically latest valuation date & unitValue per ticker across all three sources
     const latestByTicker = {};
     const considerQuote = (ticker, compartment, qDate, unitValue) => {
       const uv = Number(unitValue) || 0;
-      if (!ticker || !qDate || uv <= 0) return;
+      if (!ticker || !qDate || uv <= 0 || compartment === 'IN_CORSO') return;
       const prev = latestByTicker[ticker];
       if (!prev || qDate >= prev.quoteDate) {
         latestByTicker[ticker] = { ticker, compartment, quoteDate: qDate, unitValue: uv };
@@ -865,7 +1238,6 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       if (uv <= 0) return false;
       const qty = Number(curOld.toFixed(6));
       const amount = Number((qty * uv).toFixed(2));
-      const cleanNote = `[FP_OP_${yrLabel}] Cambio nome/comparto ${oldComp} -> ${newComp}`;
       insertTxStmt.run(
         portfolioId,
         'SELL',
@@ -875,9 +1247,8 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
         Number(uv.toFixed(6)),
         0,
         amount,
-        cleanNote
+        `[FP_OP_${yrLabel}][FP_SWITCH_OUT] Cambio nome/comparto ${oldComp} -> ${newComp}`
       );
-      simCash += amount;
       currentUnitsByTicker[oldTicker] = 0;
 
       insertTxStmt.run(
@@ -889,9 +1260,8 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
         Number(uv.toFixed(6)),
         0,
         amount,
-        cleanNote
+        `[FP_OP_${yrLabel}][FP_SWITCH_IN] Cambio nome/comparto ${oldComp} -> ${newComp}`
       );
-      simCash -= amount;
       currentUnitsByTicker[newTicker] = Number(((currentUnitsByTicker[newTicker] || 0) + qty).toFixed(6));
       lastUnitValueByTicker[newTicker] = Number(uv.toFixed(6));
       return true;
@@ -986,13 +1356,13 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       const opsForYear = byOpsYear.get(yr);
 
       if (opsForYear && opsForYear.length > 0) {
-        // Sort by valuation date ascending, and execute SELL before BUY on the same date (e.g. SO -> SIA+ switch)
+        // Sort by valuation date ascending, and execute SELL/SWITCH_OUT before BUY/SWITCH_IN on the same date
         const orderedOps = [...opsForYear].sort((a, b) => {
           const da = a.valDate || a.opDate || '';
           const db = b.valDate || b.opDate || '';
           if (da !== db) return da.localeCompare(db);
-          const sa = a.actionType === 'SELL' ? 0 : 1;
-          const sb = b.actionType === 'SELL' ? 0 : 1;
+          const sa = (a.actionType === 'SELL' || isSwitchOutOp(a)) ? 0 : (isSwitchInOp(a) ? 2 : 1);
+          const sb = (b.actionType === 'SELL' || isSwitchOutOp(b)) ? 0 : (isSwitchInOp(b) ? 2 : 1);
           if (sa !== sb) return sa - sb;
           return (a.id || 0) - (b.id || 0);
         });
@@ -1000,7 +1370,7 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
         // Bridge known renamed compartments entering this year (e.g. Telemaco YELLOW -> DINAMICO)
         const seenYearTickers = new Set();
         for (const op of orderedOps) {
-          if (seenYearTickers.has(op.ticker)) continue;
+          if (op.isPending || op.compartment === 'IN_CORSO' || seenYearTickers.has(op.ticker)) continue;
           seenYearTickers.add(op.ticker);
           const curNewQty = Number(currentUnitsByTicker[op.ticker] || 0);
           if (curNewQty <= 0.05) {
@@ -1023,6 +1393,8 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
           }
         }
 
+        let activeSwitchOutPool = 0;
+
         // Year has detailed monthly/periodic operations -> replay exact operations on valuation dates
         for (const op of orderedOps) {
           const txDate = op.valDate || op.opDate;
@@ -1030,11 +1402,151 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
           const qty = Number(op.units) || 0;
           const spese = Number(op.spese) || 0;
           const inv = Number(op.investedAmount) || 0;
-          if (uv > 0) lastUnitValueByTicker[op.ticker] = uv;
+          const contrLav = Number(op.contrLav) || 0;
+          const contrDatLav = Number(op.contrDatLav) || 0;
+          const tfr = Number(op.tfr) || 0;
+          const altro = Number(op.altro) || 0;
+          const labelPrefix = op.opLabel || op.opType;
+          if (uv > 0 && !op.isPending && op.compartment !== 'IN_CORSO') {
+            lastUnitValueByTicker[op.ticker] = uv;
+          }
 
-          if (op.actionType === 'SELL') {
+          // 1. Pending "IN CORSO" contribution (cash deposited, awaiting unit allocation)
+          if (op.isPending || (qty === 0 && uv === 0 && inv > 0)) {
+            const pendingAmt = inv > 0 ? inv : Number((contrLav + contrDatLav + tfr + altro).toFixed(2));
+            if (pendingAmt > 0) {
+              insertTxStmt.run(
+                portfolioId,
+                'DEPOSIT',
+                null,
+                txDate,
+                0,
+                0,
+                0,
+                pendingAmt,
+                `[FP_OP_${yr}][FP_PENDING] ${labelPrefix} IN CORSO (Comp ${op.opDate})`
+              );
+              simCash += pendingAmt;
+            }
+            continue;
+          }
+
+          // 2. Fee-eaten 0-unit contribution (e.g. 30/11/2000: 4.65+4.65=9.30 absorbed by 9.30 spese)
+          if (qty === 0 && spese > 0) {
+            const grossFeeContr = Number((contrLav + contrDatLav + tfr + altro).toFixed(2));
+            if (grossFeeContr > 0) {
+              insertTxStmt.run(
+                portfolioId,
+                'DEPOSIT',
+                null,
+                txDate,
+                0,
+                0,
+                0,
+                grossFeeContr,
+                `[FP_OP_${yr}] Vers. ${labelPrefix} ${op.compartment}`
+              );
+              simCash += grossFeeContr;
+            }
+            insertTxStmt.run(
+              portfolioId,
+              'FEE',
+              null,
+              txDate,
+              0,
+              0,
+              0,
+              Number(spese.toFixed(2)),
+              `[FP_OP_${yr}][FP_FEE_CASH] Spese ${labelPrefix} ${op.compartment}`
+            );
+            simCash -= Number(spese.toFixed(2));
+            continue;
+          }
+
+          // 3. Fee deduction in units ("Prelievo spese"): subtract units + book FEE without realized capital gain
+          if (isFeeUnitsOp(op)) {
+            const curQty = Number(currentUnitsByTicker[op.ticker] || 0);
+            const deductQty = curQty > 0 ? Math.min(qty, curQty) : qty;
+            const feeAmt = inv > 0 ? inv : (spese > 0 ? spese : Number((deductQty * uv).toFixed(2)));
+            insertTxStmt.run(
+              portfolioId,
+              'SELL',
+              op.ticker,
+              txDate,
+              Number(deductQty.toFixed(6)),
+              Number(uv.toFixed(6)),
+              0,
+              feeAmt,
+              `[FP_OP_${yr}][FP_FEE_UNITS] ${labelPrefix} ${op.compartment} (Comp ${op.opDate})`
+            );
+            insertTxStmt.run(
+              portfolioId,
+              'FEE',
+              null,
+              txDate,
+              0,
+              0,
+              0,
+              feeAmt,
+              `[FP_OP_${yr}][FP_FEE_UNITS] Spese gestione ${op.compartment}`
+            );
+            currentUnitsByTicker[op.ticker] = Math.max(0, Number((curQty - deductQty).toFixed(6)));
+            continue;
+          }
+
+          // 4. Fee rebate in units ("Distribuzione avanzo"): NO dividends, credit free units and reduce fees
+          if (isFeeRebateOp(op)) {
+            const rebateAmt = inv > 0 ? inv : Number((qty * uv).toFixed(2));
+            insertTxStmt.run(
+              portfolioId,
+              'BUY',
+              op.ticker,
+              txDate,
+              Number(qty.toFixed(6)),
+              Number(uv.toFixed(6)),
+              0,
+              rebateAmt,
+              `[FP_OP_${yr}][FP_REBATE_UNITS] ${labelPrefix} ${op.compartment} (Comp ${op.opDate})`
+            );
+            currentUnitsByTicker[op.ticker] = (currentUnitsByTicker[op.ticker] || 0) + qty;
+            continue;
+          }
+
+          // 5. Employer/TFR reversal ("Storno") or Early Withdrawal ("Anticipazione")
+          if (isStornoOp(op) || isAnticipazioneOp(op)) {
+            const curQty = Number(currentUnitsByTicker[op.ticker] || 0);
+            const outQty = curQty > 0 ? Math.min(qty, curQty) : qty;
+            const outAmt = inv > 0 ? inv : Number((outQty * uv).toFixed(2));
+            const tag = isStornoOp(op) ? '[FP_STORNO]' : '[FP_ANTICIPAZIONE]';
+            insertTxStmt.run(
+              portfolioId,
+              'SELL',
+              op.ticker,
+              txDate,
+              Number(outQty.toFixed(6)),
+              Number(uv.toFixed(6)),
+              0,
+              outAmt,
+              `[FP_OP_${yr}]${tag} ${labelPrefix} ${op.compartment} (Comp ${op.opDate})`
+            );
+            insertTxStmt.run(
+              portfolioId,
+              'WITHDRAWAL',
+              null,
+              txDate,
+              0,
+              0,
+              0,
+              outAmt,
+              `[FP_OP_${yr}]${tag} ${isStornoOp(op) ? 'Rettifica storno' : 'Anticipazione'} ${op.compartment}`
+            );
+            currentUnitsByTicker[op.ticker] = Math.max(0, Number((curQty - outQty).toFixed(6)));
+            continue;
+          }
+
+          // 6. Switch Out ("Switch uscita" / SO): pure compartment transfer, 0 tax, 0 realized gain, 0 cash
+          if (isSwitchOutOp(op) || op.actionType === 'SELL') {
             let curQty = Number(currentUnitsByTicker[op.ticker] || 0);
-            // If SELL needs more units than currently held in op.ticker, check for an un-bridged dormant predecessor compartment matching the deficit
             if (qty - curQty > 0.05) {
               const deficit = qty - curQty;
               for (const predTicker of Object.keys(currentUnitsByTicker)) {
@@ -1059,16 +1571,11 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
               }
             }
 
-            // Clamp tiny statement rounding residual dust (<= 0.05 units) when exiting a compartment completely
             let sellQty = qty;
-            if (curQty > 0 && Math.abs(curQty - qty) <= 0.05) {
-              sellQty = Number(curQty.toFixed(6));
-            } else if (curQty > 0 && qty > curQty + 0.05) {
+            if (curQty > 0 && (Math.abs(curQty - qty) <= 0.05 || qty > curQty + 0.05)) {
               sellQty = Number(curQty.toFixed(6));
             }
-            const grossProceeds = inv > 0 ? inv : Number((sellQty * uv).toFixed(2));
-            const outCommission = Math.max(0, spese);
-            const netProceeds = Math.max(0, Number((grossProceeds - outCommission).toFixed(2)));
+            const outProceeds = inv > 0 ? inv : Number((sellQty * uv).toFixed(2));
             insertTxStmt.run(
               portfolioId,
               'SELL',
@@ -1076,109 +1583,22 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
               txDate,
               Number(sellQty.toFixed(6)),
               Number(uv.toFixed(6)),
-              outCommission,
-              netProceeds,
-              `[FP_OP_${yr}] ${op.opType} ${op.compartment} (Ope ${op.opDate})`
+              0,
+              outProceeds,
+              `[FP_OP_${yr}][FP_SWITCH_OUT] ${labelPrefix} ${op.compartment} (Comp ${op.opDate})`
             );
-            simCash += netProceeds;
+            activeSwitchOutPool += outProceeds;
             currentUnitsByTicker[op.ticker] = Math.max(0, Number((curQty - sellQty).toFixed(6)));
-          } else {
-            const contrLav = Number(op.contrLav) || 0;
-            const contrDatLav = Number(op.contrDatLav) || 0;
-            const tfr = Number(op.tfr) || 0;
-            const altro = Number(op.altro) || 0;
-            const grossInflow = contrLav + contrDatLav + tfr + altro;
-            const investedGross = inv > 0 ? inv : Number((qty * uv).toFixed(2));
-            const posCommission = Math.max(0, spese);
-            const totalBuyCost = Number((investedGross + posCommission).toFixed(2));
+            continue;
+          }
 
-            // Negative spese (e.g. RSDA administrative surplus distribution) rebates/credits units without user cash deposit
-            const isFeeRebateCredit = spese < 0 && grossInflow === 0;
-            const isSwitchInOp = /^(?:SIA\+?|SI|SWI|SC|SWITCH)/i.test(String(op.opType || '').trim())
-              || (altro > 0 && contrLav === 0 && contrDatLav === 0 && tfr === 0 && simCash >= Math.max(1, totalBuyCost - 1.0));
+          // 7. Switch In ("Switch ingresso" / "Attivazione LifeCycle" / SIA+): carries historical cost basis, 0 cash, 0 new deposit
+          const totalBuyCost = Number(((inv > 0 ? inv : qty * uv) + Math.max(0, spese)).toFixed(2));
+          const looksLikeSwitchIn = isSwitchInOp(op)
+            || (altro > 0 && contrLav === 0 && contrDatLav === 0 && tfr === 0 && activeSwitchOutPool >= Math.max(1, totalBuyCost - 1.0));
 
-            if (isFeeRebateCredit) {
-              const creditAmt = totalBuyCost;
-              insertTxStmt.run(
-                portfolioId,
-                'INTEREST',
-                op.ticker,
-                txDate,
-                0,
-                0,
-                0,
-                creditAmt,
-                `[FP_OP_${yr}] Avanzo/Rimborso ${op.opType} ${op.compartment} (Ope ${op.opDate})`
-              );
-              simCash += creditAmt;
-            } else if (grossInflow > 0 && !isSwitchInOp) {
-              if (spese < 0) {
-                const rebateAmt = Number(Math.abs(spese).toFixed(2));
-                const depositAmt = Math.max(0, Number((totalBuyCost - rebateAmt).toFixed(2)));
-                if (depositAmt > 0) {
-                  insertTxStmt.run(
-                    portfolioId,
-                    'DEPOSIT',
-                    null,
-                    txDate,
-                    0,
-                    0,
-                    0,
-                    depositAmt,
-                    `[FP_OP_${yr}] Vers. ${op.opType} ${op.compartment}`
-                  );
-                  simCash += depositAmt;
-                }
-                if (rebateAmt > 0) {
-                  insertTxStmt.run(
-                    portfolioId,
-                    'INTEREST',
-                    op.ticker,
-                    txDate,
-                    0,
-                    0,
-                    0,
-                    rebateAmt,
-                    `[FP_OP_${yr}] Rimborso spese ${op.opType} ${op.compartment}`
-                  );
-                  simCash += rebateAmt;
-                }
-              } else {
-                const depositAmt = totalBuyCost;
-                const breakdownParts = [];
-                if (contrLav > 0) breakdownParts.push(`Lav ${contrLav}`);
-                if (contrDatLav > 0) breakdownParts.push(`Dat ${contrDatLav}`);
-                if (tfr > 0) breakdownParts.push(`TFR ${tfr}`);
-                if (altro > 0) breakdownParts.push(`Altro ${altro}`);
-                insertTxStmt.run(
-                  portfolioId,
-                  'DEPOSIT',
-                  null,
-                  txDate,
-                  0,
-                  0,
-                  0,
-                  depositAmt,
-                  `[FP_OP_${yr}] Vers. ${op.opType} ${op.compartment}${breakdownParts.length ? ' (' + breakdownParts.join(', ') + ')' : ''}`
-                );
-                simCash += depositAmt;
-              }
-            } else if (simCash < totalBuyCost - 0.009) {
-              const shortfall = Number((totalBuyCost - simCash).toFixed(2));
-              insertTxStmt.run(
-                portfolioId,
-                'DEPOSIT',
-                null,
-                txDate,
-                0,
-                0,
-                0,
-                shortfall,
-                `[FP_OP_${yr}] Vers. ${op.opType} ${op.compartment}`
-              );
-              simCash += shortfall;
-            }
-
+          if (looksLikeSwitchIn) {
+            const switchAmt = inv > 0 ? inv : Number((qty * uv).toFixed(2));
             insertTxStmt.run(
               portfolioId,
               'BUY',
@@ -1186,13 +1606,66 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
               txDate,
               Number(qty.toFixed(6)),
               Number(uv.toFixed(6)),
-              posCommission,
-              totalBuyCost,
-              `[FP_OP_${yr}] ${op.opType} ${op.compartment} (Ope ${op.opDate})`
+              0,
+              switchAmt,
+              `[FP_OP_${yr}][FP_SWITCH_IN] ${labelPrefix} ${op.compartment} (Comp ${op.opDate})`
             );
-            simCash -= totalBuyCost;
+            activeSwitchOutPool = Math.max(0, activeSwitchOutPool - switchAmt);
             currentUnitsByTicker[op.ticker] = (currentUnitsByTicker[op.ticker] || 0) + qty;
+            continue;
           }
+
+          // 8. Standard settled contributions
+          const grossInflow = contrLav + contrDatLav + tfr + altro;
+          const posCommission = Math.max(0, spese);
+          if (grossInflow > 0) {
+            const depositAmt = totalBuyCost;
+            const breakdownParts = [];
+            if (contrLav > 0) breakdownParts.push(`Lav ${contrLav}`);
+            if (contrDatLav > 0) breakdownParts.push(`Dat ${contrDatLav}`);
+            if (tfr > 0) breakdownParts.push(`TFR ${tfr}`);
+            if (altro > 0) breakdownParts.push(`Altro ${altro}`);
+            insertTxStmt.run(
+              portfolioId,
+              'DEPOSIT',
+              null,
+              txDate,
+              0,
+              0,
+              0,
+              depositAmt,
+              `[FP_OP_${yr}] Vers. ${labelPrefix} ${op.compartment}${breakdownParts.length ? ' (' + breakdownParts.join(', ') + ')' : ''}`
+            );
+            simCash += depositAmt;
+          } else if (simCash < totalBuyCost - 0.009) {
+            const shortfall = Number((totalBuyCost - simCash).toFixed(2));
+            insertTxStmt.run(
+              portfolioId,
+              'DEPOSIT',
+              null,
+              txDate,
+              0,
+              0,
+              0,
+              shortfall,
+              `[FP_OP_${yr}] Vers. ${labelPrefix} ${op.compartment}`
+            );
+            simCash += shortfall;
+          }
+
+          insertTxStmt.run(
+            portfolioId,
+            'BUY',
+            op.ticker,
+            txDate,
+            Number(qty.toFixed(6)),
+            Number(uv.toFixed(6)),
+            posCommission,
+            totalBuyCost,
+            `[FP_OP_${yr}] ${labelPrefix} ${op.compartment} (Comp ${op.opDate})`
+          );
+          simCash -= totalBuyCost;
+          currentUnitsByTicker[op.ticker] = (currentUnitsByTicker[op.ticker] || 0) + qty;
         }
 
         // If this year ALSO has a year-end annual snapshot showing a renamed/switched compartment mismatch
@@ -1324,6 +1797,31 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
         currentUnitsByTicker[b.ticker] = (currentUnitsByTicker[b.ticker] || 0) + b.qty;
       }
     }
+
+    // 4. If PDF statement reports a newer overall NAV ("Valore Posizione" at "Data Valore Quota")
+    // and there is a single active compartment holding units, align its latest quote to the official NAV.
+    if (statementMeta?.reportedPositionValue > 0 && statementMeta?.reportedNavDate) {
+      const activeOpenTickers = Object.entries(currentUnitsByTicker).filter(([, q]) => Number(q) > 0.001);
+      if (activeOpenTickers.length === 1) {
+        const [activeTkr, activeQty] = activeOpenTickers[0];
+        const latestInfo = latestByTicker[activeTkr];
+        if (!latestInfo || statementMeta.reportedNavDate >= latestInfo.quoteDate) {
+          const impliedNav = Number((Number(statementMeta.reportedPositionValue) / Number(activeQty)).toFixed(6));
+          if (impliedNav > 0) {
+            upsertQuoteStmt.run(activeTkr, statementMeta.reportedNavDate, impliedNav);
+            const compName = latestInfo?.compartment || compartmentByTicker[activeTkr] || activeTkr.replace(/^FP_\d+_/, '');
+            upsertAssetStmt.run(
+              activeTkr,
+              `${portfolio.name} - ${compName}`,
+              currency,
+              impliedNav,
+              impliedNav,
+              statementMeta.reportedNavDate
+            );
+          }
+        }
+      }
+    }
   })();
 
   return getPensionAnnualSnapshots(dbInstance, portfolioId);
@@ -1425,68 +1923,84 @@ function deletePensionAnnualYear(dbInstance, portfolioId, year) {
   return syncPensionAnnualTransactions(dbInstance, portfolioId);
 }
 
-function upsertAndSyncPensionOperations({ dbInstance, portfolioId, operations = [], replaceExistingForYears = true }) {
+function normalizeOperationRecord(raw, portfolioId) {
+  const opLabel = raw.opLabel ? String(raw.opLabel).trim().slice(0, 80) : null;
+  const employer = raw.employer ? String(raw.employer).trim().slice(0, 120) : null;
+  const opType = String(raw.opType || mapOperationLabelToCode(opLabel) || 'CT').trim().toUpperCase().slice(0, 12) || 'CT';
+  const opDate = normalizeItalianDateToIso(raw.opDate) || String(raw.opDate || '').trim();
+  const isPending = Boolean(raw.isPending || String(raw.status || '').toUpperCase() === 'IN_CORSO' || String(raw.valDate || '').toUpperCase() === 'IN CORSO');
+  const valDate = isPending
+    ? opDate
+    : (normalizeItalianDateToIso(raw.valDate) || resolveValuationDateIso(raw.valDate, opDate) || opDate);
+  const year = parseInt(raw.year || (valDate ? valDate.slice(0, 4) : ''), 10);
+  const compartment = normalizeCompartmentName(raw.compartment || (isPending ? 'IN_CORSO' : 'UNICO'));
+  const contrLav = Number(raw.contrLav) || 0;
+  const contrDatLav = Number(raw.contrDatLav) || 0;
+  const tfr = Number(raw.tfr) || 0;
+  const altro = Number(raw.altro) || 0;
+  const uscite = Number(raw.uscite) || 0;
+  const spese = Number(raw.spese) || 0;
+  const units = Number(raw.units) || 0;
+  const unitValue = Number(raw.unitValue) || 0;
+  const investedAmount = (raw.investedAmount !== undefined && raw.investedAmount !== null && isFinite(Number(raw.investedAmount)))
+    ? Number(raw.investedAmount)
+    : Number((units * unitValue).toFixed(2));
+  const status = isPending ? 'IN_CORSO' : String(raw.status || 'Abbinato').trim().slice(0, 40);
+  const actionType = (String(raw.actionType || '').toUpperCase() === 'SELL' || classifyOperationAction(opType, uscite, investedAmount, units) === 'SELL')
+    ? 'SELL'
+    : 'BUY';
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(opDate) || !/^\d{4}-\d{2}-\d{2}$/.test(valDate)) {
+    throw new Error(`Data operazione/valuta non valida per ${compartment}.`);
+  }
+  if (!Number.isInteger(year) || year < 1990 || year > 2100) {
+    throw new Error(`Anno non valido per operazione ${opDate}.`);
+  }
+  if (!compartment) {
+    throw new Error(`Comparto mancante nell'operazione del ${opDate}.`);
+  }
+  if (!isFinite(units)) {
+    throw new Error(`Numero quote non valido per ${compartment} del ${opDate}.`);
+  }
+  if (!isPending && units === 0 && spese <= 0 && (contrLav + contrDatLav + tfr) <= 0) {
+    throw new Error(`Numero quote mancante per ${compartment} del ${opDate}.`);
+  }
+  if (!isPending && units !== 0 && (!isFinite(unitValue) || unitValue <= 0)) {
+    throw new Error(`Valore quota non valido per ${compartment} del ${opDate}.`);
+  }
+
+  return {
+    opType,
+    opLabel,
+    employer,
+    opDate,
+    valDate,
+    year,
+    compartment,
+    ticker: buildPensionCompartmentTicker(portfolioId, compartment),
+    contrLav: Number(contrLav.toFixed(2)),
+    contrDatLav: Number(contrDatLav.toFixed(2)),
+    tfr: Number(tfr.toFixed(2)),
+    altro: Number(altro.toFixed(2)),
+    uscite: Number(Math.abs(uscite).toFixed(2)),
+    spese: Number(spese.toFixed(2)),
+    investedAmount: Number(Math.abs(investedAmount).toFixed(2)),
+    unitValue: Number(Math.abs(unitValue).toFixed(6)),
+    units: Number(Math.abs(units).toFixed(6)),
+    actionType,
+    status,
+    isPending: isPending ? 1 : 0,
+    rowHash: raw.rowHash || null
+  };
+}
+
+function upsertAndSyncPensionOperations({ dbInstance, portfolioId, operations = [], replaceExistingForYears = true, statementMeta = null }) {
   if (!Array.isArray(operations) || operations.length === 0) {
     throw new Error('Inserisci almeno un movimento operativo valido.');
   }
 
-  const normalized = operations.map(raw => {
-    const opType = String(raw.opType || 'CT').trim().toUpperCase().slice(0, 12) || 'CT';
-    const opDate = normalizeItalianDateToIso(raw.opDate) || String(raw.opDate || '').trim();
-    const valDate = normalizeItalianDateToIso(raw.valDate) || resolveValuationDateIso(raw.valDate, opDate) || opDate;
-    const year = parseInt(raw.year || (valDate ? valDate.slice(0, 4) : ''), 10);
-    const compartment = normalizeCompartmentName(raw.compartment || 'UNICO');
-    const contrLav = Number(raw.contrLav) || 0;
-    const contrDatLav = Number(raw.contrDatLav) || 0;
-    const tfr = Number(raw.tfr) || 0;
-    const altro = Number(raw.altro) || 0;
-    const uscite = Number(raw.uscite) || 0;
-    const spese = Number(raw.spese) || 0;
-    const units = Number(raw.units);
-    const unitValue = Number(raw.unitValue);
-    let investedAmount = (raw.investedAmount !== undefined && raw.investedAmount !== null && isFinite(Number(raw.investedAmount)))
-      ? Number(raw.investedAmount)
-      : Number((units * unitValue).toFixed(2));
-    const actionType = (String(raw.actionType || '').toUpperCase() === 'SELL' || classifyOperationAction(opType, uscite, investedAmount, units) === 'SELL')
-      ? 'SELL'
-      : 'BUY';
-
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(opDate) || !/^\d{4}-\d{2}-\d{2}$/.test(valDate)) {
-      throw new Error(`Data operazione/valuta non valida per ${compartment}.`);
-    }
-    if (!Number.isInteger(year) || year < 1990 || year > 2100) {
-      throw new Error(`Anno non valido per operazione ${opDate}.`);
-    }
-    if (!compartment) {
-      throw new Error(`Comparto mancante nell'operazione del ${opDate}.`);
-    }
-    if (!isFinite(units) || units === 0) {
-      throw new Error(`Numero quote non valido per ${compartment} del ${opDate}.`);
-    }
-    if (!isFinite(unitValue) || unitValue <= 0) {
-      throw new Error(`Valore quota non valido per ${compartment} del ${opDate}.`);
-    }
-
-    return {
-      opType,
-      opDate,
-      valDate,
-      year,
-      compartment,
-      ticker: buildPensionCompartmentTicker(portfolioId, compartment),
-      contrLav: Number(contrLav.toFixed(2)),
-      contrDatLav: Number(contrDatLav.toFixed(2)),
-      tfr: Number(tfr.toFixed(2)),
-      altro: Number(altro.toFixed(2)),
-      uscite: Number(Math.abs(uscite).toFixed(2)),
-      spese: Number(spese.toFixed(2)),
-      investedAmount: Number(Math.abs(investedAmount).toFixed(2)),
-      unitValue: Number(unitValue.toFixed(6)),
-      units: Number(Math.abs(units).toFixed(6)),
-      actionType
-    };
-  });
-
+  const normalizedBase = operations.map(raw => normalizeOperationRecord(raw, portfolioId));
+  const normalized = assignRowHashes(normalizedBase);
   const yearsSet = new Set(normalized.map(o => o.year));
 
   dbInstance.transaction(() => {
@@ -1499,16 +2013,18 @@ function upsertAndSyncPensionOperations({ dbInstance, portfolioId, operations = 
 
     const insStmt = dbInstance.prepare(`
       INSERT INTO pension_operations (
-        portfolio_id, op_type, op_date, val_date, year, compartment, ticker,
+        portfolio_id, op_type, op_label, employer, op_date, val_date, year, compartment, ticker,
         contr_lav, contr_dat_lav, tfr, altro, uscite, spese, invested_amount,
-        unit_value, units, action_type
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        unit_value, units, action_type, status, is_pending, row_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const o of normalized) {
       insStmt.run(
         portfolioId,
         o.opType,
+        o.opLabel,
+        o.employer,
         o.opDate,
         o.valDate,
         o.year,
@@ -1523,13 +2039,429 @@ function upsertAndSyncPensionOperations({ dbInstance, portfolioId, operations = 
         o.investedAmount,
         o.unitValue,
         o.units,
-        o.actionType
+        o.actionType,
+        o.status,
+        o.isPending,
+        o.rowHash
       );
+    }
+
+    if (statementMeta) {
+      upsertPensionStatementMeta(dbInstance, portfolioId, statementMeta);
     }
   })();
 
   syncPensionAnnualTransactions(dbInstance, portfolioId);
   return getPensionOperations(dbInstance, portfolioId);
+}
+
+/**
+ * Preview deduplication status before importing a PDF ("append" vs "reset").
+ */
+function previewPensionImportDedup(dbInstance, portfolioId, parsedOperations = []) {
+  const existing = getPensionOperations(dbInstance, portfolioId);
+  const existingHashed = assignRowHashes(existing.map(e => ({ ...e })));
+  const existingHashes = new Set(existingHashed.map(e => e.rowHash));
+  const pendingRows = existingHashed.filter(e => Boolean(e.isPending));
+  const pendingSigMap = new Map();
+  for (const p of pendingRows) {
+    const sig = computePensionPendingSignature(p);
+    if (!pendingSigMap.has(sig)) pendingSigMap.set(sig, []);
+    pendingSigMap.get(sig).push(p);
+  }
+
+  const incomingHashed = assignRowHashes(parsedOperations.map(o => ({ ...o })));
+  let newCount = 0;
+  let duplicateCount = 0;
+  let upgradeCount = 0;
+
+  for (const op of incomingHashed) {
+    if (existingHashes.has(op.rowHash)) {
+      duplicateCount++;
+      continue;
+    }
+    if (!op.isPending) {
+      const sig = computePensionPendingSignature(op);
+      const pendingList = pendingSigMap.get(sig);
+      if (pendingList && pendingList.length > 0) {
+        pendingList.shift();
+        upgradeCount++;
+        continue;
+      }
+    }
+    newCount++;
+  }
+
+  return {
+    existingCount: existing.length,
+    incomingCount: incomingHashed.length,
+    newCount,
+    upgradeCount,
+    duplicateCount
+  };
+}
+
+/**
+ * Imports parsed pension operations in either:
+ * - mode='reset' ("Riparti da 0"): clears ALL prior pension snapshots, initial positions, operations, meta & transactions for this portfolio.
+ * - mode='append' ("Aggiorna / Aggiungi solo nuovi"): inserts new rows, upgrades previously IN CORSO rows once settled, and skips duplicates.
+ */
+function importPensionOperations({ dbInstance, portfolioId, operations = [], statementMeta = null, mode = 'append' }) {
+  if (!Array.isArray(operations) || operations.length === 0) {
+    throw new Error('Nessuna operazione da importare.');
+  }
+
+  const normalizedIncoming = operations.map(raw => normalizeOperationRecord(raw, portfolioId));
+  let insertedCount = 0;
+  let upgradedCount = 0;
+  let skippedCount = 0;
+
+  dbInstance.transaction(() => {
+    const insStmt = dbInstance.prepare(`
+      INSERT INTO pension_operations (
+        portfolio_id, op_type, op_label, employer, op_date, val_date, year, compartment, ticker,
+        contr_lav, contr_dat_lav, tfr, altro, uscite, spese, invested_amount,
+        unit_value, units, action_type, status, is_pending, row_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    if (mode === 'reset') {
+      dbInstance.prepare('DELETE FROM pension_operations WHERE portfolio_id = ?').run(portfolioId);
+      dbInstance.prepare('DELETE FROM pension_annual_snapshots WHERE portfolio_id = ?').run(portfolioId);
+      dbInstance.prepare('DELETE FROM pension_initial_positions WHERE portfolio_id = ?').run(portfolioId);
+      dbInstance.prepare('DELETE FROM pension_statement_meta WHERE portfolio_id = ?').run(portfolioId);
+      dbInstance.prepare('DELETE FROM transactions WHERE portfolioId = ?').run(portfolioId);
+      dbInstance.prepare('DELETE FROM assets WHERE ticker LIKE ?').run(`FP_${portfolioId}_%`);
+      dbInstance.prepare('UPDATE portfolios SET initialCash = 0, currentCash = 0 WHERE id = ?').run(portfolioId);
+
+      const hashed = assignRowHashes(normalizedIncoming);
+      for (const o of hashed) {
+        insStmt.run(
+          portfolioId, o.opType, o.opLabel, o.employer, o.opDate, o.valDate, o.year, o.compartment, o.ticker,
+          o.contrLav, o.contrDatLav, o.tfr, o.altro, o.uscite, o.spese, o.investedAmount,
+          o.unitValue, o.units, o.actionType, o.status, o.isPending, o.rowHash
+        );
+        insertedCount++;
+      }
+    } else {
+      const existing = getPensionOperations(dbInstance, portfolioId);
+      const existingRehashed = assignRowHashes(existing);
+      const existingHashSet = new Set(existingRehashed.map(e => e.rowHash));
+      const pendingBySig = new Map();
+      const updHashStmt = dbInstance.prepare('UPDATE pension_operations SET row_hash = ? WHERE id = ?');
+
+      for (const e of existingRehashed) {
+        if (e.rowHash !== existing.find(x => x.id === e.id)?.rowHash) {
+          updHashStmt.run(e.rowHash, e.id);
+        }
+        if (e.isPending) {
+          const sig = computePensionPendingSignature(e);
+          if (!pendingBySig.has(sig)) pendingBySig.set(sig, []);
+          pendingBySig.get(sig).push(e);
+        }
+      }
+
+      const updPendingStmt = dbInstance.prepare(`
+        UPDATE pension_operations
+        SET val_date = ?, year = ?, compartment = ?, ticker = ?,
+            uscite = ?, spese = ?, invested_amount = ?, unit_value = ?, units = ?,
+            action_type = ?, status = ?, is_pending = ?, row_hash = ?
+        WHERE id = ?
+      `);
+
+      const incomingHashed = assignRowHashes(normalizedIncoming);
+      for (const o of incomingHashed) {
+        if (existingHashSet.has(o.rowHash)) {
+          skippedCount++;
+          continue;
+        }
+        if (!o.isPending) {
+          const sig = computePensionPendingSignature(o);
+          const pendingMatches = pendingBySig.get(sig);
+          if (pendingMatches && pendingMatches.length > 0) {
+            const targetRow = pendingMatches.shift();
+            updPendingStmt.run(
+              o.valDate, o.year, o.compartment, o.ticker,
+              o.uscite, o.spese, o.investedAmount, o.unitValue, o.units,
+              o.actionType, o.status, 0, o.rowHash,
+              targetRow.id
+            );
+            existingHashSet.add(o.rowHash);
+            upgradedCount++;
+            continue;
+          }
+        }
+        insStmt.run(
+          portfolioId, o.opType, o.opLabel, o.employer, o.opDate, o.valDate, o.year, o.compartment, o.ticker,
+          o.contrLav, o.contrDatLav, o.tfr, o.altro, o.uscite, o.spese, o.investedAmount,
+          o.unitValue, o.units, o.actionType, o.status, o.isPending, o.rowHash
+        );
+        existingHashSet.add(o.rowHash);
+        insertedCount++;
+      }
+    }
+
+    if (statementMeta) {
+      upsertPensionStatementMeta(dbInstance, portfolioId, statementMeta);
+    }
+  })();
+
+  syncPensionAnnualTransactions(dbInstance, portfolioId);
+  return {
+    operations: getPensionOperations(dbInstance, portfolioId),
+    statementMeta: getPensionStatementMeta(dbInstance, portfolioId),
+    counts: { inserted: insertedCount, upgraded: upgradedCount, skipped: skippedCount }
+  };
+}
+
+/**
+ * Builds rich year-by-year Pension Fund KPIs & overall summary directly from operations,
+ * excluding internal compartment switches from cash contributions/realized taxes,
+ * separating Anticipazioni, Spese (incl. Prelievo spese - Avanzo), and In Corso amounts.
+ */
+function buildPensionYearlyKpis(dbInstance, portfolioId) {
+  const operations = getPensionOperations(dbInstance, portfolioId);
+  const statementMeta = getPensionStatementMeta(dbInstance, portfolioId);
+  if (!operations || operations.length === 0) {
+    return { summary: null, yearly: [], meta: statementMeta };
+  }
+
+  const ordered = [...operations].sort((a, b) => {
+    const da = a.valDate || a.opDate || '';
+    const db = b.valDate || b.opDate || '';
+    if (da !== db) return da.localeCompare(db);
+    const sa = (a.actionType === 'SELL' || isSwitchOutOp(a)) ? 0 : (isSwitchInOp(a) ? 2 : 1);
+    const sb = (b.actionType === 'SELL' || isSwitchOutOp(b)) ? 0 : (isSwitchInOp(b) ? 2 : 1);
+    if (sa !== sb) return sa - sb;
+    return (a.id || 0) - (b.id || 0);
+  });
+
+  const byYear = new Map();
+  let cumAderente = 0;
+  let cumAzienda = 0;
+  let cumTfr = 0;
+  let cumAltro = 0;
+  let cumSpese = 0;
+  let cumInCorso = 0;
+
+  const ensureYearBucket = (yr) => {
+    if (!byYear.has(yr)) {
+      byYear.set(yr, {
+        year: yr,
+        opsCount: 0,
+        compartments: [],
+        switches: [],
+        aderente: 0,
+        azienda: 0,
+        tfr: 0,
+        altro: 0,
+        spese: 0,
+        nettoVersatoAnno: 0,
+        inCorsoAnno: 0,
+        unitsDelta: 0,
+        endUnitValue: 0
+      });
+    }
+    return byYear.get(yr);
+  };
+
+  for (const op of ordered) {
+    const yr = Number(op.year);
+    const b = ensureYearBucket(yr);
+    b.opsCount += 1;
+
+    if (op.compartment && op.compartment !== 'IN_CORSO' && !b.compartments.includes(op.compartment)) {
+      b.compartments.push(op.compartment);
+    }
+
+    const uv = Number(op.unitValue) || 0;
+    const qty = Number(op.units) || 0;
+    const speseVal = Number(op.spese) || 0;
+    const inv = Number(op.investedAmount) || 0;
+
+    if (op.isPending) {
+      b.aderente += Number(op.contrLav) || 0;
+      b.azienda += Number(op.contrDatLav) || 0;
+      b.tfr += Number(op.tfr) || 0;
+      b.inCorsoAnno += inv;
+      b.nettoVersatoAnno += inv;
+      cumAderente += Number(op.contrLav) || 0;
+      cumAzienda += Number(op.contrDatLav) || 0;
+      cumTfr += Number(op.tfr) || 0;
+      cumInCorso += inv;
+      continue;
+    }
+
+    if (uv > 0 && op.compartment !== 'IN_CORSO') {
+      b.endUnitValue = uv;
+    }
+
+    const signedUnits = (op.actionType === 'SELL' ? -1 : 1) * qty;
+    if (op.compartment !== 'IN_CORSO') {
+      b.unitsDelta += signedUnits;
+    }
+
+    if (isSwitchOutOp(op)) {
+      b.switches.push({ dir: 'OUT', compartment: op.compartment, amount: inv, units: qty });
+      continue;
+    }
+    if (isSwitchInOp(op)) {
+      b.switches.push({ dir: 'IN', compartment: op.compartment, amount: inv, units: qty });
+      continue;
+    }
+
+    if (isFeeUnitsOp(op)) {
+      const feeAmt = speseVal > 0 ? speseVal : inv;
+      b.spese += feeAmt;
+      b.nettoVersatoAnno -= feeAmt;
+      cumSpese += feeAmt;
+      continue;
+    }
+
+    if (isFeeRebateOp(op)) {
+      b.spese += speseVal;
+      b.nettoVersatoAnno -= speseVal;
+      cumSpese += speseVal;
+      continue;
+    }
+
+    const ad = Number(op.contrLav) || 0;
+    const az = Number(op.contrDatLav) || 0;
+    const tfrVal = Number(op.tfr) || 0;
+    const altVal = Number(op.altro) || 0;
+
+    b.aderente += ad;
+    b.azienda += az;
+    b.tfr += tfrVal;
+    b.altro += altVal;
+    b.spese += speseVal;
+    const rowNet = (op.actionType === 'SELL' ? -inv : inv);
+    b.nettoVersatoAnno += rowNet;
+
+    cumAderente += ad;
+    cumAzienda += az;
+    cumTfr += tfrVal;
+    cumAltro += altVal;
+    cumSpese += speseVal;
+  }
+
+  const sortedYears = [...byYear.keys()].sort((a, b) => a - b);
+  const runningCompUnits = {};
+  const runningLastUv = {};
+  let runCumNetto = 0;
+  let runCumInCorso = 0;
+  let prevEndPosVal = 0;
+
+  const opsByYear = new Map();
+  for (const op of ordered) {
+    if (!opsByYear.has(op.year)) opsByYear.set(op.year, []);
+    opsByYear.get(op.year).push(op);
+  }
+
+  const yearly = [];
+  const latestStatementYear = sortedYears[sortedYears.length - 1];
+
+  for (const yr of sortedYears) {
+    const b = byYear.get(yr);
+    for (const op of (opsByYear.get(yr) || [])) {
+      if (op.isPending) continue;
+      if (op.unitValue > 0 && op.compartment !== 'IN_CORSO') {
+        runningLastUv[op.compartment] = Number(op.unitValue);
+      }
+      const signedQ = (op.actionType === 'SELL' ? -1 : 1) * (Number(op.units) || 0);
+      runningCompUnits[op.compartment] = Number(((runningCompUnits[op.compartment] || 0) + signedQ).toFixed(6));
+      if (Math.abs(runningCompUnits[op.compartment]) <= 0.05 && isSwitchOutOp(op)) {
+        runningCompUnits[op.compartment] = 0;
+      }
+    }
+
+    let endUnitsTotal = 0;
+    let endPosVal = 0;
+    const activeCompsAtEnd = [];
+    for (const [comp, q] of Object.entries(runningCompUnits)) {
+      if (q > 0.001) {
+        activeCompsAtEnd.push(comp);
+        endUnitsTotal += q;
+        endPosVal += q * (runningLastUv[comp] || 0);
+      }
+    }
+
+    if (yr === latestStatementYear && statementMeta?.reportedPositionValue > 0 && activeCompsAtEnd.length === 1 && endUnitsTotal > 0) {
+      const latestNavDate = (opsByYear.get(yr) || []).filter(o => !o.isPending).map(o => o.valDate).sort().pop() || '';
+      if (!statementMeta.reportedNavDate || statementMeta.reportedNavDate >= latestNavDate) {
+        endPosVal = Number(statementMeta.reportedPositionValue);
+        b.endUnitValue = Number((endPosVal / endUnitsTotal).toFixed(6));
+      }
+    }
+
+    runCumNetto += b.nettoVersatoAnno;
+    runCumInCorso += b.inCorsoAnno;
+    const investedInUnitsCum = runCumNetto - runCumInCorso;
+    const netFlowsInUnitsYear = b.nettoVersatoAnno - b.inCorsoAnno;
+    const cumGain = endPosVal - investedInUnitsCum;
+    const cumReturnPct = investedInUnitsCum > 0 ? (cumGain / investedInUnitsCum) * 100 : 0;
+    const yearGain = (endPosVal - prevEndPosVal) - netFlowsInUnitsYear;
+    prevEndPosVal = endPosVal;
+
+    const switchSummary = b.switches.length > 0
+      ? `${b.switches.filter(s => s.dir === 'OUT').map(s => s.compartment).join('+')} → ${b.switches.filter(s => s.dir === 'IN').map(s => s.compartment).join('+')}`
+      : null;
+
+    yearly.push({
+      year: yr,
+      opsCount: b.opsCount,
+      compartments: activeCompsAtEnd.length > 0 ? activeCompsAtEnd : b.compartments,
+      switchSummary,
+      aderente: Number(b.aderente.toFixed(2)),
+      azienda: Number(b.azienda.toFixed(2)),
+      tfr: Number(b.tfr.toFixed(2)),
+      altro: Number(b.altro.toFixed(2)),
+      spese: Number(b.spese.toFixed(2)),
+      nettoVersatoAnno: Number(b.nettoVersatoAnno.toFixed(2)),
+      inCorsoAnno: Number(b.inCorsoAnno.toFixed(2)),
+      unitsDelta: Number(b.unitsDelta.toFixed(3)),
+      endUnits: Number(endUnitsTotal.toFixed(3)),
+      endUnitValue: Number((b.endUnitValue || (endUnitsTotal > 0 ? endPosVal / endUnitsTotal : 0)).toFixed(4)),
+      endPositionValue: Number(endPosVal.toFixed(2)),
+      cumNettoInvestito: Number(runCumNetto.toFixed(2)),
+      cumNettoInQuote: Number(investedInUnitsCum.toFixed(2)),
+      cumGain: Number(cumGain.toFixed(2)),
+      cumReturnPct: Number(cumReturnPct.toFixed(2)),
+      yearGain: Number(yearGain.toFixed(2))
+    });
+  }
+
+  const lastYearRow = yearly[yearly.length - 1];
+  const grossContributed = Number((cumAderente + cumAzienda + cumTfr).toFixed(2));
+  const nettoTotale = Number((grossContributed + cumAltro - cumSpese).toFixed(2));
+  const nettoInQuote = Number((nettoTotale - cumInCorso).toFixed(2));
+  const valorePosizioneQuote = lastYearRow ? lastYearRow.endPositionValue : 0;
+  const rendimentoNetto = Number((valorePosizioneQuote - nettoInQuote).toFixed(2));
+  const rendimentoPct = nettoInQuote > 0 ? Number(((rendimentoNetto / nettoInQuote) * 100).toFixed(2)) : 0;
+
+  return {
+    meta: statementMeta,
+    summary: {
+      aderente: Number(cumAderente.toFixed(2)),
+      azienda: Number(cumAzienda.toFixed(2)),
+      tfr: Number(cumTfr.toFixed(2)),
+      lordoVersato: grossContributed,
+      anticipazioniAltro: Number(cumAltro.toFixed(2)),
+      speseNette: Number(cumSpese.toFixed(2)),
+      nettoTotale,
+      inCorso: Number(cumInCorso.toFixed(2)),
+      nettoInQuote,
+      valorePosizioneQuote,
+      valoreComplessivo: Number((valorePosizioneQuote + cumInCorso).toFixed(2)),
+      rendimentoNetto,
+      rendimentoPct,
+      quoteTotali: lastYearRow ? lastYearRow.endUnits : 0,
+      reportedNavDate: statementMeta?.reportedNavDate || (ordered.filter(o => !o.isPending).map(o => o.valDate).pop() || null),
+      totalOperations: operations.length,
+      yearsCount: yearly.length
+    },
+    yearly
+  };
 }
 
 function deletePensionOperationsYear(dbInstance, portfolioId, year) {
@@ -1681,9 +2613,16 @@ module.exports = {
   extractYearsFromText,
   parsePensionAnnualText,
   parsePensionOperationsText,
+  parseTelemacoDetailOperationsText,
+  parseTelemacoPdfBuffer,
   getPensionAnnualSnapshots,
   getPensionOperations,
   getPensionInitialPositions,
+  getPensionStatementMeta,
+  upsertPensionStatementMeta,
+  previewPensionImportDedup,
+  importPensionOperations,
+  buildPensionYearlyKpis,
   syncPensionAnnualTransactions,
   upsertAndSyncPensionAnnualSnapshots,
   deletePensionAnnualYear,

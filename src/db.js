@@ -542,6 +542,8 @@ function createSchema(database) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       portfolio_id INTEGER NOT NULL,
       op_type TEXT NOT NULL DEFAULT 'CT',
+      op_label TEXT DEFAULT NULL,
+      employer TEXT DEFAULT NULL,
       op_date TEXT NOT NULL,
       val_date TEXT NOT NULL,
       year INTEGER NOT NULL,
@@ -557,11 +559,23 @@ function createSchema(database) {
       unit_value REAL NOT NULL DEFAULT 0,
       units REAL NOT NULL DEFAULT 0,
       action_type TEXT NOT NULL DEFAULT 'BUY',
+      status TEXT NOT NULL DEFAULT 'Abbinato',
+      is_pending INTEGER NOT NULL DEFAULT 0,
+      row_hash TEXT DEFAULT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (portfolio_id) REFERENCES portfolios(id) ON DELETE CASCADE
     );
 
     CREATE INDEX IF NOT EXISTS idx_pension_ops_port_year ON pension_operations(portfolio_id, year, val_date);
+
+    CREATE TABLE IF NOT EXISTS pension_statement_meta (
+      portfolio_id INTEGER PRIMARY KEY,
+      reported_position_value REAL DEFAULT NULL,
+      reported_nav_date TEXT DEFAULT NULL,
+      pdf_totals_json TEXT DEFAULT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (portfolio_id) REFERENCES portfolios(id) ON DELETE CASCADE
+    );
 
     CREATE TABLE IF NOT EXISTS pension_initial_positions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -849,6 +863,12 @@ function createSchema(database) {
   try { database.exec("ALTER TABLE assets ADD COLUMN industry TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN equityCategory TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE assets ADD COLUMN equityCategorySource TEXT NOT NULL DEFAULT 'AUTO'"); } catch {}
+  try { database.exec("ALTER TABLE pension_operations ADD COLUMN op_label TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE pension_operations ADD COLUMN employer TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE pension_operations ADD COLUMN status TEXT NOT NULL DEFAULT 'Abbinato'"); } catch {}
+  try { database.exec("ALTER TABLE pension_operations ADD COLUMN is_pending INTEGER NOT NULL DEFAULT 0"); } catch {}
+  try { database.exec("ALTER TABLE pension_operations ADD COLUMN row_hash TEXT DEFAULT NULL"); } catch {}
+  try { database.exec("CREATE INDEX IF NOT EXISTS idx_pension_ops_hash ON pension_operations(portfolio_id, row_hash)"); } catch {}
 
   // Upgrade existing assets CHECK constraint to include FINANCIAL_SERVICES and GARP_QUALITY when missing
   try {

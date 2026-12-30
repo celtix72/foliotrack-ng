@@ -68,19 +68,19 @@
 
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-gray-100 dark:border-white/5 text-xs font-mono tabular-nums">
         <div>
-          <span class="text-gray-400 text-[10px] block">Liquidità</span>
+          <span id="mStatCashLabel" class="text-gray-400 text-[10px] block">Liquidità</span>
           <strong id="mStatCash" class="text-gray-900 dark:text-white">€ 0</strong>
         </div>
         <div>
-          <span class="text-gray-400 text-[10px] block truncate" title="P&L Non Realizzato (Posizioni Aperte)">P&L Non Real.</span>
+          <span id="mStatPnlLabel" class="text-gray-400 text-[10px] block truncate" title="P&L Non Realizzato (Posizioni Aperte)">P&L Non Real.</span>
           <strong id="mStatPnl">€ 0</strong>
         </div>
         <div>
-          <span class="text-gray-400 text-[10px] block truncate" title="GAIN Totale Posizioni Chiuse">GAIN Chiuse</span>
+          <span id="mStatRealizedLabel" class="text-gray-400 text-[10px] block truncate" title="GAIN Totale Posizioni Chiuse">GAIN Chiuse</span>
           <strong id="mStatRealizedPnl">€ 0</strong>
         </div>
         <div>
-          <span class="text-gray-400 text-[10px] block truncate" title="Dividendi Incassati">Dividendi</span>
+          <span id="mStatDividendsLabel" class="text-gray-400 text-[10px] block truncate" title="Dividendi Incassati">Dividendi</span>
           <strong id="mStatDividends" class="text-emerald-600 dark:text-emerald-400">€ 0</strong>
         </div>
       </div>
@@ -126,6 +126,35 @@
       </div>
     </div>
 
+    <!-- Mobile Pension Yearly KPI Section -->
+    <div id="mPensionYearlyKpiCard" class="hidden signature-card p-3 space-y-2.5">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="text-xs font-bold text-gray-900 dark:text-white">KPI Annuali Fondo Pensione</h3>
+          <span id="mPensionKpiYearsBadge" class="text-[10px] font-mono text-teal-600 dark:text-teal-400">0 anni</span>
+        </div>
+        <button type="button" id="mPensionCardUploadPdfBtn" class="px-2.5 py-1 rounded-full bg-teal-600 text-white text-[10px] font-semibold">
+          📄 Importa PDF
+        </button>
+      </div>
+      <div id="mPensionSummaryStrip" class="grid grid-cols-2 gap-2 text-[11px] font-mono bg-gray-50/70 dark:bg-white/[0.02] p-2 rounded-lg"></div>
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-gray-200 dark:divide-white/5 text-[10px] font-mono">
+          <thead class="text-gray-400 uppercase">
+            <tr>
+              <th class="px-1.5 py-1 text-left">Anno</th>
+              <th class="px-1.5 py-1 text-left">Comparto</th>
+              <th class="px-1.5 py-1 text-right">Netto</th>
+              <th class="px-1.5 py-1 text-right">Quote</th>
+              <th class="px-1.5 py-1 text-right">Valore</th>
+              <th class="px-1.5 py-1 text-right">Rend.</th>
+            </tr>
+          </thead>
+          <tbody id="mPensionYearlyTbody" class="divide-y divide-gray-100 dark:divide-white/5 tabular-nums"></tbody>
+        </table>
+      </div>
+    </div>
+
     <!-- Mobile Closed Positions List -->
     <div id="mClosedSection" class="space-y-2 hidden">
       <!-- Closed summary strip -->
@@ -162,7 +191,7 @@
   <script src="/header_indices.js"></script>
   <script src="/transaction_modal.js?v=20261230_02"></script>
   <script src="/bulk_import.js"></script>
-  <script src="/pension_annual_modal.js?v=20261230_03"></script>
+  <script src="/pension_annual_modal.js?v=20261230_04"></script>
   <script src="/asset_drawer.js?v=20261221_03"></script>
 
   <script>
@@ -261,6 +290,8 @@
 
         if (portfolioData.type === 'Pensione') {
           document.getElementById('mPensionAnnualBtn')?.classList.remove('hidden');
+          document.getElementById('mTabClosed')?.classList.add('hidden');
+          document.getElementById('mPensionYearlyKpiCard')?.classList.remove('hidden');
           const pTaxRate = portfolioData.taxRate !== null && portfolioData.taxRate !== undefined && !isNaN(Number(portfolioData.taxRate)) ? Number(portfolioData.taxRate) : 15.0;
           const netVal = portfolioData.netValue !== undefined ? Number(portfolioData.netValue) : (portfolioData.metrics?.netValue !== undefined ? Number(portfolioData.metrics.netValue) : (nav * (1 - pTaxRate / 100)));
           const lbl = document.getElementById('mStatNavLabel');
@@ -271,6 +302,8 @@
           `;
         } else {
           document.getElementById('mPensionAnnualBtn')?.classList.add('hidden');
+          document.getElementById('mTabClosed')?.classList.remove('hidden');
+          document.getElementById('mPensionYearlyKpiCard')?.classList.add('hidden');
           const lbl = document.getElementById('mStatNavLabel');
           if (lbl) lbl.textContent = 'Patrimonio Totale';
           document.getElementById('mStatNav').textContent = fmtEur(nav);
@@ -305,10 +338,62 @@
         document.getElementById('mAssetCount').textContent = allHoldings.length;
         document.getElementById('mClosedCount').textContent = allClosedPositions.length;
 
+        if (portfolioData.type === 'Pensione') {
+          renderMobilePensionKpis(portfolioData.pensionKpis);
+        }
+
         renderMobileHoldings(allHoldings);
         renderMobileClosed(allClosedPositions);
       } catch (err) {
         console.error(err);
+      }
+    }
+
+    function renderMobilePensionKpis(kpis) {
+      const strip = document.getElementById('mPensionSummaryStrip');
+      const tbody = document.getElementById('mPensionYearlyTbody');
+      const badge = document.getElementById('mPensionKpiYearsBadge');
+      const s = kpis?.summary;
+      const yearly = kpis?.yearly || [];
+      if (badge) badge.textContent = `${yearly.length} anni`;
+
+      if (s) {
+        if (document.getElementById('mStatCashLabel')) document.getElementById('mStatCashLabel').textContent = s.inCorso > 0 ? 'In Corso' : 'Liquidità';
+        if (document.getElementById('mStatPnlLabel')) document.getElementById('mStatPnlLabel').textContent = 'Rend. Netto';
+        if (document.getElementById('mStatRealizedLabel')) document.getElementById('mStatRealizedLabel').textContent = 'Vers. Quote';
+        if (document.getElementById('mStatRealizedPnl')) {
+          document.getElementById('mStatRealizedPnl').textContent = fmtEur(s.nettoInQuote);
+          document.getElementById('mStatRealizedPnl').className = 'text-gray-900 dark:text-white';
+        }
+        if (document.getElementById('mStatDividendsLabel')) document.getElementById('mStatDividendsLabel').textContent = 'Spese (0 Div.)';
+        if (document.getElementById('mStatDividends')) {
+          document.getElementById('mStatDividends').textContent = fmtEur(s.speseNette);
+          document.getElementById('mStatDividends').className = 'text-gray-900 dark:text-white';
+        }
+      }
+
+      if (strip) {
+        strip.innerHTML = !s
+          ? '<div class="col-span-2 text-gray-400">Importa il PDF per visualizzare i KPI annuali.</div>'
+          : `
+            <div><span class="text-gray-400 text-[9px] block">Aderente / Azienda / TFR</span><strong>${fmtEur(s.aderente)} / ${fmtEur(s.azienda)} / ${fmtEur(s.tfr)}</strong></div>
+            <div><span class="text-gray-400 text-[9px] block">Antic. / Spese / In Corso</span><strong>${fmtEur(s.anticipazioniAltro)} / ${fmtEur(s.speseNette)} / ${fmtEur(s.inCorso)}</strong></div>
+          `;
+      }
+
+      if (tbody) {
+        tbody.innerHTML = !yearly.length
+          ? '<tr><td colspan="6" class="py-4 text-center text-gray-400">Nessun anno caricato.</td></tr>'
+          : [...yearly].reverse().map(r => `
+            <tr>
+              <td class="px-1.5 py-1.5 font-bold">${r.year}</td>
+              <td class="px-1.5 py-1.5">${(r.compartments || []).join(',')}${r.switchSummary ? ' 🔄' : ''}</td>
+              <td class="px-1.5 py-1.5 text-right">${fmtEur(r.nettoVersatoAnno)}</td>
+              <td class="px-1.5 py-1.5 text-right">${Number(r.endUnits).toLocaleString('it-IT', { maximumFractionDigits: 2 })}</td>
+              <td class="px-1.5 py-1.5 text-right font-bold">${fmtEur(r.endPositionValue)}</td>
+              <td class="px-1.5 py-1.5 text-right ${r.cumGain >= 0 ? 'text-emerald-600' : 'text-rose-600'}">${fmtPct(r.cumReturnPct)}</td>
+            </tr>
+          `).join('');
       }
     }
 
@@ -511,6 +596,12 @@
     document.getElementById('mPensionAnnualBtn')?.addEventListener('click', () => {
       if (window.PensionAnnualModal) {
         window.PensionAnnualModal.open({ portfolioId, portfolioName: portfolioData?.name });
+      }
+    });
+
+    document.getElementById('mPensionCardUploadPdfBtn')?.addEventListener('click', () => {
+      if (window.PensionAnnualModal) {
+        window.PensionAnnualModal.open({ portfolioId, portfolioName: portfolioData?.name, tab: 'pdf' });
       }
     });
 

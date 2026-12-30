@@ -90,30 +90,30 @@
           <div id="stat1D" class="text-xs font-mono font-medium text-gray-400">0.0% 1D</div>
         </div>
 
-        <!-- 2. Cash -->
+        <!-- 2. Cash / In Corso -->
         <div class="signature-card p-4 space-y-1">
-          <span class="text-xs text-gray-500 font-medium">Liquidità Disponibile</span>
+          <span id="statCashLabel" class="text-xs text-gray-500 font-medium">Liquidità Disponibile</span>
           <div id="statCash" class="text-xl font-bold font-mono text-gray-900 dark:text-white tabular-nums">€ 0</div>
           <div id="statCashWeight" class="text-xs font-mono text-gray-400">0.0% del totale</div>
         </div>
 
         <!-- 3. Unrealized P&L (Posizioni Aperte) -->
         <div class="signature-card p-4 space-y-1">
-          <span class="text-xs text-gray-500 font-medium">P&L Non Realizzato</span>
+          <span id="statPnlLabel" class="text-xs text-gray-500 font-medium">P&L Non Realizzato</span>
           <div id="statPnl" class="text-xl font-bold font-mono tabular-nums">€ 0</div>
           <div id="statPnlPct" class="text-xs font-mono font-semibold">0.00%</div>
         </div>
 
-        <!-- 4. Realized P&L (Posizioni Chiuse) -->
+        <!-- 4. Realized P&L / Versato Netto Pensione -->
         <div class="signature-card p-4 space-y-1">
-          <span class="text-xs text-gray-500 font-medium" title="Gain Posizioni Chiuse">GAIN Totale Posizioni Chiuse</span>
+          <span id="statRealizedLabel" class="text-xs text-gray-500 font-medium" title="Gain Posizioni Chiuse">GAIN Totale Posizioni Chiuse</span>
           <div id="statRealizedPnl" class="text-xl font-bold font-mono tabular-nums">€ 0</div>
           <div id="statClosedCount" class="text-xs font-mono text-gray-400">0 vendite realizzate</div>
         </div>
 
-        <!-- 5. Total Dividends -->
+        <!-- 5. Total Dividends / Spese Dirette Nette -->
         <div class="signature-card p-4 space-y-1">
-          <span class="text-xs text-gray-500 font-medium">Dividendi Incassati</span>
+          <span id="statDividendsLabel" class="text-xs text-gray-500 font-medium">Dividendi Incassati</span>
           <div id="statDividends" class="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">€ 0</div>
           <div id="statAssetCount" class="text-xs font-mono text-gray-400">0 titoli in portafoglio</div>
         </div>
@@ -223,8 +223,48 @@
         </div>
       </div>
 
+      <!-- Pension Yearly KPI Table Card (Only for type === 'Pensione') -->
+      <div id="pensionYearlyKpiCard" class="hidden signature-card overflow-hidden">
+        <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <div class="flex items-center space-x-2.5">
+              <h3 class="text-base font-bold text-gray-900 dark:text-white">KPI Annuali Fondo Pensione</h3>
+              <span id="pensionKpiYearsBadge" class="px-2 py-0.5 rounded-full text-[10px] font-bold font-mono bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">0 anni</span>
+            </div>
+            <p class="text-xs text-gray-500">Contabilizzazione previdenziale: nessun dividendo, switch comparto esenti da realizzo/tasse, dettaglio annuale versamenti e quote.</p>
+          </div>
+          <button type="button" id="pensionCardUploadPdfBtn" class="btn-pill px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition shadow-sm cursor-pointer">
+            📄 Importa / Aggiorna PDF
+          </button>
+        </div>
+
+        <div id="pensionSummaryStrip" class="px-6 py-3 bg-gray-50/50 dark:bg-white/[0.02] border-b border-gray-100 dark:border-white/5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-xs font-mono"></div>
+
+        <div class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-gray-200 dark:divide-white/5 text-left text-xs font-mono">
+            <thead class="bg-gray-50/70 dark:bg-white/5 text-gray-500 uppercase tracking-wider text-[10px]">
+              <tr>
+                <th class="px-3 py-2">Anno</th>
+                <th class="px-3 py-2">Comparto / Switch</th>
+                <th class="px-3 py-2 text-right">Aderente</th>
+                <th class="px-3 py-2 text-right">Azienda</th>
+                <th class="px-3 py-2 text-right">TFR</th>
+                <th class="px-3 py-2 text-right">Altro / Antic.</th>
+                <th class="px-3 py-2 text-right">Spese</th>
+                <th class="px-3 py-2 text-right">Netto Versato</th>
+                <th class="px-3 py-2 text-right">Quote Fine Anno</th>
+                <th class="px-3 py-2 text-right">Val. Quota</th>
+                <th class="px-3 py-2 text-right">Controvalore</th>
+                <th class="px-3 py-2 text-right">Rendimento Cum.</th>
+              </tr>
+            </thead>
+            <tbody id="pensionYearlyTbody" class="divide-y divide-gray-200/50 dark:divide-white/5 tabular-nums"></tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- Closed Positions (Posizioni Chiuse) Table Card -->
-      <div class="signature-card overflow-hidden">
+      <div id="closedPositionsCard" class="signature-card overflow-hidden">
         <!-- Table Top Controls & Summary -->
         <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
@@ -351,7 +391,7 @@
   <script src="/header_indices.js"></script>
   <script src="/transaction_modal.js?v=20261230_02"></script>
   <script src="/bulk_import.js"></script>
-  <script src="/pension_annual_modal.js?v=20261230_03"></script>
+  <script src="/pension_annual_modal.js?v=20261230_04"></script>
   <script src="/asset_drawer.js?v=20261221_03"></script>
 
   <script>
@@ -482,6 +522,8 @@
 
         if (portfolioData.type === 'Pensione') {
           document.getElementById('pensionAnnualBtn')?.classList.remove('hidden');
+          document.getElementById('closedPositionsCard')?.classList.add('hidden');
+          document.getElementById('pensionYearlyKpiCard')?.classList.remove('hidden');
           const pTaxRate = portfolioData.taxRate !== null && portfolioData.taxRate !== undefined && !isNaN(Number(portfolioData.taxRate)) ? Number(portfolioData.taxRate) : 15.0;
           const netVal = portfolioData.netValue !== undefined ? Number(portfolioData.netValue) : (portfolioData.metrics?.netValue !== undefined ? Number(portfolioData.metrics.netValue) : (nav * (1 - pTaxRate / 100)));
           const lbl = document.getElementById('statNavLabel');
@@ -492,6 +534,8 @@
           `;
         } else {
           document.getElementById('pensionAnnualBtn')?.classList.add('hidden');
+          document.getElementById('closedPositionsCard')?.classList.remove('hidden');
+          document.getElementById('pensionYearlyKpiCard')?.classList.add('hidden');
           const lbl = document.getElementById('statNavLabel');
           if (lbl) lbl.textContent = 'Valore Totale (NAV)';
           document.getElementById('statNav').textContent = fmtEur(nav);
@@ -534,11 +578,102 @@
         document.getElementById('statDividends').textContent = fmtEur(dividends);
         document.getElementById('statAssetCount').textContent = `${allHoldings.length} titoli in portafoglio`;
 
+        if (portfolioData.type === 'Pensione') {
+          renderPensionYearlyKpiSection(portfolioData.pensionKpis);
+        }
+
         // Render both tables
         applyHoldingsFilterAndSort();
         applyClosedFilterAndSort();
       } catch (err) {
         console.error('Error loading portfolio:', err);
+      }
+    }
+
+    function renderPensionYearlyKpiSection(kpis) {
+      const strip = document.getElementById('pensionSummaryStrip');
+      const tbody = document.getElementById('pensionYearlyTbody');
+      const badge = document.getElementById('pensionKpiYearsBadge');
+      const s = kpis?.summary;
+      const yearly = kpis?.yearly || [];
+
+      if (badge) badge.textContent = `${yearly.length} anni`;
+
+      if (s) {
+        if (document.getElementById('statCashLabel')) document.getElementById('statCashLabel').textContent = s.inCorso > 0 ? 'In Corso (Liquidità)' : 'Liquidità Disponibile';
+        if (document.getElementById('statCashWeight')) document.getElementById('statCashWeight').textContent = s.inCorso > 0 ? 'Versamento in attesa quote' : '0.0% del totale';
+        if (document.getElementById('statPnlLabel')) document.getElementById('statPnlLabel').textContent = 'Rendimento Netto Quote';
+        if (document.getElementById('statRealizedLabel')) document.getElementById('statRealizedLabel').textContent = 'Netto Versato in Quote';
+        if (document.getElementById('statRealizedPnl')) {
+          document.getElementById('statRealizedPnl').textContent = fmtEur(s.nettoInQuote);
+          document.getElementById('statRealizedPnl').className = 'text-xl font-bold font-mono tabular-nums text-gray-900 dark:text-white';
+        }
+        if (document.getElementById('statClosedCount')) {
+          document.getElementById('statClosedCount').textContent = `Lordo ${fmtEur(s.lordoVersato)} • Ant. ${fmtEur(s.anticipazioniAltro)}`;
+        }
+        if (document.getElementById('statDividendsLabel')) document.getElementById('statDividendsLabel').textContent = 'Spese Nette (No Dividendi)';
+        if (document.getElementById('statDividends')) {
+          document.getElementById('statDividends').textContent = fmtEur(s.speseNette);
+          document.getElementById('statDividends').className = 'text-xl font-bold font-mono text-gray-900 dark:text-white tabular-nums';
+        }
+        if (document.getElementById('statAssetCount')) {
+          document.getElementById('statAssetCount').textContent = `${s.totalOperations} operazioni • 0 tasse switch`;
+        }
+      } else {
+        if (document.getElementById('statDividendsLabel')) document.getElementById('statDividendsLabel').textContent = 'Dividendi (Non Previsti)';
+      }
+
+      if (strip) {
+        if (!s) {
+          strip.innerHTML = '<div class="col-span-full text-gray-400">Nessun estratto PDF/movimenti importati. Clicca su "Importa / Aggiorna PDF".</div>';
+        } else {
+          strip.innerHTML = `
+            <div><span class="text-gray-400 text-[10px] block">Aderente</span><strong class="text-gray-900 dark:text-white">${fmtEur(s.aderente)}</strong></div>
+            <div><span class="text-gray-400 text-[10px] block">Azienda</span><strong class="text-gray-900 dark:text-white">${fmtEur(s.azienda)}</strong></div>
+            <div><span class="text-gray-400 text-[10px] block">TFR</span><strong class="text-gray-900 dark:text-white">${fmtEur(s.tfr)}</strong></div>
+            <div><span class="text-gray-400 text-[10px] block">Anticipazioni</span><strong class="text-amber-600 dark:text-amber-400">${fmtEur(s.anticipazioniAltro)}</strong></div>
+            <div><span class="text-gray-400 text-[10px] block">Spese Nette</span><strong class="text-gray-900 dark:text-white">${fmtEur(s.speseNette)}</strong></div>
+            <div><span class="text-gray-400 text-[10px] block">In Corso</span><strong class="text-blue-600 dark:text-blue-400">${fmtEur(s.inCorso)}</strong></div>
+            <div><span class="text-gray-400 text-[10px] block">Valore Quote${s.reportedNavDate ? ' (' + s.reportedNavDate + ')' : ''}</span><strong class="text-gray-900 dark:text-white">${fmtEur(s.valorePosizioneQuote)}</strong></div>
+            <div><span class="text-gray-400 text-[10px] block">Rendimento Netto</span><strong class="${s.rendimentoNetto >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}">${fmtEurSigned(s.rendimentoNetto)} (${fmtPct(s.rendimentoPct)})</strong></div>
+          `;
+        }
+      }
+
+      if (tbody) {
+        if (!yearly.length) {
+          tbody.innerHTML = '<tr><td colspan="12" class="px-6 py-8 text-center text-gray-400">Nessun dato annuale disponibile.</td></tr>';
+          return;
+        }
+        const rowsDesc = [...yearly].reverse();
+        tbody.innerHTML = rowsDesc.map(r => {
+          const gainCls = r.cumGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
+          const switchBadge = r.switchSummary
+            ? `<div class="text-[9px] text-blue-600 dark:text-blue-400 font-semibold mt-0.5">🔄 ${r.switchSummary}</div>`
+            : '';
+          const pendingBadge = r.inCorsoAnno > 0
+            ? `<div class="text-[9px] text-amber-600 dark:text-amber-400">+${fmtEur(r.inCorsoAnno)} IN CORSO</div>`
+            : '';
+          return `
+            <tr class="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]">
+              <td class="px-3 py-2 font-bold text-gray-900 dark:text-white">${r.year}</td>
+              <td class="px-3 py-2">
+                <span class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/5 text-[10px] font-semibold">${(r.compartments || []).join(', ') || '-'}</span>
+                ${switchBadge}
+              </td>
+              <td class="px-3 py-2 text-right">${fmtEur(r.aderente)}</td>
+              <td class="px-3 py-2 text-right">${fmtEur(r.azienda)}</td>
+              <td class="px-3 py-2 text-right">${fmtEur(r.tfr)}</td>
+              <td class="px-3 py-2 text-right ${r.altro < 0 ? 'text-amber-600 dark:text-amber-400' : ''}">${fmtEur(r.altro)}</td>
+              <td class="px-3 py-2 text-right">${fmtEur(r.spese)}</td>
+              <td class="px-3 py-2 text-right font-semibold">${fmtEur(r.nettoVersatoAnno)}${pendingBadge}</td>
+              <td class="px-3 py-2 text-right">${Number(r.endUnits).toLocaleString('it-IT', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}</td>
+              <td class="px-3 py-2 text-right">€ ${Number(r.endUnitValue || 0).toLocaleString('it-IT', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}</td>
+              <td class="px-3 py-2 text-right font-bold text-gray-900 dark:text-white">${fmtEur(r.endPositionValue)}</td>
+              <td class="px-3 py-2 text-right font-semibold ${gainCls}">${fmtEurSigned(r.cumGain)} (${fmtPct(r.cumReturnPct)})</td>
+            </tr>
+          `;
+        }).join('');
       }
     }
 
@@ -887,6 +1022,12 @@
     document.getElementById('pensionAnnualBtn')?.addEventListener('click', () => {
       if (window.PensionAnnualModal) {
         window.PensionAnnualModal.open({ portfolioId, portfolioName: portfolioData?.name });
+      }
+    });
+
+    document.getElementById('pensionCardUploadPdfBtn')?.addEventListener('click', () => {
+      if (window.PensionAnnualModal) {
+        window.PensionAnnualModal.open({ portfolioId, portfolioName: portfolioData?.name, tab: 'pdf' });
       }
     });
 

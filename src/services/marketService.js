@@ -990,33 +990,44 @@ function applyTxToSimulation(tx, positions, updateCash, updateNetDeposits, lastK
     }
     case 'BUY': {
       if (!ticker || qty <= 0) break;
-      const totalCostEur = specifiedAmount > 0
-        ? specifiedAmount
-        : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price + commission) / fxRate + tax) : ((qty * price) + commission + tax));
-      updateCash(-totalCostEur);
+      const notesStr = String(tx.notes || '');
+      if (notesStr.includes('[FP_REBATE_UNITS]')) {
+        positions[ticker] = (positions[ticker] || 0) + qty;
+        if (lastKnownPrices && price > 0) lastKnownPrices[ticker] = price;
+        break;
+      }
+      if (!notesStr.includes('[FP_SWITCH_IN]')) {
+        const totalCostEur = specifiedAmount > 0
+          ? specifiedAmount
+          : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price + commission) / fxRate + tax) : ((qty * price) + commission + tax));
+        updateCash(-totalCostEur);
+        if (isEquity && updateEquityNetDeposits) {
+          updateEquityNetDeposits(totalCostEur);
+        }
+      }
       positions[ticker] = (positions[ticker] || 0) + qty;
       const effectiveUnitPrice = price > 0 ? price : (qty > 0 && specifiedAmount > 0 ? specifiedAmount / qty : 0.0);
       if (lastKnownPrices && effectiveUnitPrice > 0) {
         lastKnownPrices[ticker] = effectiveUnitPrice;
       }
-      if (isEquity && updateEquityNetDeposits) {
-        updateEquityNetDeposits(totalCostEur);
-      }
       break;
     }
     case 'SELL': {
       if (!ticker || qty <= 0) break;
-      const netProceedsEur = specifiedAmount > 0
-        ? specifiedAmount
-        : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price - commission) / fxRate - tax) : ((qty * price) - commission - tax));
-      updateCash(netProceedsEur);
+      const notesStr = String(tx.notes || '');
+      if (!notesStr.includes('[FP_SWITCH_OUT]')) {
+        const netProceedsEur = specifiedAmount > 0
+          ? specifiedAmount
+          : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price - commission) / fxRate - tax) : ((qty * price) - commission - tax));
+        updateCash(netProceedsEur);
+        if (isEquity && updateEquityNetDeposits) {
+          updateEquityNetDeposits(-netProceedsEur);
+        }
+      }
       positions[ticker] = Math.max(0, (positions[ticker] || 0) - qty);
       const effectiveUnitPrice = price > 0 ? price : (qty > 0 && specifiedAmount > 0 ? specifiedAmount / qty : 0.0);
       if (lastKnownPrices && effectiveUnitPrice > 0) {
         lastKnownPrices[ticker] = effectiveUnitPrice;
-      }
-      if (isEquity && updateEquityNetDeposits) {
-        updateEquityNetDeposits(-netProceedsEur);
       }
       break;
     }

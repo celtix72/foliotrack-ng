@@ -9,7 +9,9 @@
   let modalEl = null;
   let activePortfolioId = null;
   let activePortfolioName = '';
-  let activeTab = 'operations'; // 'initial' | 'operations' | 'annual'
+  let activeTab = 'pdf'; // 'pdf' | 'initial' | 'operations' | 'annual'
+
+  let draftPdfParsed = null;
 
   let draftInitial = [];
   let savedInitial = [];
@@ -72,8 +74,9 @@
           </div>
           <div class="flex items-center space-x-2">
             <div class="inline-flex flex-wrap rounded-full bg-gray-100 dark:bg-white/5 p-0.5 border border-gray-200/80 dark:border-white/10 text-xs">
-              <button type="button" data-pa-tab="initial" class="px-3 py-1 rounded-full font-medium text-gray-600 dark:text-gray-300 transition cursor-pointer">🏁 Posizione Iniziale</button>
-              <button type="button" data-pa-tab="operations" class="px-3 py-1 rounded-full font-semibold bg-emerald-600 text-white transition cursor-pointer">📅 Movimenti Dettagliati</button>
+              <button type="button" data-pa-tab="pdf" class="px-3 py-1 rounded-full font-semibold bg-emerald-600 text-white transition cursor-pointer">📄 Importa PDF</button>
+              <button type="button" data-pa-tab="operations" class="px-3 py-1 rounded-full font-medium text-gray-600 dark:text-gray-300 transition cursor-pointer">📅 Movimenti</button>
+              <button type="button" data-pa-tab="initial" class="px-3 py-1 rounded-full font-medium text-gray-600 dark:text-gray-300 transition cursor-pointer">🏁 Pos. Iniziale</button>
               <button type="button" data-pa-tab="annual" class="px-3 py-1 rounded-full font-medium text-gray-600 dark:text-gray-300 transition cursor-pointer">📊 Fine Anno</button>
             </div>
             <button type="button" id="paCloseBtn" class="p-1.5 text-gray-400 hover:text-gray-700 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-white/5 transition">✕</button>
@@ -83,6 +86,82 @@
         <!-- Scrollable Body -->
         <div class="p-5 overflow-y-auto space-y-5 flex-1">
           <div id="paModalAlert" class="hidden"></div>
+
+          <!-- ==================== TAB PDF: FULL TELEMACO PDF STATEMENT UPLOAD ==================== -->
+          <div id="paTabPdf" class="space-y-4">
+            <div class="p-4 rounded-xl border border-emerald-500/20 bg-emerald-50/40 dark:bg-emerald-950/15 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 class="text-xs font-bold uppercase tracking-wider text-gray-800 dark:text-gray-100">
+                    1. Carica Estratto Contributivo Completo in PDF (Fondo Telemaco)
+                  </h4>
+                  <p class="text-[11px] font-mono text-gray-500 dark:text-gray-400">
+                    Estrae tutti i movimenti (Contributi, Arretrati, Premio Produttività, Spese, Avanzi, Storni, Anticipazioni, Switch/LifeCycle e IN CORSO) senza tasse/plusvalenze fittizie sugli switch.
+                  </p>
+                </div>
+                <button type="button" id="paResetPortfolioBtn" class="btn-pill px-3 py-1.5 border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-mono transition cursor-pointer">
+                  🗑️ Azzera Tutto (Riparti da 0)
+                </button>
+              </div>
+
+              <div class="flex flex-col sm:flex-row sm:items-center gap-3">
+                <input type="file" id="paPdfFileInput" accept=".pdf,application/pdf"
+                  class="block w-full text-xs font-mono text-gray-600 dark:text-gray-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-full file:border-0 file:text-xs file:font-semibold file:bg-emerald-600 file:text-white hover:file:bg-emerald-700 cursor-pointer" />
+                <button type="button" id="paPdfParseBtn" class="btn-pill px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition shadow-sm whitespace-nowrap cursor-pointer">
+                  🔎 Analizza PDF
+                </button>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 text-xs font-mono">
+                <label class="flex items-start space-x-2 p-2.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white/70 dark:bg-black/20 cursor-pointer">
+                  <input type="radio" name="paPdfImportMode" value="append" checked class="mt-0.5 text-emerald-600 focus:ring-emerald-500" />
+                  <div>
+                    <span class="font-bold text-gray-800 dark:text-gray-100 block">Aggiorna / Aggiungi solo nuovi</span>
+                    <span class="text-[10px] text-gray-400">Salta righe già importate e aggiorna eventuali "IN CORSO"</span>
+                  </div>
+                </label>
+                <label class="flex items-start space-x-2 p-2.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white/70 dark:bg-black/20 cursor-pointer">
+                  <input type="radio" name="paPdfImportMode" value="reset" class="mt-0.5 text-rose-600 focus:ring-rose-500" />
+                  <div>
+                    <span class="font-bold text-rose-600 dark:text-rose-400 block">Riparti da 0 con questo PDF</span>
+                    <span class="text-[10px] text-gray-400">Cancella i vecchi dati e ricrea l'intero storico dal PDF</span>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div id="paPdfSummaryBox" class="hidden p-3.5 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50/70 dark:bg-white/[0.02] space-y-2 text-xs font-mono"></div>
+
+            <div id="paPdfPreviewWrap" class="hidden space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200">
+                  Anteprima Righe Estratte (<span id="paPdfPreviewCount">0</span>)
+                </span>
+                <span id="paPdfDedupBadge" class="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold"></span>
+              </div>
+              <div class="overflow-x-auto max-h-64 rounded-xl border border-gray-200 dark:border-white/10">
+                <table class="min-w-full divide-y divide-gray-200 dark:divide-white/5 text-[11px] font-mono">
+                  <thead class="bg-gray-50 dark:bg-white/5 text-gray-500 text-[10px] uppercase sticky top-0">
+                    <tr>
+                      <th class="px-2 py-1.5 text-left">Operazione</th>
+                      <th class="px-2 py-1.5 text-left">Comp.</th>
+                      <th class="px-2 py-1.5 text-left">Val. Quota</th>
+                      <th class="px-2 py-1.5 text-left">Comparto</th>
+                      <th class="px-2 py-1.5 text-right">Ader.</th>
+                      <th class="px-2 py-1.5 text-right">Azienda</th>
+                      <th class="px-2 py-1.5 text-right">TFR</th>
+                      <th class="px-2 py-1.5 text-right">Altro</th>
+                      <th class="px-2 py-1.5 text-right">Spese</th>
+                      <th class="px-2 py-1.5 text-right">Netto</th>
+                      <th class="px-2 py-1.5 text-right">Quote</th>
+                      <th class="px-2 py-1.5 text-right">Val.</th>
+                    </tr>
+                  </thead>
+                  <tbody id="paPdfPreviewTbody" class="divide-y divide-gray-100 dark:divide-white/5"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
 
           <!-- ==================== TAB 0: INITIAL CUMULATIVE POSITION ==================== -->
           <div id="paTabInitial" class="hidden space-y-5">
@@ -323,6 +402,7 @@
   }
 
   function updateTabView() {
+    document.getElementById('paTabPdf')?.classList.toggle('hidden', activeTab !== 'pdf');
     document.getElementById('paTabInitial')?.classList.toggle('hidden', activeTab !== 'initial');
     document.getElementById('paTabOperations')?.classList.toggle('hidden', activeTab !== 'operations');
     document.getElementById('paTabAnnual')?.classList.toggle('hidden', activeTab !== 'annual');
@@ -334,10 +414,82 @@
     });
     const saveBtn = document.getElementById('paSaveBtn');
     if (saveBtn) {
-      if (activeTab === 'initial') saveBtn.textContent = '💾 Salva Posizione Iniziale';
+      if (activeTab === 'pdf') saveBtn.textContent = '💾 Importa & Sincronizza PDF';
+      else if (activeTab === 'initial') saveBtn.textContent = '💾 Salva Posizione Iniziale';
       else if (activeTab === 'operations') saveBtn.textContent = '💾 Salva & Sincronizza Movimenti';
       else saveBtn.textContent = '💾 Salva & Aggiorna Posizioni Annuali';
     }
+  }
+
+  function renderPdfPreview() {
+    const sumBox = document.getElementById('paPdfSummaryBox');
+    const wrap = document.getElementById('paPdfPreviewWrap');
+    const cntEl = document.getElementById('paPdfPreviewCount');
+    const dedupEl = document.getElementById('paPdfDedupBadge');
+    const tbody = document.getElementById('paPdfPreviewTbody');
+    if (!sumBox || !wrap || !tbody) return;
+
+    if (!draftPdfParsed || !Array.isArray(draftPdfParsed.operations) || draftPdfParsed.operations.length === 0) {
+      sumBox.classList.add('hidden');
+      wrap.classList.add('hidden');
+      return;
+    }
+
+    const ops = draftPdfParsed.operations;
+    const meta = draftPdfParsed.statementMeta || {};
+    const dedup = draftPdfParsed.dedup || {};
+    const tots = meta.pdfTotals || {};
+
+    sumBox.classList.remove('hidden');
+    sumBox.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="font-bold text-gray-900 dark:text-white">
+          Anni estratti: ${(draftPdfParsed.years || [])[0] || '-'} – ${(draftPdfParsed.years || []).slice(-1)[0] || '-'} (${ops.length} righe)
+        </span>
+        ${meta.reportedPositionValue ? `<span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold">Valore Posizione PDF: ${fmtEur(meta.reportedPositionValue)}${meta.reportedNavDate ? ' al ' + escapeHtml(meta.reportedNavDate) : ''}</span>` : ''}
+      </div>
+      ${tots.netto !== undefined ? `
+        <div class="grid grid-cols-3 sm:grid-cols-6 gap-2 pt-1 text-[11px]">
+          <div><span class="text-gray-400 block">Aderente</span><strong>${fmtEur(tots.aderente)}</strong></div>
+          <div><span class="text-gray-400 block">Azienda</span><strong>${fmtEur(tots.azienda)}</strong></div>
+          <div><span class="text-gray-400 block">TFR</span><strong>${fmtEur(tots.tfr)}</strong></div>
+          <div><span class="text-gray-400 block">Altro/Ant.</span><strong>${fmtEur(tots.altro)}</strong></div>
+          <div><span class="text-gray-400 block">Spese</span><strong>${fmtEur(tots.spese)}</strong></div>
+          <div><span class="text-gray-400 block">Netto PDF</span><strong class="text-emerald-600 dark:text-emerald-400">${fmtEur(tots.netto)}</strong></div>
+        </div>
+      ` : ''}
+    `;
+
+    wrap.classList.remove('hidden');
+    if (cntEl) cntEl.textContent = String(ops.length);
+    if (dedupEl) {
+      dedupEl.textContent = `Nuovi: ${dedup.newCount ?? ops.length} • Aggiornati: ${dedup.upgradeCount ?? 0} • Già presenti: ${dedup.duplicateCount ?? 0}`;
+    }
+
+    const previewSlice = [...ops].reverse().slice(0, 60);
+    tbody.innerHTML = previewSlice.map(op => {
+      const sign = op.actionType === 'SELL' ? -1 : 1;
+      const isSw = ['SO', 'SIA+'].includes(op.opType) || /switch|lifecycle/i.test(op.opLabel || '');
+      const rowCls = op.isPending
+        ? 'bg-amber-50/50 dark:bg-amber-950/20'
+        : (isSw ? 'bg-blue-50/40 dark:bg-blue-950/15' : '');
+      return `
+        <tr class="${rowCls}">
+          <td class="px-2 py-1 whitespace-nowrap font-semibold">${escapeHtml(op.opLabel || op.opType)}</td>
+          <td class="px-2 py-1 whitespace-nowrap">${escapeHtml(op.opDate)}</td>
+          <td class="px-2 py-1 whitespace-nowrap">${op.isPending ? '<span class="text-amber-600 font-bold">IN CORSO</span>' : escapeHtml(op.valDate)}</td>
+          <td class="px-2 py-1 whitespace-nowrap">${escapeHtml(op.compartment)}</td>
+          <td class="px-2 py-1 text-right">${fmtEur(op.contrLav)}</td>
+          <td class="px-2 py-1 text-right">${fmtEur(op.contrDatLav)}</td>
+          <td class="px-2 py-1 text-right">${fmtEur(op.tfr)}</td>
+          <td class="px-2 py-1 text-right">${fmtEur(op.altro)}</td>
+          <td class="px-2 py-1 text-right">${fmtEur(op.spese)}</td>
+          <td class="px-2 py-1 text-right font-bold ${sign < 0 ? 'text-rose-600' : 'text-emerald-600'}">${fmtEur(sign * op.investedAmount)}</td>
+          <td class="px-2 py-1 text-right">${(sign * op.units).toLocaleString('it-IT', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}</td>
+          <td class="px-2 py-1 text-right">${Number(op.unitValue || 0).toLocaleString('it-IT', { minimumFractionDigits: 3, maximumFractionDigits: 3 })}</td>
+        </tr>
+      `;
+    }).join('');
   }
 
   // ==================== INITIAL POSITION RENDERING ====================
@@ -733,13 +885,92 @@
     }
   }
 
+  async function handleParsePdf() {
+    hideAlert();
+    const fileInput = document.getElementById('paPdfFileInput');
+    const file = fileInput?.files?.[0];
+    if (!file) {
+      showAlert('Seleziona prima il file PDF dell\'estratto contributivo.', true);
+      return;
+    }
+
+    const parseBtn = document.getElementById('paPdfParseBtn');
+    if (parseBtn) parseBtn.disabled = true;
+
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-pdf/parse`, {
+        method: 'POST',
+        body: formData
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Impossibile leggere il PDF.');
+
+      draftPdfParsed = data.parsed;
+      renderPdfPreview();
+      const warns = data.parsed?.warnings || [];
+      if (warns.length > 0) {
+        showAlert(`Estratte ${data.parsed.operations.length} operazioni dal PDF. Avvisi: ${warns.join(' ')}`);
+      } else {
+        showAlert(`Estratte ${data.parsed.operations.length} operazioni dal PDF. Controlla l'anteprima e clicca "Importa & Sincronizza PDF".`);
+      }
+    } catch (err) {
+      showAlert(err.message, true);
+    } finally {
+      if (parseBtn) parseBtn.disabled = false;
+    }
+  }
+
+  async function handleResetPensionPortfolio() {
+    if (!confirm(`Vuoi davvero azzerare completamente tutti i dati e i movimenti di "${activePortfolioName}" per ripartire da 0?`)) return;
+    hideAlert();
+    try {
+      const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-reset`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Errore azzeramento portafoglio.');
+      draftPdfParsed = null;
+      renderPdfPreview();
+      applyServerState(data);
+      showAlert(data.message || 'Portafoglio azzerato.');
+      document.dispatchEvent(new CustomEvent('transactionsImported', { detail: data }));
+      if (typeof window.loadPortfolioDetail === 'function') await window.loadPortfolioDetail();
+    } catch (err) {
+      showAlert(err.message, true);
+    }
+  }
+
   async function handleSave() {
     hideAlert();
     const btn = document.getElementById('paSaveBtn');
     if (btn) btn.disabled = true;
 
     try {
-      if (activeTab === 'initial') {
+      if (activeTab === 'pdf') {
+        if (!draftPdfParsed || !Array.isArray(draftPdfParsed.operations) || draftPdfParsed.operations.length === 0) {
+          throw new Error('Carica e analizza prima un file PDF.');
+        }
+        const mode = document.querySelector('input[name="paPdfImportMode"]:checked')?.value || 'append';
+        const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-pdf/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            operations: draftPdfParsed.operations,
+            statementMeta: draftPdfParsed.statementMeta || null,
+            mode
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Errore durante importazione PDF.');
+
+        draftPdfParsed = null;
+        const fi = document.getElementById('paPdfFileInput');
+        if (fi) fi.value = '';
+        renderPdfPreview();
+        applyServerState(data);
+        showAlert(data.message || 'PDF importato e portafoglio sincronizzato.');
+        document.dispatchEvent(new CustomEvent('transactionsImported', { detail: data }));
+      } else if (activeTab === 'initial') {
         if (!draftInitial.length) {
           throw new Error('Nessuna posizione iniziale da salvare. Analizza i dati o aggiungi una riga.');
         }
@@ -858,6 +1089,8 @@
     document.getElementById('paCloseBtn')?.addEventListener('click', close);
     document.getElementById('paCancelBtn')?.addEventListener('click', close);
     document.getElementById('paSaveBtn')?.addEventListener('click', handleSave);
+    document.getElementById('paPdfParseBtn')?.addEventListener('click', handleParsePdf);
+    document.getElementById('paResetPortfolioBtn')?.addEventListener('click', handleResetPensionPortfolio);
 
     document.querySelectorAll('[data-pa-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1086,7 +1319,7 @@
   async function open(options = {}) {
     activePortfolioId = parseInt(options.portfolioId, 10);
     activePortfolioName = options.portfolioName || `Portafoglio #${activePortfolioId}`;
-    activeTab = (options.tab === 'annual' || options.tab === 'initial') ? options.tab : 'operations';
+    activeTab = (options.tab === 'annual' || options.tab === 'initial' || options.tab === 'operations') ? options.tab : 'pdf';
 
     if (!modalEl) {
       modalEl = createModalHtml();
@@ -1096,9 +1329,11 @@
     hideAlert();
     const badge = document.getElementById('paPortfolioBadge');
     if (badge) badge.textContent = activePortfolioName;
+    draftPdfParsed = null;
     draftInitial = [];
     draftEntries = [];
     draftOperations = [];
+    renderPdfPreview();
     renderInitDraftTable();
     renderDraftTable();
     renderOpsDraftTable();

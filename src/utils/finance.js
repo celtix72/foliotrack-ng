@@ -251,6 +251,8 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
 
   // Track realized closed/partial positions from SELL operations
   const realizedPositions = [];
+  let pendingSwitchCostEur = 0.0;
+  let pendingSwitchCostNative = 0.0;
 
   // Map to track active positions by assetTicker:
   // For WAC: { quantity, totalCost, pmc }
@@ -276,6 +278,7 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
 
   for (const tx of sortedTx) {
     const type = (tx.type || '').toUpperCase();
+    const notesStr = String(tx.notes || '');
     const ticker = tx.assetTicker ? tx.assetTicker.toUpperCase().trim() : null;
     const qty = Number(tx.quantity) || 0.0;
     const price = Number(tx.price) || 0.0;
@@ -316,12 +319,10 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
 
       case 'BUY': {
         if (!ticker || qty <= 0) break;
+        const isSwitchIn = notesStr.includes('[FP_SWITCH_IN]');
+        const isRebateUnits = notesStr.includes('[FP_REBATE_UNITS]');
         const assetCurr = (assetsMap[ticker]?.currency || portfolioCurrency || 'EUR').toUpperCase();
         const isSameCurrency = assetCurr === (portfolioCurrency || 'EUR').toUpperCase();
-        const totalCostEur = specifiedAmount > 0
-          ? specifiedAmount
-          : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price + commission) / fxRate + tax) : ((qty * price) + commission + tax));
-        currentCash -= totalCostEur;
 
         if (!positions[ticker]) {
           positions[ticker] = {
@@ -339,12 +340,44 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         }
 
         const pos = positions[ticker];
+        if (isRebateUnits) {
+          // Distribuzione avanzo in quote: bonus units increase quantity without cash outlay, dividend, or extra cost basis
+          const rebateAmt = specifiedAmount > 0 ? specifiedAmount : Number((qty * price).toFixed(2));
+          if (rebateAmt > 0) totalFees -= rebateAmt;
+          const txDateStr = String(tx.date || '').substring(0, 10);
+          pos.lots.push({
+            date: txDateStr,
+            quantity: qty,
+            priceNative: price,
+            costPerUnitNative: 0.0,
+            costPerUnit: 0.0
+          });
+          pos.quantity += qty;
+          pos.pmc = pos.quantity > 0 ? pos.totalCost / pos.quantity : 0.0;
+          pos.pmcNative = pos.quantity > 0 ? pos.totalCostNative / pos.quantity : 0.0;
+          break;
+        }
+
+        let totalCostEur;
         let totalCostNative;
-        if (isSameCurrency) {
-          totalCostNative = totalCostEur;
+        if (isSwitchIn) {
+          totalCostEur = pendingSwitchCostEur > 0
+            ? pendingSwitchCostEur
+            : (specifiedAmount > 0 ? specifiedAmount : (qty * price));
+          totalCostNative = pendingSwitchCostNative > 0 ? pendingSwitchCostNative : totalCostEur;
+          pendingSwitchCostEur = 0.0;
+          pendingSwitchCostNative = 0.0;
         } else {
-          const commNative = resolveNativeCommission('BUY', qty, price, commission, tax, fxRate, specifiedAmount);
-          totalCostNative = (qty * price + commNative);
+          totalCostEur = specifiedAmount > 0
+            ? specifiedAmount
+            : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price + commission) / fxRate + tax) : ((qty * price) + commission + tax));
+          currentCash -= totalCostEur;
+          if (isSameCurrency) {
+            totalCostNative = totalCostEur;
+          } else {
+            const commNative = resolveNativeCommission('BUY', qty, price, commission, tax, fxRate, specifiedAmount);
+            totalCostNative = (qty * price + commNative);
+          }
         }
         const newTotalCostNative = (pos.quantity * pos.pmcNative) + totalCostNative;
 
@@ -377,10 +410,16 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
 
       case 'SELL': {
         if (!ticker || qty <= 0) break;
+        const isSwitchOut = notesStr.includes('[FP_SWITCH_OUT]');
+        const isFeeUnits = notesStr.includes('[FP_FEE_UNITS]');
+        const isStorno = notesStr.includes('[FP_STORNO]');
+        const isAnticipazione = notesStr.includes('[FP_ANTICIPAZIONE]');
         const netProceedsEur = specifiedAmount > 0
           ? specifiedAmount
           : (fxRate !== 1.0 && fxRate > 0 ? ((qty * price - commission) / fxRate - tax) : ((qty * price) - commission - tax));
-        currentCash += netProceedsEur;
+        if (!isSwitchOut) {
+          currentCash += netProceedsEur;
+        }
 
         if (!positions[ticker]) {
           positions[ticker] = {
@@ -398,7 +437,43 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         }
 
         const pos = positions[ticker];
+
+        if (isFeeUnits || isStorno) {
+          // Pension unit fee deduction or employer reversal: adjust units (and cost for storno) without realized trading gain/loss
+          const oldQty = pos.quantity;
+          pos.quantity = Math.max(0.0, pos.quantity - qty);
+          if (isStorno) {
+            pos.totalCost = Math.max(0.0, pos.totalCost - netProceedsEur);
+            pos.totalCostNative = Math.max(0.0, pos.totalCostNative - netProceedsEur);
+          }
+          if (pos.quantity <= 1e-9) {
+            pos.quantity = 0.0;
+            pos.pmc = 0.0;
+            pos.totalCost = 0.0;
+            pos.pmcNative = 0.0;
+            pos.totalCostNative = 0.0;
+            pos.lots = [];
+          } else {
+            pos.pmc = pos.totalCost / pos.quantity;
+            pos.pmcNative = pos.totalCostNative / pos.quantity;
+            if (pos.lots && oldQty > 0) {
+              const qtyScale = pos.quantity / oldQty;
+              const costScale = isStorno && pos.totalCost > 0 ? qtyScale : (1 / qtyScale);
+              for (const lot of pos.lots) {
+                lot.quantity *= qtyScale;
+                if (!isStorno) {
+                  lot.costPerUnit *= costScale;
+                  lot.costPerUnitNative *= costScale;
+                }
+              }
+              pos.lots = pos.lots.filter(l => l.quantity > 1e-9);
+            }
+          }
+          break;
+        }
+
         let costBasisOfSold = 0.0;
+        let costBasisSoldNative = 0.0;
         const pmcAtSell = pos.pmc;
         const pmcNativeAtSell = pos.pmcNative;
 
@@ -408,6 +483,7 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
             const lot = pos.lots[0];
             const take = Math.min(remainingToSell, lot.quantity);
             costBasisOfSold += take * lot.costPerUnit;
+            costBasisSoldNative += take * (lot.costPerUnitNative !== undefined ? lot.costPerUnitNative : lot.priceNative || 0);
             lot.quantity -= take;
             remainingToSell -= take;
 
@@ -433,6 +509,7 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
         } else {
           // Standard WAC
           costBasisOfSold = qty * pos.pmc;
+          costBasisSoldNative = qty * pmcNativeAtSell;
           const oldQty = pos.quantity;
           pos.quantity = Math.max(0.0, pos.quantity - qty);
           if (pos.quantity <= 1e-9) {
@@ -455,6 +532,13 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
           }
         }
 
+        if (isSwitchOut) {
+          // Compartment switch: tax-free internal rollover of historical cost basis, zero realized P&L
+          pendingSwitchCostEur += costBasisOfSold;
+          pendingSwitchCostNative += costBasisSoldNative;
+          break;
+        }
+
         const pnl = netProceedsEur - costBasisOfSold;
         const assetCurrSell = (assetsMap[ticker]?.currency || portfolioCurrency || 'EUR').toUpperCase();
         let netProceedsNative;
@@ -464,10 +548,14 @@ function calculateHoldingsAndMetrics(transactions = [], assetsMap = {}, initialC
           const commNativeSell = resolveNativeCommission('SELL', qty, price, commission, tax, fxRate, specifiedAmount);
           netProceedsNative = (qty * price - commNativeSell);
         }
-        const costBasisSoldNative = qty * pmcNativeAtSell;
         pos.realizedPnl = (pos.realizedPnl || 0.0) + pnl;
         pos.realizedPnlNative = (pos.realizedPnlNative || 0.0) + (netProceedsNative - costBasisSoldNative);
         realizedPnl += pnl;
+
+        if (isAnticipazione) {
+          // Pension early withdrawal: accounted in totalGain / netDeposits without listing as an equity trade
+          break;
+        }
 
         const isTotalClose = pos.quantity <= 1e-9;
         const pnlPct = costBasisOfSold > 0 ? (pnl / costBasisOfSold) * 100.0 : 0.0;
