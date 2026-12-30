@@ -2719,6 +2719,297 @@ function deletePensionInitialPosition(dbInstance, portfolioId, posIdOrAll) {
   return getPensionInitialPositions(dbInstance, portfolioId);
 }
 
+/**
+ * Extracts historical annual contribution baseline (ordinary vs voluntary/una-tantum)
+ * plus current composed tax state for the Pension Projection Simulator.
+ */
+function analyzePensionContributionBaseline(dbInstance, portfolioId) {
+  const portfolio = dbInstance.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!portfolio) return null;
+
+  const ops = getPensionOperations(dbInstance, portfolioId);
+  const kpis = buildPensionYearlyKpis(dbInstance, portfolioId);
+  const summary = kpis?.summary || {};
+  const composed = kpis?.taxation?.isComposed
+    ? kpis.taxation
+    : calculatePensionComposedTaxation(dbInstance, portfolio, { totalValue: Number(summary.valoreComplessivo || portfolio.totalValue || 0) });
+
+  const byYear = new Map();
+  for (const op of ops) {
+    if (isSwitchOutOp(op) || isSwitchInOp(op)) continue;
+    const yr = Number(op.year);
+    if (!Number.isInteger(yr)) continue;
+    if (!byYear.has(yr)) {
+      byYear.set(yr, {
+        year: yr,
+        ordinaryAderente: 0,
+        ordinaryAzienda: 0,
+        ordinaryTfr: 0,
+        ordinarySpese: 0,
+        voluntaryNet: 0,
+        anticipazioniAltro: 0
+      });
+    }
+    const b = byYear.get(yr);
+    const code = String(op.opType || '').toUpperCase();
+    const isVoluntary = code === 'CU' || code === 'CV' || /una\s*tantum|volontari/i.test(op.opLabel || '');
+    if (isFeeUnitsOp(op)) {
+      b.ordinarySpese += Number(op.spese) > 0 ? Number(op.spese) : (Number(op.investedAmount) || 0);
+    } else if (isFeeRebateOp(op)) {
+      b.ordinarySpese += Number(op.spese) || 0;
+    } else if (isVoluntary) {
+      b.voluntaryNet += (Number(op.contrLav) || 0) + (Number(op.contrDatLav) || 0) + (Number(op.tfr) || 0) - (Number(op.spese) || 0);
+    } else if (isAnticipazioneOp(op) || isStornoOp(op)) {
+      b.anticipazioniAltro += Number(op.altro) || 0;
+    } else {
+      b.ordinaryAderente += Number(op.contrLav) || 0;
+      b.ordinaryAzienda += Number(op.contrDatLav) || 0;
+      b.ordinaryTfr += Number(op.tfr) || 0;
+      b.ordinarySpese += Number(op.spese) || 0;
+    }
+  }
+
+  const yearlyBreakdown = [...byYear.values()]
+    .sort((a, b) => a.year - b.year)
+    .map(b => {
+      const ordinaryNet = Number((b.ordinaryAderente + b.ordinaryAzienda + b.ordinaryTfr - b.ordinarySpese).toFixed(2));
+      const ordinaryDeductible = Number(Math.max(0, b.ordinaryAderente + b.ordinaryAzienda).toFixed(2));
+      const voluntaryNet = Number(Math.max(0, b.voluntaryNet).toFixed(2));
+      return {
+        year: b.year,
+        ordinaryAderente: Number(b.ordinaryAderente.toFixed(2)),
+        ordinaryAzienda: Number(b.ordinaryAzienda.toFixed(2)),
+        ordinaryTfr: Number(b.ordinaryTfr.toFixed(2)),
+        ordinarySpese: Number(b.ordinarySpese.toFixed(2)),
+        ordinaryNet,
+        ordinaryDeductible,
+        voluntaryNet,
+        totalContributionNet: Number((ordinaryNet + voluntaryNet).toFixed(2))
+      };
+    });
+
+  const avgLast = (n) => {
+    const slice = yearlyBreakdown.slice(-n);
+    if (slice.length === 0) return { years: [], count: 0, ordinaryNet: 0, ordinaryDeductible: 0, voluntaryNet: 0, totalNet: 0 };
+    const sumOrd = slice.reduce((s, r) => s + r.ordinaryNet, 0);
+    const sumDed = slice.reduce((s, r) => s + r.ordinaryDeductible, 0);
+    const sumVol = slice.reduce((s, r) => s + r.voluntaryNet, 0);
+    return {
+      years: slice.map(r => r.year),
+      count: slice.length,
+      ordinaryNet: Number((sumOrd / slice.length).toFixed(2)),
+      ordinaryDeductible: Number((sumDed / slice.length).toFixed(2)),
+      voluntaryNet: Number((sumVol / slice.length).toFixed(2)),
+      totalNet: Number(((sumOrd + sumVol) / slice.length).toFixed(2))
+    };
+  };
+
+  const volActiveRows = yearlyBreakdown.filter(r => r.voluntaryNet > 0);
+  const avgVoluntaryActive = volActiveRows.length > 0
+    ? Number((volActiveRows.reduce((s, r) => s + r.voluntaryNet, 0) / volActiveRows.length).toFixed(2))
+    : 0;
+
+  // Estimate geometric annual return over recent years from NAV progression if available
+  const yRows = kpis?.yearly || [];
+  let estReturnPct = 4.0;
+  if (yRows.length >= 2) {
+    const recent = yRows.slice(-Math.min(10, yRows.length));
+    const rates = [];
+    for (let i = 1; i < recent.length; i++) {
+      const prevVal = Number(recent[i - 1].endPositionValue) || 0;
+      const curGain = Number(recent[i].yearGain) || 0;
+      const curFlow = (Number(recent[i].nettoVersatoAnno) || 0) - (Number(recent[i].inCorsoAnno) || 0);
+      const base = prevVal + curFlow * 0.5;
+      if (base > 100) {
+        const yrRate = (curGain / base) * 100;
+        if (yrRate > -25 && yrRate < 35) rates.push(yrRate);
+      }
+    }
+    if (rates.length > 0) {
+      const mean = rates.reduce((a, b) => a + b, 0) / rates.length;
+      estReturnPct = Number(Math.max(1.5, Math.min(8.5, mean)).toFixed(2));
+    }
+  }
+
+  const currentGrossValue = Number((summary.valoreComplessivo ?? portfolio.totalValue ?? 0).toFixed(2));
+  const currentYear = yRows.length > 0 ? Math.max(new Date().getFullYear(), yRows[yRows.length - 1].year) : new Date().getFullYear();
+
+  return {
+    portfolioId: portfolio.id,
+    portfolioName: portfolio.name,
+    currency: portfolio.currency || 'EUR',
+    currentYear,
+    currentGrossValue,
+    currentQuoteValue: Number((summary.valorePosizioneQuote || currentGrossValue).toFixed(2)),
+    currentInCorso: Number((summary.inCorso || 0).toFixed(2)),
+    pre2007Capital: composed?.isComposed ? Number(composed.pre2007.taxableCapital.toFixed(2)) : 0,
+    post2007Capital: composed?.isComposed
+      ? Number(composed.post2007.taxableCapital.toFixed(2))
+      : Number(Math.max(0, summary.nettoTotale || currentGrossValue).toFixed(2)),
+    alreadyTaxedYields: composed?.isComposed
+      ? Number(composed.alreadyTaxedYields.toFixed(2))
+      : Number(Math.max(0, summary.rendimentoNetto || 0).toFixed(2)),
+    enrollmentYear: composed?.isComposed
+      ? composed.enrollmentYear
+      : (portfolio.pensionEnrollmentYear || (yearlyBreakdown[0]?.year || currentYear)),
+    pre2007RatePct: composed?.isComposed
+      ? composed.pre2007.ratePct
+      : (portfolio.pensionIrpefRate ?? 25.0),
+    post2007RatePct: composed?.isComposed
+      ? composed.post2007.ratePct
+      : (portfolio.taxRate ?? 15.0),
+    estimatedHistoricalReturnPct: estReturnPct,
+    yearlyHistory: yearlyBreakdown.slice(-10),
+    presets: {
+      last1Y: avgLast(1),
+      avg2Y: avgLast(2),
+      avg3Y: avgLast(3),
+      avg5Y: avgLast(5),
+      avgVoluntaryActive
+    }
+  };
+}
+
+/**
+ * Simulates year-by-year pension fund growth comparing Ordinary-only contributions vs Ordinary + Voluntary,
+ * applying two-tier Italian pension fund taxation (Pre-2007 IRPEF separata + Post-2007 15%->9% on net contributed capital).
+ */
+function simulatePensionProjection(params = {}) {
+  const startYear = parseInt(params.startYear, 10) || new Date().getFullYear();
+  const horizonYears = Math.max(1, Math.min(45, parseInt(params.horizonYears, 10) || 10));
+  const enrollmentYear = Math.max(1970, Math.min(2100, parseInt(params.enrollmentYear, 10) || startYear));
+
+  const currentGross = Math.max(0, Number(params.currentGrossValue) || 0);
+  const pre2007Cap = Math.max(0, Number(params.pre2007Capital) || 0);
+  const post2007CapInit = Math.max(0, Number(params.post2007Capital) || 0);
+  const preRatePct = Math.max(0, Math.min(60, Number(params.pre2007RatePct ?? 25.0)));
+
+  const annualOrdinary = Math.max(0, Number(params.annualOrdinary) || 0);
+  const annualVoluntary = Math.max(0, Number(params.annualVoluntary) || 0);
+  const annualOrdinaryDeductible = params.annualOrdinaryDeductible !== undefined && params.annualOrdinaryDeductible !== null
+    ? Math.max(0, Number(params.annualOrdinaryDeductible) || 0)
+    : Number((annualOrdinary * 0.85).toFixed(2));
+
+  const rPct = Math.max(-5, Math.min(20, Number(params.expectedReturnPct ?? 4.0)));
+  const r = rPct / 100.0;
+  const marginalIrpefPct = Math.max(0, Math.min(50, Number(params.marginalIrpefPct ?? 35.0)));
+  const deductionCapEur = Math.max(0, Number(params.deductionCapEur ?? 5164.57));
+
+  const computePostRate = (yr) => {
+    const yrsIn = Math.max(0, yr - enrollmentYear);
+    return Math.max(9.0, Math.min(15.0, Number((15.0 - Math.max(0, yrsIn - 15) * 0.30).toFixed(2))));
+  };
+
+  const preTaxFixed = Number((pre2007Cap * (preRatePct / 100.0)).toFixed(2));
+  const evalScenarioState = (yr, grossVal, postCapVal) => {
+    const postRatePct = computePostRate(yr);
+    const postTax = Number((postCapVal * (postRatePct / 100.0)).toFixed(2));
+    const totalTax = Number((preTaxFixed + postTax).toFixed(2));
+    const netVal = Number(Math.max(0, grossVal - totalTax).toFixed(2));
+    const yieldsExempt = Number(Math.max(0, grossVal - pre2007Cap - postCapVal).toFixed(2));
+    return {
+      gross: Number(grossVal.toFixed(2)),
+      post2007Cap: Number(postCapVal.toFixed(2)),
+      post2007RatePct: postRatePct,
+      estimatedTax: totalTax,
+      net: netVal,
+      alreadyTaxedYields: yieldsExempt
+    };
+  };
+
+  const roomForVoluntary = Math.max(0, deductionCapEur - annualOrdinaryDeductible);
+  const deductibleVolPerYear = Math.min(annualVoluntary, roomForVoluntary);
+  const annualIrpefSavingVol = Number((deductibleVolPerYear * (marginalIrpefPct / 100.0)).toFixed(2));
+
+  let grossNoVol = currentGross;
+  let postNoVol = post2007CapInit;
+  let grossWithVol = currentGross;
+  let postWithVol = post2007CapInit;
+
+  const schedule = [{
+    year: startYear,
+    step: 0,
+    seniorityYears: Math.max(0, startYear - enrollmentYear),
+    post2007RatePct: computePostRate(startYear),
+    withoutVoluntary: evalScenarioState(startYear, grossNoVol, postNoVol),
+    withVoluntary: evalScenarioState(startYear, grossWithVol, postWithVol),
+    cumVoluntaryContributed: 0,
+    cumIrpefSavingVoluntary: 0,
+    deltaGross: 0,
+    deltaNet: 0
+  }];
+
+  for (let i = 1; i <= horizonYears; i++) {
+    const yr = startYear + i;
+    grossNoVol = (grossNoVol * (1 + r)) + annualOrdinary;
+    postNoVol += annualOrdinary;
+
+    grossWithVol = (grossWithVol * (1 + r)) + annualOrdinary + annualVoluntary;
+    postWithVol += annualOrdinary + annualVoluntary;
+
+    const noVolState = evalScenarioState(yr, grossNoVol, postNoVol);
+    const withVolState = evalScenarioState(yr, grossWithVol, postWithVol);
+    const cumVol = Number((annualVoluntary * i).toFixed(2));
+    const cumIrpefSave = Number((annualIrpefSavingVol * i).toFixed(2));
+
+    schedule.push({
+      year: yr,
+      step: i,
+      seniorityYears: Math.max(0, yr - enrollmentYear),
+      post2007RatePct: noVolState.post2007RatePct,
+      withoutVoluntary: noVolState,
+      withVoluntary: withVolState,
+      cumVoluntaryContributed: cumVol,
+      cumIrpefSavingVoluntary: cumIrpefSave,
+      deltaGross: Number((withVolState.gross - noVolState.gross).toFixed(2)),
+      deltaNet: Number((withVolState.net - noVolState.net).toFixed(2))
+    });
+  }
+
+  const finalRow = schedule[schedule.length - 1];
+  const cumVolContributed = finalRow.cumVoluntaryContributed;
+  const cumIrpefSaving = finalRow.cumIrpefSavingVoluntary;
+  const netOutOfPocket = Number(Math.max(0, cumVolContributed - cumIrpefSaving).toFixed(2));
+  const deltaNet = finalRow.deltaNet;
+  const deltaGross = finalRow.deltaGross;
+
+  return {
+    inputs: {
+      startYear,
+      targetYear: startYear + horizonYears,
+      horizonYears,
+      enrollmentYear,
+      currentGross: Number(currentGross.toFixed(2)),
+      pre2007Capital: Number(pre2007Cap.toFixed(2)),
+      post2007Capital: Number(post2007CapInit.toFixed(2)),
+      pre2007RatePct: preRatePct,
+      annualOrdinary: Number(annualOrdinary.toFixed(2)),
+      annualVoluntary: Number(annualVoluntary.toFixed(2)),
+      annualOrdinaryDeductible: Number(annualOrdinaryDeductible.toFixed(2)),
+      expectedReturnPct: rPct,
+      marginalIrpefPct,
+      deductionCapEur
+    },
+    schedule,
+    summary: {
+      baseYear: startYear,
+      targetYear: startYear + horizonYears,
+      targetPost2007RatePct: finalRow.post2007RatePct,
+      withoutVoluntary: finalRow.withoutVoluntary,
+      withVoluntary: finalRow.withVoluntary,
+      deltaGross,
+      deltaNet,
+      deltaContributions: cumVolContributed,
+      deltaTax: Number((finalRow.withVoluntary.estimatedTax - finalRow.withoutVoluntary.estimatedTax).toFixed(2)),
+      extraYieldsGenerated: Number((deltaGross - cumVolContributed).toFixed(2)),
+      annualIrpefSavingVoluntary: annualIrpefSavingVol,
+      cumIrpefSavingVoluntary: cumIrpefSaving,
+      netOutOfPocketVoluntary: netOutOfPocket,
+      netAdvantageVsPocketPct: netOutOfPocket > 0 ? Number((((deltaNet - netOutOfPocket) / netOutOfPocket) * 100).toFixed(1)) : 0
+    }
+  };
+}
+
 function healOutdatedPensionSwitchPortfolios(dbInstance, recalculatePortfolioFn = null) {
   if (!dbInstance) return [];
   const rows = dbInstance.prepare(`
@@ -2781,6 +3072,8 @@ module.exports = {
   importPensionOperations,
   buildPensionYearlyKpis,
   calculatePensionComposedTaxation,
+  analyzePensionContributionBaseline,
+  simulatePensionProjection,
   syncPensionAnnualTransactions,
   upsertAndSyncPensionAnnualSnapshots,
   deletePensionAnnualYear,

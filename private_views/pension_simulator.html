@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="it" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Simulatore Proiezione Fondo Pensione | FolioTrack</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23357941'><path d='M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5'/></svg>">
+  <script src="/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Roboto:wght@400;500;700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/dist/style.css">
+</head>
+<body class="signature-bg h-full flex overflow-hidden text-gray-900 dark:text-gray-100 transition-colors duration-200">
+
+  <!-- SIDEBAR_PARTIAL -->
+
+  <div class="flex-1 flex flex-col min-w-0 overflow-y-auto">
+    <div id="live-ticker-container" class="no-print"></div>
+
+    <header class="px-8 pt-6 pb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 max-w-7xl mx-auto w-full">
+      <div>
+        <div class="flex items-center space-x-2.5">
+          <h1 class="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">🛡️ Simulatore Proiezione Fondo Pensione</h1>
+          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-teal-500/10 text-teal-700 dark:text-teal-300 border border-teal-500/20">
+            Con / Senza Volontario • Regime Misto
+          </span>
+        </div>
+        <p class="text-xs font-mono text-gray-500 dark:text-gray-400 mt-1">
+          Analizza il montante futuro lordo e netto mantenendo i versamenti degli ultimi anni con o senza contributo volontario (fino a 5.164,57€ deducibili)
+        </p>
+      </div>
+      <div class="flex items-center space-x-2">
+        <select id="psPortfolioSelect" class="px-3.5 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-[#141416] text-xs font-mono font-semibold focus:outline-none focus:ring-2 focus:ring-teal-500"></select>
+        <a id="psOpenPortfolioLink" href="/portfolios" class="btn-pill px-3.5 py-2 border border-gray-300 dark:border-white/10 text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 transition">
+          💼 Vai al Fondo
+        </a>
+        <a href="/tools" class="btn-pill px-3.5 py-2 border border-gray-300 dark:border-white/10 text-xs font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 transition">
+          🧰 Strumenti
+        </a>
+      </div>
+    </header>
+
+    <main class="flex-1 px-8 pb-16 max-w-7xl mx-auto w-full space-y-5">
+      <div id="psAlertBox" class="hidden"></div>
+
+      <!-- Current Real Portfolio Baseline Strip -->
+      <section class="signature-card p-5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-4 text-xs font-mono">
+        <div>
+          <span class="text-gray-400 text-[10px] uppercase block">Montante Attuale</span>
+          <strong id="psBaseGross" class="text-base font-bold text-gray-900 dark:text-white">€ 0</strong>
+          <span id="psBaseSub" class="text-[10px] text-gray-400 block">Anno base -</span>
+        </div>
+        <div>
+          <span class="text-gray-400 text-[10px] uppercase block">Cap. Post-2007</span>
+          <strong id="psBasePostCap" class="text-sm font-bold text-gray-900 dark:text-white">€ 0</strong>
+          <span id="psBasePostRate" class="text-[10px] text-teal-600 dark:text-teal-400 block">Aliq. -</span>
+        </div>
+        <div>
+          <span class="text-gray-400 text-[10px] uppercase block">Cap. Ante-2007</span>
+          <strong id="psBasePreCap" class="text-sm font-bold text-gray-900 dark:text-white">€ 0</strong>
+          <span id="psBasePreRate" class="text-[10px] text-amber-600 dark:text-amber-400 block">IRPEF -</span>
+        </div>
+        <div>
+          <span class="text-gray-400 text-[10px] uppercase block">Rendimenti Esenti</span>
+          <strong id="psBaseYields" class="text-sm font-bold text-emerald-600 dark:text-emerald-400">€ 0</strong>
+          <span class="text-[10px] text-gray-400 block">Già tassati alla fonte</span>
+        </div>
+        <div>
+          <span class="text-gray-400 text-[10px] uppercase block">Media Ordinario (3A)</span>
+          <strong id="psHistOrd" class="text-sm font-bold text-gray-900 dark:text-white">€ 0/anno</strong>
+          <span class="text-[10px] text-gray-400 block">Aderente + Azienda + TFR</span>
+        </div>
+        <div>
+          <span class="text-gray-400 text-[10px] uppercase block">Media Volontario</span>
+          <strong id="psHistVol" class="text-sm font-bold text-blue-600 dark:text-blue-400">€ 0/anno</strong>
+          <span class="text-[10px] text-gray-400 block">Una tantum / Volontari</span>
+        </div>
+      </section>
+
+      <!-- Main Configurator + Comparative Summary -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Controls Panel -->
+        <section class="lg:col-span-5 signature-card p-5 space-y-4">
+          <div class="flex items-center justify-between border-b border-gray-100 dark:border-white/5 pb-2.5">
+            <h2 class="text-sm font-bold text-gray-900 dark:text-white">Parametri Proiezione</h2>
+            <span class="text-[10px] font-mono text-gray-400">Base storica reale</span>
+          </div>
+
+          <!-- Historical Presets -->
+          <div>
+            <span class="text-[10px] font-mono uppercase text-gray-400 block mb-1.5">Base Versamenti Storici</span>
+            <div class="grid grid-cols-4 gap-1.5 text-[11px] font-mono">
+              <button type="button" data-ps-preset="last1Y" class="ps-preset-btn px-2 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 hover:bg-gray-100 dark:hover:bg-white/5 transition cursor-pointer">Ultimo Anno</button>
+              <button type="button" data-ps-preset="avg2Y" class="ps-preset-btn px-2 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 hover:bg-gray-100 dark:hover:bg-white/5 transition cursor-pointer">Media 2 Anni</button>
+              <button type="button" data-ps-preset="avg3Y" class="ps-preset-btn px-2 py-1.5 rounded-lg border border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-300 font-bold transition cursor-pointer">Media 3 Anni</button>
+              <button type="button" data-ps-preset="avg5Y" class="ps-preset-btn px-2 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 hover:bg-gray-100 dark:hover:bg-white/5 transition cursor-pointer">Media 5 Anni</button>
+            </div>
+          </div>
+
+          <!-- Versamento Ordinario & Volontario -->
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <label for="psAnnualOrdinary" class="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+                Ordinario Annuo (€)
+              </label>
+              <input type="number" id="psAnnualOrdinary" step="50" min="0"
+                class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-teal-500">
+              <span class="text-[10px] text-gray-400">Aderente + Azienda + TFR - Spese</span>
+            </div>
+            <div>
+              <label for="psAnnualVoluntary" class="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+                Contributo Volontario (€/a)
+              </label>
+              <input type="number" id="psAnnualVoluntary" step="100" min="0"
+                class="w-full px-3 py-2 rounded-xl border border-blue-500/30 bg-blue-50/40 dark:bg-blue-950/20 font-mono text-sm font-bold focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <div class="flex items-center gap-1 mt-1 text-[10px] font-mono">
+                <button type="button" id="psVolZeroBtn" class="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 hover:bg-gray-200 cursor-pointer">€ 0</button>
+                <button type="button" id="psVolHistBtn" class="px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 cursor-pointer">Media Storica</button>
+                <button type="button" id="psVolMaxDedBtn" class="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 cursor-pointer" title="Riempi plafond deducibile 5.164,57€">Max Ded.</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Horizon & Return -->
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div>
+              <div class="flex justify-between mb-1">
+                <label for="psHorizonYears" class="font-medium text-gray-700 dark:text-gray-300">Orizzonte (Anni)</label>
+                <span id="psTargetYearBadge" class="font-mono font-bold text-teal-600 dark:text-teal-400">Fine -</span>
+              </div>
+              <input type="number" id="psHorizonYears" min="1" max="45" step="1" value="12"
+                class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-teal-500">
+              <div class="flex items-center gap-1 mt-1 text-[10px] font-mono">
+                <button type="button" data-ps-horizon="5" class="ps-hz-btn px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 cursor-pointer">5a</button>
+                <button type="button" id="psHz2035Btn" class="px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-700 dark:text-teal-300 cursor-pointer">2035 (9%)</button>
+                <button type="button" data-ps-horizon="12" class="ps-hz-btn px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 cursor-pointer">12a</button>
+                <button type="button" data-ps-horizon="15" class="ps-hz-btn px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 cursor-pointer">15a</button>
+              </div>
+            </div>
+            <div>
+              <div class="flex justify-between mb-1">
+                <label for="psExpectedReturn" class="font-medium text-gray-700 dark:text-gray-300">Rendimento Netto (%/a)</label>
+                <span id="psEstReturnHint" class="text-[10px] font-mono text-gray-400">Storico: -</span>
+              </div>
+              <input type="number" id="psExpectedReturn" min="-5" max="15" step="0.25" value="4.0"
+                class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-teal-500">
+              <div class="flex items-center gap-1 mt-1 text-[10px] font-mono">
+                <button type="button" data-ps-ret="2.5" class="ps-ret-btn px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 cursor-pointer">2,5%</button>
+                <button type="button" data-ps-ret="3.5" class="ps-ret-btn px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 cursor-pointer">3,5%</button>
+                <button type="button" data-ps-ret="4.5" class="ps-ret-btn px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 cursor-pointer">4,5%</button>
+                <button type="button" data-ps-ret="6.0" class="ps-ret-btn px-1.5 py-0.5 rounded bg-gray-100 dark:bg-white/10 cursor-pointer">6,0%</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tax Assumptions -->
+          <div class="grid grid-cols-3 gap-2.5 pt-2 border-t border-gray-100 dark:border-white/5 text-xs">
+            <div>
+              <label for="psIrpefPre2007" class="block text-[10px] font-mono text-gray-500 mb-1">IRPEF Ante-07 (%)</label>
+              <input type="number" id="psIrpefPre2007" min="0" max="60" step="0.5" value="25"
+                class="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 font-mono text-xs">
+            </div>
+            <div>
+              <label for="psMarginalIrpef" class="block text-[10px] font-mono text-gray-500 mb-1">IRPEF Marginale (%)</label>
+              <input type="number" id="psMarginalIrpef" min="0" max="50" step="1" value="35"
+                class="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 font-mono text-xs">
+            </div>
+            <div>
+              <label for="psEnrollmentYear" class="block text-[10px] font-mono text-gray-500 mb-1">Anno Iscrizione</label>
+              <input type="number" id="psEnrollmentYear" min="1970" max="2100" step="1"
+                class="w-full px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/20 font-mono text-xs">
+            </div>
+          </div>
+        </section>
+
+        <!-- Comparison Summary + Chart -->
+        <section class="lg:col-span-7 space-y-5">
+          <!-- Side-by-side Result Cards -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <!-- Without Voluntary -->
+            <div class="signature-card p-4 border-l-4 border-l-slate-400">
+              <div class="text-[10px] font-mono uppercase text-gray-400 font-bold">Senza Volontario</div>
+              <div class="mt-1 text-xl font-bold font-mono text-gray-900 dark:text-white" id="psResNoVolNet">€ 0</div>
+              <div class="text-[11px] font-mono text-gray-500 mt-0.5">Netto al <span class="psTargetYrLabel">-</span></div>
+              <div class="mt-2 pt-2 border-t border-gray-100 dark:border-white/5 text-[10px] font-mono space-y-0.5">
+                <div class="flex justify-between"><span>Lordo:</span><strong id="psResNoVolGross">€ 0</strong></div>
+                <div class="flex justify-between"><span>Imposta (<span class="psTargetRateLabel">-</span>):</span><strong id="psResNoVolTax" class="text-amber-600">-€ 0</strong></div>
+              </div>
+            </div>
+
+            <!-- With Voluntary -->
+            <div class="signature-card p-4 border-l-4 border-l-emerald-500 bg-emerald-500/[0.04]">
+              <div class="text-[10px] font-mono uppercase text-emerald-600 dark:text-emerald-400 font-bold">Con Contributo Volontario</div>
+              <div class="mt-1 text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400" id="psResWithVolNet">€ 0</div>
+              <div class="text-[11px] font-mono text-gray-500 mt-0.5">Netto al <span class="psTargetYrLabel">-</span></div>
+              <div class="mt-2 pt-2 border-t border-gray-100 dark:border-white/5 text-[10px] font-mono space-y-0.5">
+                <div class="flex justify-between"><span>Lordo:</span><strong id="psResWithVolGross">€ 0</strong></div>
+                <div class="flex justify-between"><span>Imposta (<span class="psTargetRateLabel">-</span>):</span><strong id="psResWithVolTax" class="text-amber-600">-€ 0</strong></div>
+              </div>
+            </div>
+
+            <!-- Delta Advantage & Fiscal Benefit -->
+            <div class="signature-card p-4 border-l-4 border-l-blue-500 bg-blue-500/[0.04]">
+              <div class="text-[10px] font-mono uppercase text-blue-600 dark:text-blue-400 font-bold">Vantaggio Volontario</div>
+              <div class="mt-1 text-xl font-bold font-mono text-blue-600 dark:text-blue-400" id="psResDeltaNet">+€ 0</div>
+              <div class="text-[11px] font-mono text-gray-500 mt-0.5">Maggior capitale netto</div>
+              <div class="mt-2 pt-2 border-t border-gray-100 dark:border-white/5 text-[10px] font-mono space-y-0.5">
+                <div class="flex justify-between"><span>Versato Extra:</span><strong id="psResVolPaid">€ 0</strong></div>
+                <div class="flex justify-between"><span>Recupero IRPEF:</span><strong id="psResIrpefSave" class="text-emerald-600">+€ 0</strong></div>
+                <div class="flex justify-between"><span>Sforzo Netto Tasca:</span><strong id="psResPocketCost">€ 0</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Chart Card -->
+          <div class="signature-card p-5">
+            <div class="flex items-center justify-between mb-3">
+              <h3 class="text-sm font-bold text-gray-900 dark:text-white">Traiettoria Montante Netto &amp; Lordo</h3>
+              <span class="text-[10px] font-mono text-gray-400">Confronto annuale fino all'orizzonte scelto</span>
+            </div>
+            <div class="h-64">
+              <canvas id="psProjectionChart"></canvas>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Year-by-year Projection Schedule -->
+      <section class="signature-card overflow-hidden">
+        <div class="px-6 py-4 border-b border-gray-100 dark:border-white/5 flex items-center justify-between">
+          <div>
+            <h3 class="text-sm font-bold text-gray-900 dark:text-white">Piano Annuale Proiettato</h3>
+            <p class="text-[11px] font-mono text-gray-500">Evoluzione di aliquota Post-2007 (15%→9%), montante lordo, imposta composta stimata e valore netto</p>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="min-w-full divide-y divide-gray-200 dark:divide-white/5 text-xs font-mono">
+            <thead class="bg-gray-50/70 dark:bg-white/5 text-gray-500 uppercase text-[10px]">
+              <tr>
+                <th class="px-3 py-2 text-left">Anno</th>
+                <th class="px-3 py-2 text-right">Anz.</th>
+                <th class="px-3 py-2 text-right">Aliq. Post-07</th>
+                <th class="px-3 py-2 text-right">Lordo (Senza Vol.)</th>
+                <th class="px-3 py-2 text-right">Netto (Senza Vol.)</th>
+                <th class="px-3 py-2 text-right text-emerald-700 dark:text-emerald-300">Lordo (Con Vol.)</th>
+                <th class="px-3 py-2 text-right text-amber-600">Imposta (Con Vol.)</th>
+                <th class="px-3 py-2 text-right text-emerald-700 dark:text-emerald-300">Netto (Con Vol.)</th>
+                <th class="px-3 py-2 text-right text-blue-600 dark:text-blue-400">Delta Netto</th>
+              </tr>
+            </thead>
+            <tbody id="psScheduleTbody" class="divide-y divide-gray-100 dark:divide-white/5 tabular-nums"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/vendor/chartjs/chart.umd.min.js"></script>
+  <script src="/header_indices.js"></script>
+  <script src="/pension_simulator.js?v=20261230_01"></script>
+</body>
+</html>

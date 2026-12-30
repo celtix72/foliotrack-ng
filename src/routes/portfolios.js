@@ -18,6 +18,8 @@ const {
   importPensionOperations,
   buildPensionYearlyKpis,
   calculatePensionComposedTaxation,
+  analyzePensionContributionBaseline,
+  simulatePensionProjection,
   upsertAndSyncPensionAnnualSnapshots,
   deletePensionAnnualYear,
   upsertAndSyncPensionOperations,
@@ -1528,6 +1530,66 @@ router.post('/:id/pension-reset', (req, res) => {
     portfolio: updatedPortfolio
   });
 });
+
+/**
+ * GET & POST /api/portfolios/:id/pension-projection
+ * Loads real historical baseline (ordinary vs voluntary/CU contributions + two-tier taxation)
+ * and runs a projection comparing "Senza Contributo Volontario" vs "Con Contributo Volontario".
+ */
+function handlePensionProjectionRequest(req, res) {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.hasAccess) {
+    return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio.' });
+  }
+
+  const baseline = analyzePensionContributionBaseline(db, portfolioId);
+  if (!baseline) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+
+  const src = req.method === 'POST' ? (req.body || {}) : (req.query || {});
+  const presetKey = String(src.preset || 'avg3Y');
+  const chosenPreset = baseline.presets[presetKey] || baseline.presets.avg3Y || baseline.presets.last1Y || {};
+
+  const annualOrdinary = src.annualOrdinary !== undefined && src.annualOrdinary !== ''
+    ? Number(src.annualOrdinary)
+    : Number(chosenPreset.ordinaryNet || 0);
+  const annualOrdinaryDeductible = src.annualOrdinaryDeductible !== undefined && src.annualOrdinaryDeductible !== ''
+    ? Number(src.annualOrdinaryDeductible)
+    : Number(chosenPreset.ordinaryDeductible ?? annualOrdinary * 0.85);
+  const annualVoluntary = src.annualVoluntary !== undefined && src.annualVoluntary !== ''
+    ? Number(src.annualVoluntary)
+    : (Number(chosenPreset.voluntaryNet) > 0 ? Number(chosenPreset.voluntaryNet) : Number(baseline.presets.avgVoluntaryActive || 0));
+
+  const simulation = simulatePensionProjection({
+    startYear: src.startYear !== undefined ? Number(src.startYear) : baseline.currentYear,
+    horizonYears: src.horizonYears !== undefined ? Number(src.horizonYears) : 12,
+    enrollmentYear: src.enrollmentYear !== undefined && src.enrollmentYear !== '' ? Number(src.enrollmentYear) : baseline.enrollmentYear,
+    currentGrossValue: src.currentGrossValue !== undefined ? Number(src.currentGrossValue) : baseline.currentGrossValue,
+    pre2007Capital: src.pre2007Capital !== undefined ? Number(src.pre2007Capital) : baseline.pre2007Capital,
+    post2007Capital: src.post2007Capital !== undefined ? Number(src.post2007Capital) : baseline.post2007Capital,
+    pre2007RatePct: src.pre2007RatePct !== undefined && src.pre2007RatePct !== '' ? Number(src.pre2007RatePct) : baseline.pre2007RatePct,
+    annualOrdinary,
+    annualOrdinaryDeductible,
+    annualVoluntary,
+    expectedReturnPct: src.expectedReturnPct !== undefined && src.expectedReturnPct !== '' ? Number(src.expectedReturnPct) : baseline.estimatedHistoricalReturnPct,
+    marginalIrpefPct: src.marginalIrpefPct !== undefined && src.marginalIrpefPct !== '' ? Number(src.marginalIrpefPct) : 35.0,
+    deductionCapEur: src.deductionCapEur !== undefined && src.deductionCapEur !== '' ? Number(src.deductionCapEur) : 5164.57
+  });
+
+  return res.json({
+    success: true,
+    baseline,
+    simulation
+  });
+}
+
+router.get('/:id/pension-projection', handlePensionProjectionRequest);
+router.post('/:id/pension-projection', handlePensionProjectionRequest);
 
 module.exports = {
   router,

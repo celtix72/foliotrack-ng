@@ -1004,6 +1004,78 @@ TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
     assert.equal(repData.portfolios[0].estimatedTax, updData.portfolio.estimatedTax);
   });
 
+  test('Pension Projection Simulator API & views compare With vs Without Voluntary contributions and apply 15%->9% + Pre-2007 IRPEF', async () => {
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Telemaco Projection Test',
+        type: 'Pensione',
+        currency: 'EUR',
+        initialCash: 0,
+        pensionIrpefRate: 25.0
+      })
+    });
+    assert.equal(pRes.status, 201);
+    const pId = (await pRes.json()).portfolio.id;
+
+    // Seed pre-2007 base + 2 years (2025, 2026) with ordinary + CU voluntary contributions
+    const ops = [
+      { opType: 'CT', opLabel: 'Contributo', opDate: '2000-10-31', valDate: '2001-01-31', year: 2001, compartment: 'MONOCOMPARTO', contrLav: 2000, contrDatLav: 1500, tfr: 1500, altro: 0, spese: 0, investedAmount: 5000, unitValue: 10, units: 500, actionType: 'BUY' },
+      { opType: 'CT', opLabel: 'Contributo', opDate: '2025-06-30', valDate: '2025-07-31', year: 2025, compartment: 'PRUDENTE', contrLav: 1400, contrDatLav: 500, tfr: 500, altro: 0, spese: 0, investedAmount: 2400, unitValue: 20, units: 120, actionType: 'BUY' },
+      { opType: 'CU', opLabel: 'Contributo una tantum', opDate: '2025-12-15', valDate: '2025-12-31', year: 2025, compartment: 'PRUDENTE', contrLav: 3300, contrDatLav: 0, tfr: 0, altro: 0, spese: 0, investedAmount: 3300, unitValue: 20, units: 165, actionType: 'BUY' },
+      { opType: 'CT', opLabel: 'Contributo', opDate: '2026-06-30', valDate: '2026-07-31', year: 2026, compartment: 'PRUDENTE', contrLav: 1500, contrDatLav: 600, tfr: 500, altro: 0, spese: 0, investedAmount: 2600, unitValue: 20, units: 130, actionType: 'BUY' },
+      { opType: 'CU', opLabel: 'Contributo una tantum', opDate: '2026-12-15', valDate: '2026-12-31', year: 2026, compartment: 'PRUDENTE', contrLav: 3100, contrDatLav: 0, tfr: 0, altro: 0, spese: 0, investedAmount: 3100, unitValue: 20, units: 155, actionType: 'BUY' }
+    ];
+    await fetch(`${baseUrl}/api/portfolios/${pId}/pension-pdf/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        operations: ops,
+        statementMeta: { reportedPositionValue: 60000, reportedNavDate: '2026-12-31' },
+        mode: 'reset'
+      })
+    });
+
+    const getRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-projection?preset=avg2Y&horizonYears=10&expectedReturnPct=4`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(getRes.status, 200);
+    const getData = await getRes.json();
+    assert.equal(getData.success, true);
+    assert.equal(getData.baseline.presets.avg2Y.ordinaryNet, 2500);
+    assert.equal(getData.baseline.presets.avg2Y.voluntaryNet, 3200);
+    assert.equal(getData.simulation.summary.deltaContributions, 32000);
+    assert.ok(getData.simulation.summary.withVoluntary.net > getData.simulation.summary.withoutVoluntary.net);
+    assert.equal(getData.simulation.summary.targetPost2007RatePct, 9.0);
+    assert.ok(getData.simulation.summary.cumIrpefSavingVoluntary > 0);
+
+    // Zero voluntary comparison scenario via POST
+    const postRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-projection`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        startYear: 2026,
+        horizonYears: 10,
+        annualOrdinary: 2500,
+        annualVoluntary: 0,
+        expectedReturnPct: 4
+      })
+    });
+    const postData = await postRes.json();
+    assert.equal(postData.simulation.summary.deltaNet, 0);
+    assert.equal(postData.simulation.summary.withVoluntary.net, postData.simulation.summary.withoutVoluntary.net);
+
+    // Verify desktop + mobile routes and simulator script syntax
+    const simHtml = fs.readFileSync(path.join(__dirname, '../private_views/pension_simulator.html'), 'utf8');
+    const simMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/pension_simulator_mobile.html'), 'utf8');
+    const simJs = fs.readFileSync(path.join(__dirname, '../public/pension_simulator.js'), 'utf8');
+    const sidebarHtml = fs.readFileSync(path.join(__dirname, '../private_views/partials/sidebar_partial.html'), 'utf8');
+    assert.doesNotThrow(() => new vm.Script(simJs));
+    assert.ok(simHtml.includes('/pension_simulator.js') && simMobHtml.includes('/pension_simulator.js'));
+    assert.ok(sidebarHtml.includes('/tools/pension-simulator'));
+  });
+
   test('Frontend pension_annual_modal.js and portfolio detail views integrate cleanly', () => {
     const modalJs = fs.readFileSync(path.join(__dirname, '../public/pension_annual_modal.js'), 'utf8');
     const detailDesktop = fs.readFileSync(path.join(__dirname, '../private_views/portfolio_detail.html'), 'utf8');

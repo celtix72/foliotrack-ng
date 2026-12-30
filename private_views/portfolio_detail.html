@@ -233,9 +233,14 @@
             </div>
             <p class="text-xs text-gray-500">Contabilizzazione previdenziale: nessun dividendo, switch comparto esenti da realizzo/tasse, dettaglio annuale versamenti e quote.</p>
           </div>
-          <button type="button" id="pensionCardUploadPdfBtn" class="btn-pill px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition shadow-sm cursor-pointer">
-            📄 Importa / Aggiorna PDF
-          </button>
+          <div class="flex items-center space-x-2">
+            <a id="pensionSimLink" href="/tools/pension-simulator" class="btn-pill px-3.5 py-1.5 border border-teal-500/30 bg-teal-500/10 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20 text-xs font-semibold transition">
+              📈 Simula Proiezione
+            </a>
+            <button type="button" id="pensionCardUploadPdfBtn" class="btn-pill px-3.5 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold transition shadow-sm cursor-pointer">
+              📄 Importa / Aggiorna PDF
+            </button>
+          </div>
         </div>
 
         <div id="pensionSummaryStrip" class="px-6 py-3 bg-gray-50/50 dark:bg-white/[0.02] border-b border-gray-100 dark:border-white/5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-xs font-mono"></div>
@@ -498,6 +503,8 @@
         document.getElementById('linkViewHistory').href = `/history?portfolioId=${portfolioId}`;
         document.getElementById('linkViewReports').href = `/ai-advisor?portfolioId=${portfolioId}`;
         document.getElementById('linkViewRebalance').href = `/rebalance?portfolioId=${portfolioId}`;
+        const simLink = document.getElementById('pensionSimLink');
+        if (simLink) simLink.href = `/tools/pension-simulator?portfolioId=${portfolioId}`;
         localStorage.setItem('foliotrack_selected_portfolio', String(portfolioId));
 
         // Load portfolio switcher options

@@ -196,6 +196,10 @@ app.get(['/tools/prompt-test', '/strumenti/prompt-test'], requireViewAuth, (req,
   serveWithSidebar(req, res, 'prompt_test');
 });
 
+app.get(['/tools/pension-simulator', '/strumenti/pension-simulator'], requireViewAuth, (req, res) => {
+  serveWithSidebar(req, res, 'pension_simulator');
+});
+
 app.get(['/reports', '/report'], requireViewAuth, (req, res) => {
   serveWithSidebar(req, res, 'reports');
 });
