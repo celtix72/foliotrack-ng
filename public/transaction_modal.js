@@ -11,6 +11,60 @@
   let currentEditingOriginalTx = null;
   let searchDebounceTimer = null;
   let userPortfolios = [];
+  let currentOpenToken = 0;
+
+  function normalizePortfolioId(val) {
+    if (val === undefined || val === null) return '';
+    const str = String(val).trim();
+    if (!str || str === 'all' || str === 'undefined' || str === 'null') return '';
+    const parsed = parseInt(str, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? String(parsed) : '';
+  }
+
+  function resolveDefaultPortfolioId(options = {}, triggerEl = null) {
+    const explicitId = normalizePortfolioId(options.portfolioId);
+    if (explicitId) return explicitId;
+
+    if (triggerEl && typeof triggerEl.getAttribute === 'function') {
+      const attrId = normalizePortfolioId(triggerEl.getAttribute('data-portfolio-id'));
+      if (attrId) return attrId;
+    }
+
+    try {
+      const pathMatch = String(window.location?.pathname || '').match(/\/portfolios\/(\d+)(?:\/|$)/);
+      if (pathMatch && pathMatch[1]) {
+        const pathId = normalizePortfolioId(pathMatch[1]);
+        if (pathId) return pathId;
+      }
+
+      const urlParams = new URLSearchParams(window.location?.search || '');
+      const queryId = normalizePortfolioId(urlParams.get('portfolioId'));
+      if (queryId) return queryId;
+    } catch {}
+
+    const selectorIds = [
+      'filterPortfolio',
+      'mFilterPortfolio',
+      'portfolioSwitcher',
+      'mPortfolioSwitcher',
+      'dashboardPortfolioSelect',
+      'mDashboardPortfolioSelect'
+    ];
+    for (const id of selectorIds) {
+      const el = document.getElementById(id);
+      const domId = normalizePortfolioId(el?.value);
+      if (domId) return domId;
+    }
+
+    try {
+      const selectedGlobal = normalizePortfolioId(localStorage.getItem('foliotrack_selected_portfolio'));
+      if (selectedGlobal) return selectedGlobal;
+      const lastTxPort = normalizePortfolioId(localStorage.getItem('foliotrack_last_tx_portfolio'));
+      if (lastTxPort) return lastTxPort;
+    } catch {}
+
+    return '';
+  }
 
   function getCurrencySymbol(curr) {
     const c = (curr || 'EUR').toUpperCase();
@@ -965,12 +1019,16 @@
   }
 
   async function open(options = {}) {
+    const openToken = ++currentOpenToken;
+    const resolvedPortfolioId = resolveDefaultPortfolioId(options);
+
     if (!modalContainer) {
       modalContainer = createModalHtml();
       setupEvents();
     }
 
     await loadUserPortfolios();
+    if (openToken !== currentOpenToken) return;
 
     document.getElementById('transactionForm')?.reset();
     const priceInput = document.getElementById('txPrice');
@@ -988,7 +1046,14 @@
     // Set default date to today
     document.getElementById('txDate').value = options.date ? String(options.date).slice(0, 10) : new Date().toISOString().split('T')[0];
 
-    if (options.portfolioId) document.getElementById('txPortfolio').value = options.portfolioId;
+    const txPortfolioSelect = document.getElementById('txPortfolio');
+    if (
+      txPortfolioSelect &&
+      resolvedPortfolioId &&
+      (userPortfolios.some(p => String(p.id) === resolvedPortfolioId) || Boolean(normalizePortfolioId(options.portfolioId)))
+    ) {
+      txPortfolioSelect.value = resolvedPortfolioId;
+    }
     if (options.type) document.getElementById('txType').value = cleanType;
     if (cleanType === 'TRANSFER') {
       populateTargetPortfolioOptions(false);
@@ -1031,6 +1096,7 @@
     } else {
       resolvedFx = await fetchLiveFxRate(curr);
     }
+    if (openToken !== currentOpenToken) return;
     document.getElementById('txFxRate').value = resolvedFx;
 
     const optQty = Number(options.quantity) || 0;
@@ -1243,6 +1309,11 @@
         const data = await res.json();
 
         if (res.ok && data.success) {
+          try {
+            if (selectedPortId) {
+              localStorage.setItem('foliotrack_last_tx_portfolio', String(selectedPortId));
+            }
+          } catch {}
           close();
           // Dispatch custom event to refresh dashboard or transactions table
           document.dispatchEvent(new CustomEvent('transactionSaved', { detail: data }));
@@ -1275,12 +1346,13 @@
     });
   }
 
-  // Auto-bind any button with [data-open-tx-modal] or id="newTxBtn"
+  // Auto-bind generic [data-open-tx-modal] and #addTxBtn buttons (avoid overriding explicit #newTxBtn handlers)
   document.addEventListener('DOMContentLoaded', () => {
-    document.querySelectorAll('[data-open-tx-modal], #newTxBtn, #addTxBtn').forEach(btn => {
+    document.querySelectorAll('[data-open-tx-modal], #addTxBtn').forEach(btn => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
-        open();
+        const pId = resolveDefaultPortfolioId({}, btn);
+        open(pId ? { portfolioId: parseInt(pId, 10) } : {});
       });
     });
   });
@@ -1290,6 +1362,7 @@
     close,
     recalculateModalCountervalue,
     validateSellQuantity,
-    getCurrencySymbol
+    getCurrencySymbol,
+    resolveDefaultPortfolioId
   };
 })();

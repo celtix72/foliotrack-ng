@@ -418,6 +418,143 @@ describe('Phase 7: Portfolio Detail, Transactions Register & Bulk CSV Uploader',
       assert.strictEqual(pData.portfolio.realizedPnl, 1490);
       assert.strictEqual(pData.portfolio.metrics.realizedPnl, 1490);
     });
+
+    test('TransactionModal defaults txPortfolio to active portfolio context without #newTxBtn double-bind race', async () => {
+      const fs = require('fs');
+      const path = require('path');
+      const vm = require('vm');
+      const modalCode = fs.readFileSync(path.join(__dirname, '../public/transaction_modal.js'), 'utf8');
+      const mobileDashHtml = fs.readFileSync(path.join(__dirname, '../private_views/dashboard_mobile.html'), 'utf8');
+
+      // Mobile dashboard FAB must not have inline onclick="TransactionModal.open()" racing dashboard.js handleNewTx
+      assert.ok(!mobileDashHtml.includes('onclick="TransactionModal.open()"'), 'dashboard_mobile.html must not double-bind #mobileAddTxBtn with inline onclick');
+
+      const domListeners = {};
+      const newTxListeners = [];
+      const newTxBtn = {
+        id: 'newTxBtn',
+        addEventListener(ev, fn) {
+          if (ev === 'click') newTxListeners.push(fn);
+        },
+        click() {
+          newTxListeners.forEach(fn => fn({ preventDefault() {} }));
+        },
+        getAttribute() { return null; }
+      };
+
+      const byId = new Map();
+      const makeEl = (id) => {
+        const listeners = {};
+        const el = {
+          id,
+          value: '',
+          innerHTML: '',
+          textContent: '',
+          className: '',
+          disabled: false,
+          dataset: {},
+          classList: { add() {}, remove() {}, contains() { return false; } },
+          addEventListener(ev, fn) {
+            if (!listeners[ev]) listeners[ev] = [];
+            listeners[ev].push(fn);
+          },
+          dispatchEvent(ev) {
+            (listeners[ev.type] || []).forEach(fn => fn(ev));
+          },
+          querySelector(sel) {
+            if (id === 'txPortfolio') {
+              const m = String(sel).match(/option\[value="([^"]+)"\]/);
+              if (m && (m[1] === '1' || m[1] === '4')) return { value: m[1] };
+            }
+            return null;
+          },
+          querySelectorAll() { return []; },
+          closest() { return null; },
+          reset() {
+            if (byId.has('txPortfolio')) byId.get('txPortfolio').value = '1';
+          }
+        };
+        byId.set(id, el);
+        return el;
+      };
+
+      [
+        'txPortfolio', 'txTargetPortfolio', 'txType', 'txTicker', 'txDate', 'txQuantity', 'txPrice',
+        'txCurrency', 'txFxRate', 'txCommission', 'txTax', 'txAmount', 'txNotes', 'txModalTitle',
+        'txModalAlert', 'txModalSubmitBtn', 'txModalCloseBtn', 'txModalCancelBtn', 'txModalBadgeDot',
+        'tickerRow', 'tickerRequiredStar', 'directAmountRow', 'feesRow', 'priceRow', 'quantityCol',
+        'holdingsQuickPickRow', 'holdingsQuickPickLabel', 'txPortfolioHoldingPick', 'tickerInputWrap',
+        'holdingInfoBanner', 'tickerDropdown', 'tickerSearchSpinner', 'targetPortfolioRow',
+        'txPriceCurrencyLabel', 'txCommCurrencyLabel', 'txTaxCurrencyLabel', 'txAmountCurrencyLabel',
+        'txFxCurrencyHint', 'calculatedCountervalue', 'countervalueLabel', 'countervalueFxRow',
+        'countervalueEur', 'transactionForm'
+      ].forEach(makeEl);
+
+      const storage = new Map();
+      const sandbox = {
+        window: {},
+        location: { pathname: '/portfolios/4', search: '' },
+        localStorage: {
+          getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+          setItem: (k, v) => storage.set(k, String(v))
+        },
+        document: {
+          body: { appendChild() {}, classList: { add() {}, remove() {} } },
+          createElement: () => ({ id: 'transaction-modal-backdrop', className: '', innerHTML: '', classList: { add() {}, remove() {} }, querySelector: () => null }),
+          getElementById: (id) => byId.get(id) || null,
+          querySelectorAll: (sel) => (String(sel).includes('#newTxBtn') ? [newTxBtn] : []),
+          addEventListener(ev, fn) {
+            if (!domListeners[ev]) domListeners[ev] = [];
+            domListeners[ev].push(fn);
+          },
+          dispatchEvent() {}
+        },
+        fetch: async (url) => {
+          if (url === '/api/portfolios') {
+            return {
+              ok: true,
+              json: async () => ({
+                success: true,
+                portfolios: [
+                  { id: 1, name: 'Principale', currency: 'EUR', costBasisMethod: 'WAC', metrics: { holdings: [] } },
+                  { id: 4, name: 'Pac ETF', currency: 'EUR', costBasisMethod: 'WAC', metrics: { holdings: [] } }
+                ]
+              })
+            };
+          }
+          return { ok: true, json: async () => ({ success: true, rates: { EUR: 1 } }) };
+        },
+        FormData: function () { return { get: () => '' }; },
+        CustomEvent: function (type, init) { this.type = type; this.detail = init?.detail; },
+        URLSearchParams,
+        Intl,
+        console,
+        setTimeout,
+        clearTimeout
+      };
+      sandbox.window = sandbox;
+      sandbox.window.location = sandbox.location;
+
+      vm.runInNewContext(modalCode, sandbox);
+      (domListeners.DOMContentLoaded || []).forEach(fn => fn());
+
+      // transaction_modal.js must NOT attach a competing auto-bind click listener to #newTxBtn
+      assert.strictEqual(newTxListeners.length, 0, 'transaction_modal.js must not auto-bind #newTxBtn and race explicit page handlers');
+
+      // 1. Inside /portfolios/4 even if open() is called with empty options, URL path resolves default to portfolio 4
+      await sandbox.TransactionModal.open({});
+      assert.strictEqual(byId.get('txPortfolio').value, '4');
+
+      // 2. Explicit options.portfolioId overrides URL/filter when provided
+      await sandbox.TransactionModal.open({ portfolioId: 1 });
+      assert.strictEqual(byId.get('txPortfolio').value, '1');
+
+      // 3. On /transactions?portfolioId=4, resolves default to 4
+      sandbox.location.pathname = '/transactions';
+      sandbox.location.search = '?portfolioId=4';
+      await sandbox.TransactionModal.open({});
+      assert.strictEqual(byId.get('txPortfolio').value, '4');
+    });
   });
 });
 
