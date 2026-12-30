@@ -2459,6 +2459,11 @@ function buildPensionYearlyKpis(dbInstance, portfolioId) {
   const valorePosizioneQuote = lastYearRow ? lastYearRow.endPositionValue : 0;
   const rendimentoNetto = Number((valorePosizioneQuote - nettoInQuote).toFixed(2));
   const rendimentoPct = nettoInQuote > 0 ? Number(((rendimentoNetto / nettoInQuote) * 100).toFixed(2)) : 0;
+  const valoreComplessivo = Number((valorePosizioneQuote + cumInCorso).toFixed(2));
+  const portfolioRow = dbInstance.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
+  const taxation = portfolioRow
+    ? calculatePensionComposedTaxation(dbInstance, portfolioRow, { totalValue: valoreComplessivo })
+    : null;
 
   return {
     meta: statementMeta,
@@ -2473,7 +2478,7 @@ function buildPensionYearlyKpis(dbInstance, portfolioId) {
       inCorso: Number(cumInCorso.toFixed(2)),
       nettoInQuote,
       valorePosizioneQuote,
-      valoreComplessivo: Number((valorePosizioneQuote + cumInCorso).toFixed(2)),
+      valoreComplessivo,
       rendimentoNetto,
       rendimentoPct,
       quoteTotali: lastYearRow ? lastYearRow.endUnits : 0,
@@ -2481,7 +2486,138 @@ function buildPensionYearlyKpis(dbInstance, portfolioId) {
       totalOperations: operations.length,
       yearsCount: yearly.length
     },
+    taxation,
     yearly
+  };
+}
+
+/**
+ * Calculates Italian complementary pension fund composed taxation:
+ * - Pre-2007 tranche (up to 2006-12-31): separate IRPEF average rate (default 25%, typically 23%-27%) on net contributed capital (excluding already-taxed yields).
+ * - Post-2007 tranche (from 2007-01-01): D.Lgs. 252/2005 rate 15% reduced by 0.30% per participation year after year 15 down to 9% (e.g. 2000->2026 = 11.70%, 2035 = 9.00%) on net contributed capital (excluding already-taxed yields).
+ * Returns { isComposed: false } when no detailed operations exist so cash-only portfolios keep legacy flat fallback.
+ */
+function calculatePensionComposedTaxation(dbInstance, portfolio, { totalValue = 0, referenceYear = null } = {}) {
+  if (!dbInstance || !portfolio || portfolio.type !== 'Pensione') {
+    return { isComposed: false };
+  }
+  const ops = getPensionOperations(dbInstance, portfolio.id);
+  if (!ops || ops.length === 0) {
+    return { isComposed: false };
+  }
+
+  let preNet = 0.0;
+  let postNet = 0.0;
+  let earliestOpDate = '';
+
+  for (const op of ops) {
+    const compDate = String(op.opDate || op.valDate || '').slice(0, 10);
+    if (compDate && (!earliestOpDate || compDate < earliestOpDate)) {
+      earliestOpDate = compDate;
+    }
+    if (isSwitchOutOp(op) || isSwitchInOp(op)) continue;
+
+    let netDelta = 0.0;
+    if (isFeeUnitsOp(op)) {
+      const feeAmt = Number(op.spese) > 0 ? Number(op.spese) : Number(op.investedAmount) || 0;
+      netDelta = -feeAmt;
+    } else if (isFeeRebateOp(op)) {
+      netDelta = -(Number(op.spese) || 0);
+    } else {
+      const gross = (Number(op.contrLav) || 0) + (Number(op.contrDatLav) || 0) + (Number(op.tfr) || 0) + (Number(op.altro) || 0);
+      const speseVal = Number(op.spese) || 0;
+      netDelta = gross - speseVal;
+    }
+
+    if (compDate && compDate <= '2006-12-31') {
+      preNet += netDelta;
+    } else {
+      postNet += netDelta;
+    }
+  }
+
+  // If post-2007 withdrawals/anticipazioni ever exceeded post-2007 net capital, spill excess over to pre-2007
+  if (postNet < 0) {
+    preNet += postNet;
+    postNet = 0;
+  }
+  preNet = Math.max(0, Number(preNet.toFixed(2)));
+  postNet = Math.max(0, Number(postNet.toFixed(2)));
+
+  const explicitEnroll = parseInt(portfolio.pensionEnrollmentYear, 10);
+  const inferredEnroll = earliestOpDate ? parseInt(earliestOpDate.slice(0, 4), 10) : NaN;
+  const fallbackStart = portfolio.startDate ? parseInt(String(portfolio.startDate).slice(0, 4), 10) : NaN;
+  const refYear = Number.isInteger(referenceYear) ? referenceYear : new Date().getFullYear();
+  const enrollmentYear = (Number.isInteger(explicitEnroll) && explicitEnroll >= 1970 && explicitEnroll <= 2100)
+    ? explicitEnroll
+    : ((Number.isInteger(inferredEnroll) && inferredEnroll >= 1970) ? inferredEnroll : (Number.isInteger(fallbackStart) ? fallbackStart : refYear));
+
+  const participationYears = Math.max(0, refYear - enrollmentYear);
+  const discountYears = Math.max(0, participationYears - 15);
+  const post2007RatePct = Math.max(9.0, Math.min(15.0, Number((15.0 - discountYears * 0.30).toFixed(2))));
+
+  const rawIrpef = portfolio.pensionIrpefRate;
+  const pre2007RatePct = (rawIrpef !== undefined && rawIrpef !== null && rawIrpef !== '' && !isNaN(Number(rawIrpef)))
+    ? Math.max(0.0, Math.min(60.0, Number(Number(rawIrpef).toFixed(2))))
+    : 25.0;
+
+  const preTax = Number((preNet * (pre2007RatePct / 100.0)).toFixed(2));
+  const postTax = Number((postNet * (post2007RatePct / 100.0)).toFixed(2));
+  const totalEstimatedTax = Number((preTax + postTax).toFixed(2));
+
+  const navVal = Number(totalValue) || 0.0;
+  const totalTaxableCapital = Number((preNet + postNet).toFixed(2));
+  const alreadyTaxedYields = Number(Math.max(0.0, navVal - totalTaxableCapital).toFixed(2));
+  const netValue = Number(Math.max(0.0, navVal - totalEstimatedTax).toFixed(2));
+  const effectiveRateOnTaxablePct = totalTaxableCapital > 0
+    ? Number(((totalEstimatedTax / totalTaxableCapital) * 100.0).toFixed(2))
+    : 0.0;
+  const effectiveRateOnNavPct = navVal > 0
+    ? Number(((totalEstimatedTax / navVal) * 100.0).toFixed(2))
+    : post2007RatePct;
+  const postMinTax = Number((postNet * 0.09).toFixed(2));
+  const projectedTotalMinTax = Number((preTax + postMinTax).toFixed(2));
+  const fullDiscountYear = enrollmentYear + 35;
+
+  const postFmt = `${post2007RatePct.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+  const preFmt = `${pre2007RatePct.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`;
+  const navPctFmt = `${effectiveRateOnNavPct.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+
+  return {
+    isPension: true,
+    isComposed: true,
+    enrollmentYear,
+    enrollmentDate: earliestOpDate || `${enrollmentYear}-01-01`,
+    referenceYear: refYear,
+    participationYears,
+    fullDiscountYear,
+    pre2007: {
+      label: `${earliestOpDate ? earliestOpDate.split('-').reverse().join('/') : 'Ante-2007'} – 31/12/2006 (Tass. Separata IRPEF)`,
+      taxableCapital: preNet,
+      ratePct: pre2007RatePct,
+      estimatedTax: preTax
+    },
+    post2007: {
+      label: 'Dal 01/01/2007 (D.Lgs. 252/2005: 15%→9%)',
+      taxableCapital: postNet,
+      ratePct: post2007RatePct,
+      minRatePct: 9.0,
+      projectedMinYear: fullDiscountYear,
+      projectedMinTax: postMinTax,
+      estimatedTax: postTax
+    },
+    totalTaxableCapital,
+    alreadyTaxedYields,
+    totalEstimatedTax,
+    projectedTotalMinTax,
+    grossValue: navVal,
+    netValue,
+    effectiveRateOnTaxablePct,
+    effectiveRateOnNavPct,
+    taxRate: effectiveRateOnNavPct,
+    taxRateFormatted: preNet > 0
+      ? `${postFmt} Post-07 / ${preFmt} IRPEF (${navPctFmt} su NAV)`
+      : `${postFmt} su cap. (${navPctFmt} su NAV)`
   };
 }
 
@@ -2644,6 +2780,7 @@ module.exports = {
   previewPensionImportDedup,
   importPensionOperations,
   buildPensionYearlyKpis,
+  calculatePensionComposedTaxation,
   syncPensionAnnualTransactions,
   upsertAndSyncPensionAnnualSnapshots,
   deletePensionAnnualYear,

@@ -294,8 +294,12 @@
           document.getElementById('mPensionYearlyKpiCard')?.classList.remove('hidden');
           const pTaxRate = portfolioData.taxRate !== null && portfolioData.taxRate !== undefined && !isNaN(Number(portfolioData.taxRate)) ? Number(portfolioData.taxRate) : 15.0;
           const netVal = portfolioData.netValue !== undefined ? Number(portfolioData.netValue) : (portfolioData.metrics?.netValue !== undefined ? Number(portfolioData.metrics.netValue) : (nav * (1 - pTaxRate / 100)));
+          const taxInfo = portfolioData.taxation || portfolioData.pensionKpis?.taxation;
+          const mTaxPill = taxInfo?.isComposed
+            ? `Mista: ${taxInfo.post2007?.ratePct?.toFixed(2).replace('.', ',')}% + ${taxInfo.pre2007?.ratePct}% IRPEF`
+            : `Lordo / Netto -${pTaxRate}%`;
           const lbl = document.getElementById('mStatNavLabel');
-          if (lbl) lbl.innerHTML = `Patrimonio <span class="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold">(Lordo / Netto -${pTaxRate}%)</span>`;
+          if (lbl) lbl.innerHTML = `Patrimonio <span class="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold">(${mTaxPill})</span>`;
           document.getElementById('mStatNav').innerHTML = `
             <span>${fmtEur(nav)}</span>
             <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Netto: ${fmtEur(netVal)}</div>
@@ -373,11 +377,20 @@
       }
 
       if (strip) {
+        const t = kpis?.taxation;
+        const mTaxBox = t?.isComposed ? `
+          <div class="col-span-2 mt-1.5 pt-1.5 border-t border-gray-200/60 dark:border-white/10 space-y-1 text-[10px]">
+            <div><strong>Post-2007:</strong> ${fmtEur(t.post2007.taxableCapital)} &times; ${t.post2007.ratePct.toFixed(2)}% = <strong class="text-amber-600">-${fmtEur(t.post2007.estimatedTax)}</strong> (fino al 9% nel ${t.fullDiscountYear})</div>
+            <div><strong>Ante-2007 (IRPEF ${t.pre2007.ratePct}%):</strong> ${fmtEur(t.pre2007.taxableCapital)} = <strong class="text-amber-600">-${fmtEur(t.pre2007.estimatedTax)}</strong></div>
+            <div><strong>Tot. Imposta:</strong> <strong class="text-amber-600">-${fmtEur(t.totalEstimatedTax)}</strong> &bull; <strong>Netto:</strong> <strong class="text-emerald-600">${fmtEur(t.netValue)}</strong> (Rend. esenti ${fmtEur(t.alreadyTaxedYields)})</div>
+          </div>
+        ` : '';
         strip.innerHTML = !s
           ? '<div class="col-span-2 text-gray-400">Importa il PDF per visualizzare i KPI annuali.</div>'
           : `
             <div><span class="text-gray-400 text-[9px] block">Aderente / Azienda / TFR</span><strong>${fmtEur(s.aderente)} / ${fmtEur(s.azienda)} / ${fmtEur(s.tfr)}</strong></div>
             <div><span class="text-gray-400 text-[9px] block">Antic. / Spese / In Corso</span><strong>${fmtEur(s.anticipazioniAltro)} / ${fmtEur(s.speseNette)} / ${fmtEur(s.inCorso)}</strong></div>
+            ${mTaxBox}
           `;
       }
 

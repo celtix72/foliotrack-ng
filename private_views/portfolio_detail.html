@@ -526,11 +526,15 @@
           document.getElementById('pensionYearlyKpiCard')?.classList.remove('hidden');
           const pTaxRate = portfolioData.taxRate !== null && portfolioData.taxRate !== undefined && !isNaN(Number(portfolioData.taxRate)) ? Number(portfolioData.taxRate) : 15.0;
           const netVal = portfolioData.netValue !== undefined ? Number(portfolioData.netValue) : (portfolioData.metrics?.netValue !== undefined ? Number(portfolioData.metrics.netValue) : (nav * (1 - pTaxRate / 100)));
+          const taxInfo = portfolioData.taxation || portfolioData.pensionKpis?.taxation;
+          const taxPill = taxInfo?.isComposed
+            ? `Regime Misto (${taxInfo.post2007?.ratePct?.toFixed(2).replace('.', ',')}% Post-07 • ${taxInfo.pre2007?.ratePct}% IRPEF)`
+            : `Lordo / Netto -${pTaxRate}%`;
           const lbl = document.getElementById('statNavLabel');
-          if (lbl) lbl.innerHTML = `Valore Totale <span class="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">(Lordo / Netto -${pTaxRate}%)</span>`;
+          if (lbl) lbl.innerHTML = `Valore Totale <span class="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-bold">(${taxPill})</span>`;
           document.getElementById('statNav').innerHTML = `
             <span>${fmtEur(nav)}</span>
-            <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Netto: ${fmtEur(netVal)}</div>
+            <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Netto Stimato: ${fmtEur(netVal)}</div>
           `;
         } else {
           document.getElementById('pensionAnnualBtn')?.classList.add('hidden');
@@ -627,6 +631,32 @@
         if (!s) {
           strip.innerHTML = '<div class="col-span-full text-gray-400">Nessun estratto PDF/movimenti importati. Clicca su "Importa / Aggiorna PDF".</div>';
         } else {
+          const t = kpis?.taxation;
+          const taxHtml = t?.isComposed ? `
+            <div class="col-span-full mt-2 pt-2.5 border-t border-gray-200/70 dark:border-white/10 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+              <div class="p-2.5 rounded-lg bg-teal-50/70 dark:bg-teal-950/20 border border-teal-500/20">
+                <div class="text-[10px] uppercase font-bold text-teal-700 dark:text-teal-300">Dal 01/01/2007 (D.Lgs. 252/2005)</div>
+                <div class="mt-0.5 text-gray-700 dark:text-gray-200">
+                  Cap. tassabile: <strong>${fmtEur(t.post2007.taxableCapital)}</strong> &times; <strong>${Number(t.post2007.ratePct).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%</strong> = <strong class="text-amber-600 dark:text-amber-400">-${fmtEur(t.post2007.estimatedTax)}</strong>
+                </div>
+                <div class="text-[10px] text-gray-500 mt-0.5">Iscritto dal ${t.enrollmentYear} (${t.participationYears} anni) &bull; Scende fino al 9,00% nel ${t.fullDiscountYear} (${fmtEur(t.post2007.projectedMinTax)})</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-amber-50/60 dark:bg-amber-950/20 border border-amber-500/20">
+                <div class="text-[10px] uppercase font-bold text-amber-700 dark:text-amber-300">Ante-2007 (${t.pre2007.label.split(' (')[0]})</div>
+                <div class="mt-0.5 text-gray-700 dark:text-gray-200">
+                  Cap. tassabile: <strong>${fmtEur(t.pre2007.taxableCapital)}</strong> &times; <strong>${Number(t.pre2007.ratePct).toLocaleString('it-IT', { maximumFractionDigits: 2 })}% IRPEF</strong> = <strong class="text-amber-600 dark:text-amber-400">-${fmtEur(t.pre2007.estimatedTax)}</strong>
+                </div>
+                <div class="text-[10px] text-gray-500 mt-0.5">Tassazione separata IRPEF media (esclusi rendimenti già tassati)</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-500/20">
+                <div class="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-300">Sintesi Fiscale Finale</div>
+                <div class="mt-0.5 text-gray-700 dark:text-gray-200">
+                  Imposta Totale: <strong class="text-amber-600 dark:text-amber-400">-${fmtEur(t.totalEstimatedTax)}</strong> &bull; Netto: <strong class="text-emerald-600 dark:text-emerald-400">${fmtEur(t.netValue)}</strong>
+                </div>
+                <div class="text-[10px] text-gray-500 mt-0.5">Rendimenti già tassati esenti: <strong>${fmtEur(t.alreadyTaxedYields)}</strong> &bull; Incidenza su NAV: <strong>${Number(t.effectiveRateOnNavPct).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%</strong></div>
+              </div>
+            </div>
+          ` : '';
           strip.innerHTML = `
             <div><span class="text-gray-400 text-[10px] block">Aderente</span><strong class="text-gray-900 dark:text-white">${fmtEur(s.aderente)}</strong></div>
             <div><span class="text-gray-400 text-[10px] block">Azienda</span><strong class="text-gray-900 dark:text-white">${fmtEur(s.azienda)}</strong></div>
@@ -636,6 +666,7 @@
             <div><span class="text-gray-400 text-[10px] block">In Corso</span><strong class="text-blue-600 dark:text-blue-400">${fmtEur(s.inCorso)}</strong></div>
             <div><span class="text-gray-400 text-[10px] block">Valore Quote${s.reportedNavDate ? ' (' + s.reportedNavDate + ')' : ''}</span><strong class="text-gray-900 dark:text-white">${fmtEur(s.valorePosizioneQuote)}</strong></div>
             <div><span class="text-gray-400 text-[10px] block">Rendimento Netto</span><strong class="${s.rendimentoNetto >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}">${fmtEurSigned(s.rendimentoNetto)} (${fmtPct(s.rendimentoPct)})</strong></div>
+            ${taxHtml}
           `;
         }
       }

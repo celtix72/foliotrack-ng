@@ -15,6 +15,7 @@ const {
 } = require('../utils/taxEngine');
 const { getCurrencyRate } = require('../utils/finance');
 const { getCurrencyRatesMap } = require('../services/portfolioAggregationService');
+const { calculatePensionComposedTaxation } = require('../utils/pensionStatement');
 
 const router = express.Router();
 
@@ -320,12 +321,21 @@ router.get('/portfolio-data', (req, res) => {
 
     // Detect if portfolio itself represents an administered/pension category (e.g. POSTE_Emy, Poste_SN, Poste_Mauro, TFR, Pensione, IFIS)
     const portCat = detectPortfolioManualCategory(p);
+    const composedPensionTax = p.type === 'Pensione'
+      ? calculatePensionComposedTaxation(db, p, { totalValue: totalVal })
+      : { isComposed: false };
     const pTaxRateNum = p.taxRate !== undefined && p.taxRate !== null && !isNaN(Number(p.taxRate))
       ? Number(p.taxRate)
       : (p.type === 'Pensione' ? 15.0 : 20.0);
-    const pensionPortfolioRateFraction = pTaxRateNum > 1.0 ? pTaxRateNum / 100.0 : pTaxRateNum;
-    const pensionPortfolioRatePercent = pensionPortfolioRateFraction * 100.0;
-    const pensionDirectTax = p.type === 'Pensione' ? Math.round((totalVal * pensionPortfolioRateFraction) * 100) / 100 : 0.0;
+    const pensionPortfolioRateFraction = composedPensionTax.isComposed
+      ? (composedPensionTax.effectiveRateOnNavPct / 100.0)
+      : (pTaxRateNum > 1.0 ? pTaxRateNum / 100.0 : pTaxRateNum);
+    const pensionPortfolioRatePercent = composedPensionTax.isComposed
+      ? composedPensionTax.effectiveRateOnNavPct
+      : (pensionPortfolioRateFraction * 100.0);
+    const pensionDirectTax = p.type === 'Pensione'
+      ? (composedPensionTax.isComposed ? composedPensionTax.totalEstimatedTax : Math.round((totalVal * pensionPortfolioRateFraction) * 100) / 100)
+      : 0.0;
 
     if (portCat) {
       const existingCatItems = manualHoldings.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === portCat);
@@ -459,12 +469,15 @@ router.get('/portfolio-data', (req, res) => {
     if (p.type === 'Pensione') {
       portfolioEstimatedTax = pensionDirectTax;
       portfolioTax = {
-        isPension: true,
-        taxRate: pensionPortfolioRatePercent,
-        taxRateFormatted: `${pensionPortfolioRatePercent.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`,
-        totalEstimatedTax: portfolioEstimatedTax,
-        grossValue: totalVal,
-        netValue: Math.max(0.0, totalVal - portfolioEstimatedTax),
+        ...(composedPensionTax.isComposed ? composedPensionTax : {
+          isPension: true,
+          isComposed: false,
+          taxRate: pensionPortfolioRatePercent,
+          taxRateFormatted: `${pensionPortfolioRatePercent.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`,
+          totalEstimatedTax: portfolioEstimatedTax,
+          grossValue: totalVal,
+          netValue: Math.max(0.0, totalVal - portfolioEstimatedTax)
+        }),
         equity: {
           grossGain: 0,
           availableMinusvalenze: 0,

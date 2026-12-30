@@ -167,6 +167,8 @@ function createSchema(database) {
       is_archived INTEGER NOT NULL DEFAULT 0,
       archivedAt TEXT DEFAULT NULL,
       taxRate REAL DEFAULT NULL,
+      pensionIrpefRate REAL NOT NULL DEFAULT 25.0,
+      pensionEnrollmentYear INTEGER DEFAULT NULL,
       createdAt TEXT NOT NULL DEFAULT (datetime('now')),
       updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -672,6 +674,8 @@ function createSchema(database) {
   try { database.exec("ALTER TABLE portfolios ADD COLUMN netValue REAL DEFAULT 0.0"); } catch {}
   try { database.exec("ALTER TABLE portfolios ADD COLUMN estimatedTax REAL DEFAULT 0.0"); } catch {}
   try { database.exec("ALTER TABLE portfolios ADD COLUMN taxRate REAL DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE portfolios ADD COLUMN pensionIrpefRate REAL NOT NULL DEFAULT 25.0"); } catch {}
+  try { database.exec("ALTER TABLE portfolios ADD COLUMN pensionEnrollmentYear INTEGER DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE portfolios ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0"); } catch {}
   try { database.exec("ALTER TABLE portfolios ADD COLUMN archivedAt TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE dividend_projections ADD COLUMN source TEXT DEFAULT 'AUTO'"); } catch {}

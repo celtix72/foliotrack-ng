@@ -916,6 +916,94 @@ TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
     assert.equal(imp.portfolio.metrics.totalDividends, 0);
   });
 
+  test('Composed two-tier pension taxation: 2000-2006 IRPEF separata + 2007+ seniority discount (11.70% in 2026, 9% in 2035), excluding already-taxed yields', async () => {
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Telemaco Composed Tax Test',
+        type: 'Pensione',
+        currency: 'EUR',
+        initialCash: 0,
+        pensionIrpefRate: 25.0
+      })
+    });
+    assert.equal(pRes.status, 201);
+    const pId = (await pRes.json()).portfolio.id;
+
+    // Seed pre-2007 (2000-2006) + post-2007 (2007-2026) operations; total value 18000 (> 8000 net contributed -> 10000 already-taxed yields)
+    const sampleOps = [
+      { opType: 'CT', opLabel: 'Contributo', opDate: '2000-10-31', valDate: '2001-01-31', year: 2001, compartment: 'MONOCOMPARTO', contrLav: 1000, contrDatLav: 500, tfr: 500, altro: 0, spese: 100, investedAmount: 1900, unitValue: 10.0, units: 190, actionType: 'BUY' },
+      { opType: 'CT', opLabel: 'Contributo', opDate: '2006-12-31', valDate: '2007-01-31', year: 2007, compartment: 'MONOCOMPARTO', contrLav: 500, contrDatLav: 300, tfr: 300, altro: 0, spese: 0, investedAmount: 1100, unitValue: 10.0, units: 110, actionType: 'BUY' },
+      { opType: 'CT', opLabel: 'Contributo', opDate: '2025-12-31', valDate: '2026-01-30', year: 2026, compartment: 'MONOCOMPARTO', contrLav: 3000, contrDatLav: 1000, tfr: 1000, altro: 0, spese: 0, investedAmount: 5000, unitValue: 10.0, units: 500, actionType: 'BUY' }
+    ];
+    // Total units = 800; Valore Posizione at 2026-11-30 = 18000 -> alreadyTaxedYields = 10000 (exempt!)
+    const impRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-pdf/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        operations: sampleOps,
+        statementMeta: { reportedPositionValue: 18000, reportedNavDate: '2026-11-30' },
+        mode: 'reset'
+      })
+    });
+    assert.equal(impRes.status, 200);
+    const impData = await impRes.json();
+
+    const tax = impData.portfolio.taxation;
+    assert.equal(tax.isPension, true);
+    assert.equal(tax.isComposed, true);
+    assert.equal(tax.enrollmentYear, 2000);
+    assert.equal(tax.fullDiscountYear, 2035);
+    assert.equal(tax.pre2007.taxableCapital, 3000); // 1900 + 1100 (both opDate <= 2006-12-31!)
+    assert.equal(tax.pre2007.ratePct, 25);
+    assert.equal(tax.pre2007.estimatedTax, 750); // 3000 * 25%
+    assert.equal(tax.post2007.taxableCapital, 5000); // opDate >= 2007-01-01
+    // In 2026, enrolled 2000 -> 26 yrs -> 11.70%; dynamically verify expected rate for refYear
+    const expected2026Rate = Math.max(9, Number((15 - Math.max(0, (new Date().getFullYear() - 2000) - 15) * 0.30).toFixed(2)));
+    assert.equal(tax.post2007.ratePct, expected2026Rate);
+    assert.equal(tax.post2007.projectedMinYear, 2035);
+    assert.equal(tax.post2007.projectedMinTax, 450); // 5000 * 9%
+    assert.equal(tax.alreadyTaxedYields, 10000); // 18000 - 8000
+
+    const expectedPostTax = Number((5000 * (expected2026Rate / 100)).toFixed(2));
+    const expectedTotalTax = Number((750 + expectedPostTax).toFixed(2));
+    assert.equal(impData.portfolio.estimatedTax, expectedTotalTax);
+    assert.equal(impData.portfolio.netValue, Number((18000 - expectedTotalTax).toFixed(2)));
+
+    // Verify 2026 & 2035 direct helper calculations match 11.70% and 9.00%
+    const { calculatePensionComposedTaxation } = require('../src/utils/pensionStatement');
+    const testDb = getDb();
+    const portRow = testDb.prepare('SELECT * FROM portfolios WHERE id = ?').get(pId);
+    const sim2026 = calculatePensionComposedTaxation(testDb, portRow, { totalValue: 18000, referenceYear: 2026 });
+    assert.equal(sim2026.post2007.ratePct, 11.7);
+    assert.equal(sim2026.post2007.estimatedTax, 585);
+    assert.equal(sim2026.totalEstimatedTax, 1335); // 750 + 585
+    const sim2035 = calculatePensionComposedTaxation(testDb, portRow, { totalValue: 18000, referenceYear: 2035 });
+    assert.equal(sim2035.post2007.ratePct, 9.0);
+    assert.equal(sim2035.post2007.estimatedTax, 450);
+    assert.equal(sim2035.totalEstimatedTax, 1200); // 750 + 450
+
+    // Updating pensionIrpefRate to 23% via PUT recalculates Pre-2007 tranche + Reports API
+    const updRes = await fetch(`${baseUrl}/api/portfolios/${pId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ pensionIrpefRate: 23.0 })
+    });
+    assert.equal(updRes.status, 200);
+    const updData = await updRes.json();
+    assert.equal(updData.portfolio.taxation.pre2007.ratePct, 23);
+    assert.equal(updData.portfolio.taxation.pre2007.estimatedTax, 690); // 3000 * 23%
+
+    const repRes = await fetch(`${baseUrl}/api/reports/portfolio-data?portfolioId=${pId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(repRes.status, 200);
+    const repData = await repRes.json();
+    assert.equal(repData.portfolios[0].taxation.isComposed, true);
+    assert.equal(repData.portfolios[0].estimatedTax, updData.portfolio.estimatedTax);
+  });
+
   test('Frontend pension_annual_modal.js and portfolio detail views integrate cleanly', () => {
     const modalJs = fs.readFileSync(path.join(__dirname, '../public/pension_annual_modal.js'), 'utf8');
     const detailDesktop = fs.readFileSync(path.join(__dirname, '../private_views/portfolio_detail.html'), 'utf8');

@@ -155,6 +155,10 @@ function renderMobilePortfolios(portfolios) {
     const isIncluded = Boolean(p.include_in_totals);
     const isPension = p.type === 'Pensione';
     const pensionTaxRate = p.taxRate !== null && p.taxRate !== undefined && !isNaN(Number(p.taxRate)) ? Number(p.taxRate) : 15.0;
+    const isComposedTax = Boolean(p.taxation?.isComposed);
+    const pensionTaxBadgeLabel = isComposedTax
+      ? `${Number(p.taxation.effectiveRateOnNavPct || 0).toLocaleString('it-IT', { maximumFractionDigits: 2 })}% su NAV`
+      : `-${pensionTaxRate}%`;
     const netValue = p.netValue !== undefined ? Number(p.netValue) : (p.metrics?.netValue !== undefined ? Number(p.metrics.netValue) : (p.totalValue * (1 - pensionTaxRate / 100)));
     const activeHoldingsCount = Array.isArray(p.metrics?.holdings) ? p.metrics.holdings.filter(h => (Number(h.quantity) || 0) > 1e-6).length : (Number(p.assetCount) || 0);
     const canArchive = Math.abs(Number(p.currentCash) || 0) <= 0.01 && activeHoldingsCount === 0;
@@ -203,7 +207,7 @@ function renderMobilePortfolios(portfolios) {
         <div class="grid grid-cols-2 gap-2 pt-1 border-t border-gray-100 dark:border-white/5 font-mono">
           <div>
             ${isPension ? `
-              <span class="text-[9px] uppercase font-bold text-gray-400 block tracking-wider">Lordo &bull; <span class="text-emerald-600 dark:text-emerald-400">Netto (-${pensionTaxRate}%)</span></span>
+              <span class="text-[9px] uppercase font-bold text-gray-400 block tracking-wider">Lordo &bull; <span class="text-emerald-600 dark:text-emerald-400">Netto (${escapeHtml(pensionTaxBadgeLabel)})</span></span>
               <div class="flex items-baseline space-x-1 mt-0.5">
                 <span class="text-xs font-bold text-gray-900 dark:text-white tabular-nums">${fmtEur(p.totalValue)}</span>
                 <span class="text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">/ ${fmtEur(netValue)}</span>
@@ -323,6 +327,10 @@ function renderDesktopPortfolios(portfolios) {
     const isIncluded = Boolean(p.include_in_totals);
     const isPension = p.type === 'Pensione';
     const pensionTaxRate = p.taxRate !== null && p.taxRate !== undefined && !isNaN(Number(p.taxRate)) ? Number(p.taxRate) : 15.0;
+    const isComposedTax = Boolean(p.taxation?.isComposed);
+    const pensionTaxShortLabel = isComposedTax
+      ? `${Number(p.taxation.effectiveRateOnNavPct || 0).toLocaleString('it-IT', { maximumFractionDigits: 2 })}% su NAV`
+      : `-${pensionTaxRate}%`;
     const netValue = p.netValue !== undefined ? Number(p.netValue) : (p.metrics?.netValue !== undefined ? Number(p.metrics.netValue) : (p.totalValue * (1 - pensionTaxRate / 100)));
     const estimatedTax = p.estimatedTax !== undefined ? Number(p.estimatedTax) : (p.metrics?.estimatedTax !== undefined ? Number(p.metrics.estimatedTax) : (p.totalValue * (pensionTaxRate / 100)));
     const activeHoldingsCount = Array.isArray(p.metrics?.holdings) ? p.metrics.holdings.filter(h => (Number(h.quantity) || 0) > 1e-6).length : (Number(p.assetCount) || 0);
@@ -368,7 +376,7 @@ function renderDesktopPortfolios(portfolios) {
                 </div>
                 <div class="border-l border-gray-200 dark:border-white/10 pl-3">
                   <span class="text-[10px] font-mono uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block font-semibold">
-                    Netto (-${pensionTaxRate}%)
+                    Netto (${escapeHtml(pensionTaxShortLabel)})
                   </span>
                   <div class="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums tracking-tight">
                     ${fmtEur(netValue)}
@@ -431,7 +439,7 @@ function renderDesktopPortfolios(portfolios) {
             </div>
             <div>
               ${isPension ? `
-                <span class="text-gray-400 text-[10px] uppercase block">Imp. Stimata (-${pensionTaxRate}%)</span>
+                <span class="text-gray-400 text-[10px] uppercase block">Imp. Stimata (${escapeHtml(pensionTaxShortLabel)})</span>
                 <span class="font-bold text-blue-600 dark:text-blue-400 tabular-nums">${fmtEur(estimatedTax)}</span>
               ` : `
                 <span class="text-gray-400 text-[10px] uppercase block">Data Inizio</span>
@@ -551,6 +559,8 @@ function openPortfolioModal(portfolioId = null) {
   const form = document.getElementById('portfolioForm');
   const pensionGroup = document.getElementById('modalPensionTaxGroup');
   const taxInput = document.getElementById('modalPortfolioTaxRate');
+  const irpefInput = document.getElementById('modalPortfolioIrpefRate');
+  const enrollInput = document.getElementById('modalPortfolioEnrollmentYear');
   if (!modal || !form) return;
 
   form.reset();
@@ -572,9 +582,13 @@ function openPortfolioModal(portfolioId = null) {
       if (p.type === 'Pensione') {
         if (pensionGroup) pensionGroup.classList.remove('hidden');
         if (taxInput) taxInput.value = p.taxRate !== null && p.taxRate !== undefined ? p.taxRate : 15;
+        if (irpefInput) irpefInput.value = p.pensionIrpefRate !== null && p.pensionIrpefRate !== undefined ? p.pensionIrpefRate : 25;
+        if (enrollInput) enrollInput.value = p.pensionEnrollmentYear || '';
       } else {
         if (pensionGroup) pensionGroup.classList.add('hidden');
         if (taxInput) taxInput.value = '';
+        if (irpefInput) irpefInput.value = '25';
+        if (enrollInput) enrollInput.value = '';
       }
     }
   } else {
@@ -585,6 +599,8 @@ function openPortfolioModal(portfolioId = null) {
     document.getElementById('modalPortfolioIncludeTotals').checked = true;
     if (pensionGroup) pensionGroup.classList.add('hidden');
     if (taxInput) taxInput.value = '15';
+    if (irpefInput) irpefInput.value = '25';
+    if (enrollInput) enrollInput.value = '';
   }
 
   modal.classList.remove('hidden');
@@ -608,10 +624,24 @@ async function handleSavePortfolio(e) {
 
   const type = document.getElementById('modalPortfolioType').value;
   const taxRateInput = document.getElementById('modalPortfolioTaxRate');
+  const irpefInput = document.getElementById('modalPortfolioIrpefRate');
+  const enrollInput = document.getElementById('modalPortfolioEnrollmentYear');
   let taxRateVal = null;
-  if (type === 'Pensione' && taxRateInput) {
-    taxRateVal = parseFloat(taxRateInput.value);
-    if (isNaN(taxRateVal) || taxRateVal < 0) taxRateVal = 15.0;
+  let irpefRateVal = null;
+  let enrollYearVal = null;
+  if (type === 'Pensione') {
+    if (taxRateInput) {
+      taxRateVal = parseFloat(taxRateInput.value);
+      if (isNaN(taxRateVal) || taxRateVal < 0) taxRateVal = 15.0;
+    }
+    if (irpefInput) {
+      const parsedIrpef = parseFloat(irpefInput.value);
+      irpefRateVal = (!isNaN(parsedIrpef) && parsedIrpef >= 0 && parsedIrpef <= 60) ? parsedIrpef : 25.0;
+    }
+    if (enrollInput && enrollInput.value.trim() !== '') {
+      const parsedYr = parseInt(enrollInput.value, 10);
+      if (!isNaN(parsedYr) && parsedYr >= 1970 && parsedYr <= 2100) enrollYearVal = parsedYr;
+    }
   }
 
   const payload = {
@@ -623,7 +653,9 @@ async function handleSavePortfolio(e) {
     initialCash: parseFloat(document.getElementById('modalPortfolioInitialCash').value) || 0,
     color: document.getElementById('modalPortfolioColor').value,
     include_in_totals: document.getElementById('modalPortfolioIncludeTotals').checked ? 1 : 0,
-    taxRate: taxRateVal
+    taxRate: taxRateVal,
+    pensionIrpefRate: irpefRateVal,
+    pensionEnrollmentYear: enrollYearVal
   };
 
   try {

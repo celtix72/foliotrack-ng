@@ -17,6 +17,7 @@ const {
   previewPensionImportDedup,
   importPensionOperations,
   buildPensionYearlyKpis,
+  calculatePensionComposedTaxation,
   upsertAndSyncPensionAnnualSnapshots,
   deletePensionAnnualYear,
   upsertAndSyncPensionOperations,
@@ -141,22 +142,10 @@ function recalculatePortfolio(portfolioId, assetsMap = null) {
   let netValue = Number(metrics.totalValue) || 0.0;
 
   if (portfolio.type === 'Pensione') {
-    const pTaxRate = portfolio.taxRate !== undefined && portfolio.taxRate !== null && !isNaN(Number(portfolio.taxRate))
-      ? Number(portfolio.taxRate)
-      : 15.0;
-
-    const rateFraction = pTaxRate > 1.0 ? pTaxRate / 100.0 : pTaxRate;
-    const ratePercent = pTaxRate > 1.0 ? pTaxRate : pTaxRate * 100.0;
-    estimatedTax = (Number(metrics.totalValue) || 0.0) * rateFraction;
-    netValue = Math.max(0.0, (Number(metrics.totalValue) || 0.0) - estimatedTax);
-
-    taxation = {
-      isPension: true,
-      taxRate: ratePercent,
-      taxRateFormatted: `${ratePercent.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`,
-      totalEstimatedTax: estimatedTax,
-      grossValue: Number(metrics.totalValue) || 0.0,
-      netValue,
+    const composedTax = calculatePensionComposedTaxation(db, portfolio, {
+      totalValue: Number(metrics.totalValue) || 0.0
+    });
+    const zeroBuckets = {
       equity: {
         grossGain: 0,
         availableMinusvalenze: 0,
@@ -182,6 +171,35 @@ function recalculatePortfolio(portfolioId, assetsMap = null) {
       totalTaxable: 0,
       potentialTaxSaving: 0
     };
+
+    if (composedTax && composedTax.isComposed) {
+      estimatedTax = composedTax.totalEstimatedTax;
+      netValue = composedTax.netValue;
+      taxation = {
+        ...composedTax,
+        ...zeroBuckets
+      };
+    } else {
+      const pTaxRate = portfolio.taxRate !== undefined && portfolio.taxRate !== null && !isNaN(Number(portfolio.taxRate))
+        ? Number(portfolio.taxRate)
+        : 15.0;
+
+      const rateFraction = pTaxRate > 1.0 ? pTaxRate / 100.0 : pTaxRate;
+      const ratePercent = pTaxRate > 1.0 ? pTaxRate : pTaxRate * 100.0;
+      estimatedTax = (Number(metrics.totalValue) || 0.0) * rateFraction;
+      netValue = Math.max(0.0, (Number(metrics.totalValue) || 0.0) - estimatedTax);
+
+      taxation = {
+        isPension: true,
+        isComposed: false,
+        taxRate: ratePercent,
+        taxRateFormatted: `${ratePercent.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`,
+        totalEstimatedTax: estimatedTax,
+        grossValue: Number(metrics.totalValue) || 0.0,
+        netValue,
+        ...zeroBuckets
+      };
+    }
   } else {
     taxation = calculatePortfolioUnrealizedTax(metrics.holdings || [], detailedLosses);
     estimatedTax = Number(taxation.totalEstimatedTax) || 0.0;
@@ -464,7 +482,9 @@ router.post('/', (req, res) => {
     startDate = new Date().toISOString().split('T')[0],
     color = '#4f6b92',
     include_in_totals = 1,
-    taxRate = null
+    taxRate = null,
+    pensionIrpefRate = null,
+    pensionEnrollmentYear = null
   } = req.body || {};
 
   if (!name || typeof name !== 'string' || name.trim().length === 0) {
@@ -492,12 +512,28 @@ router.post('/', (req, res) => {
     taxRateNum = 15.0;
   }
 
+  let irpefRateNum = 25.0;
+  if (pensionIrpefRate !== undefined && pensionIrpefRate !== null && pensionIrpefRate !== '') {
+    const parsedIrpef = Number(pensionIrpefRate);
+    if (!isNaN(parsedIrpef) && parsedIrpef >= 0 && parsedIrpef <= 60) {
+      irpefRateNum = parsedIrpef;
+    }
+  }
+
+  let enrollYearNum = null;
+  if (pensionEnrollmentYear !== undefined && pensionEnrollmentYear !== null && pensionEnrollmentYear !== '') {
+    const parsedYr = parseInt(pensionEnrollmentYear, 10);
+    if (Number.isInteger(parsedYr) && parsedYr >= 1970 && parsedYr <= 2100) {
+      enrollYearNum = parsedYr;
+    }
+  }
+
   const createTx = db.transaction(() => {
     const insertPortfolio = db.prepare(`
       INSERT INTO portfolios (
         name, type, currency, costBasisMethod, startDate,
-        initialCash, currentCash, investedCapital, color, include_in_totals, taxRate
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        initialCash, currentCash, investedCapital, color, include_in_totals, taxRate, pensionIrpefRate, pensionEnrollmentYear
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const info = insertPortfolio.run(
@@ -511,7 +547,9 @@ router.post('/', (req, res) => {
       initCashNum,
       color,
       includeTotalsNum,
-      taxRateNum
+      taxRateNum,
+      irpefRateNum,
+      enrollYearNum
     );
 
     const portfolioId = info.lastInsertRowid;
@@ -571,6 +609,8 @@ const handleUpdatePortfolio = (req, res) => {
     color,
     include_in_totals,
     taxRate,
+    pensionIrpefRate,
+    pensionEnrollmentYear,
     startDate,
     initialCash
   } = req.body || {};
@@ -596,6 +636,32 @@ const handleUpdatePortfolio = (req, res) => {
     updatedTaxRate = 15.0;
   }
 
+  let updatedIrpefRate = (portfolio.pensionIrpefRate !== undefined && portfolio.pensionIrpefRate !== null)
+    ? Number(portfolio.pensionIrpefRate)
+    : 25.0;
+  if (pensionIrpefRate !== undefined) {
+    if (pensionIrpefRate === null || pensionIrpefRate === '') {
+      updatedIrpefRate = 25.0;
+    } else {
+      const parsedIrpef = Number(pensionIrpefRate);
+      if (!isNaN(parsedIrpef) && parsedIrpef >= 0 && parsedIrpef <= 60) {
+        updatedIrpefRate = parsedIrpef;
+      }
+    }
+  }
+
+  let updatedEnrollYear = portfolio.pensionEnrollmentYear ?? null;
+  if (pensionEnrollmentYear !== undefined) {
+    if (pensionEnrollmentYear === null || pensionEnrollmentYear === '') {
+      updatedEnrollYear = null;
+    } else {
+      const parsedYr = parseInt(pensionEnrollmentYear, 10);
+      if (Number.isInteger(parsedYr) && parsedYr >= 1970 && parsedYr <= 2100) {
+        updatedEnrollYear = parsedYr;
+      }
+    }
+  }
+
   db.prepare(`
     UPDATE portfolios
     SET name = ?,
@@ -605,6 +671,8 @@ const handleUpdatePortfolio = (req, res) => {
         color = ?,
         include_in_totals = ?,
         taxRate = ?,
+        pensionIrpefRate = ?,
+        pensionEnrollmentYear = ?,
         startDate = ?,
         initialCash = ?,
         updatedAt = datetime('now')
@@ -617,6 +685,8 @@ const handleUpdatePortfolio = (req, res) => {
     updatedColor,
     updatedInclude,
     updatedTaxRate,
+    updatedIrpefRate,
+    updatedEnrollYear,
     updatedStartDate,
     updatedInitialCash,
     portfolioId

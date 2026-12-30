@@ -1010,7 +1010,13 @@
 
             let taxSubNote = 'Imposta latente su plusvalenze posizioni aperte';
             if (cur.isPensionTax) {
-              taxSubNote = `Aliquota Fondo Pensione ${p.taxation?.taxRateFormatted || '15%'} su NAV`;
+              if (p.taxation?.isComposed) {
+                const postPct = Number(p.taxation.post2007?.ratePct ?? 11.7).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                const prePct = Number(p.taxation.pre2007?.ratePct ?? 25).toLocaleString('it-IT', { maximumFractionDigits: 2 });
+                taxSubNote = `Regime Misto Fondo Pensione: Post-2007 ${postPct}% + Ante-2007 ${prePct}% IRPEF (su cap. netto, rendimenti già tassati esclusi)`;
+              } else {
+                taxSubNote = `Aliquota Fondo Pensione ${p.taxation?.taxRateFormatted || '15%'} su NAV`;
+              }
             } else if ((cur.compensatedFromLatent || 0) > 0 || (cur.compensatedFromZainetto || 0) > 0) {
               const compParts = [];
               if ((cur.compensatedFromLatent || 0) > 0) {
