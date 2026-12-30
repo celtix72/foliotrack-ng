@@ -8,6 +8,7 @@
 (function () {
   let modalContainer = null;
   let currentEditingTxId = null;
+  let currentEditingOriginalTx = null;
   let searchDebounceTimer = null;
   let userPortfolios = [];
 
@@ -112,11 +113,26 @@
                 <option value="INTEREST">INTEREST - Cedola Obbligazione / BTP</option>
                 <option value="DEPOSIT">DEPOSIT - Versamento Liquidità</option>
                 <option value="WITHDRAWAL">WITHDRAWAL - Prelievo Liquidità</option>
+                <option value="TRANSFER">TRANSFER - Trasferimento tra Portafogli</option>
                 <option value="FEE">FEE - Commissioni di Gestione</option>
                 <option value="TAX">TAX - Imposta di Bollo / Capital Gain</option>
                 <option value="SPLIT">SPLIT - Frazionamento Azionario</option>
               </select>
             </div>
+          </div>
+
+          <!-- Transfer Target Portfolio & Liquidity Check (Visible on TRANSFER) -->
+          <div id="transferTargetRow" class="hidden space-y-2 p-3 rounded-xl border border-indigo-500/25 bg-indigo-50/40 dark:bg-indigo-950/20">
+            <div>
+              <label for="txTargetPortfolio" class="block text-xs font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                Portafoglio di Destinazione *
+              </label>
+              <select id="txTargetPortfolio" name="targetPortfolioId"
+                class="mt-1 block w-full px-3 py-2 rounded-xl border border-indigo-300/70 dark:border-indigo-500/30 bg-white dark:bg-[#141416] text-gray-900 dark:text-white text-xs font-medium focus:ring-2 focus:ring-indigo-500 focus:outline-none">
+                <!-- Dynamically loaded -->
+              </select>
+            </div>
+            <div id="transferLiquidityBanner" class="text-[11px] font-mono p-2 rounded-lg border"></div>
           </div>
 
           <!-- Quick-Pick Holdings in Portfolio (Visible on SELL & DIVIDEND) -->
@@ -596,6 +612,94 @@
     return true;
   }
 
+  function populateTargetPortfolioOptions(preserveSelection = true) {
+    const srcSelect = document.getElementById('txPortfolio');
+    const dstSelect = document.getElementById('txTargetPortfolio');
+    if (!srcSelect || !dstSelect) return;
+
+    const srcId = String(srcSelect.value || '');
+    const prevDst = preserveSelection ? String(dstSelect.value || '') : '';
+    const others = userPortfolios.filter(p => String(p.id) !== srcId);
+
+    if (others.length === 0) {
+      dstSelect.innerHTML = '<option value="">-- Nessun altro portafoglio disponibile --</option>';
+      dstSelect.value = '';
+      return;
+    }
+
+    dstSelect.innerHTML = others.map(p => {
+      const cashVal = Number(p.currentCash) || 0;
+      const sym = getCurrencySymbol(p.currency || 'EUR');
+      const cashFmt = `${sym} ${cashVal.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      return `<option value="${p.id}">${escapeHtml(p.name)} (${escapeHtml(p.currency || 'EUR')} • Liq: ${escapeHtml(cashFmt)})</option>`;
+    }).join('');
+
+    if (prevDst && dstSelect.querySelector(`option[value="${prevDst}"]`)) {
+      dstSelect.value = prevDst;
+    }
+  }
+
+  function validateTransferLiquidity() {
+    const type = document.getElementById('txType')?.value || 'BUY';
+    const banner = document.getElementById('transferLiquidityBanner');
+    const submitBtn = document.getElementById('txModalSubmitBtn');
+    const srcId = document.getElementById('txPortfolio')?.value;
+    const dstId = document.getElementById('txTargetPortfolio')?.value;
+    const directAmt = parseFloat(document.getElementById('txAmount')?.value) || 0;
+
+    if (type !== 'TRANSFER') {
+      if (banner) {
+        banner.textContent = '';
+        banner.className = 'hidden text-[11px] font-mono p-2 rounded-lg border';
+      }
+      return true;
+    }
+
+    const srcPort = userPortfolios.find(p => String(p.id) === String(srcId));
+    const dstPort = userPortfolios.find(p => String(p.id) === String(dstId));
+    if (!srcPort || !dstPort) {
+      if (banner) {
+        banner.className = 'text-[11px] font-mono p-2 rounded-lg border bg-rose-50 dark:bg-rose-950/30 border-rose-500/30 text-rose-700 dark:text-rose-300';
+        banner.textContent = '⚠️ Crea almeno un secondo portafoglio per eseguire un trasferimento.';
+      }
+      if (submitBtn) submitBtn.disabled = true;
+      return false;
+    }
+
+    const srcCurr = (srcPort.currency || 'EUR').toUpperCase();
+    const srcSym = getCurrencySymbol(srcCurr);
+    let availableCash = Number(srcPort.currentCash) || 0;
+    if (
+      currentEditingTxId &&
+      currentEditingOriginalTx &&
+      currentEditingOriginalTx.type === 'TRANSFER' &&
+      String(currentEditingOriginalTx.portfolioId) === String(srcPort.id) &&
+      Number(currentEditingOriginalTx.amount) < 0
+    ) {
+      availableCash += Math.abs(Number(currentEditingOriginalTx.amount) || 0);
+    }
+
+    const fmtCash = (v) => `${srcSym} ${Number(v || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    if (directAmt > availableCash + 1e-6) {
+      if (banner) {
+        banner.className = 'text-[11px] font-mono p-2 rounded-lg border bg-rose-50 dark:bg-rose-950/30 border-rose-500/30 text-rose-700 dark:text-rose-300';
+        banner.textContent = `⚠️ Liquidità insufficiente in ${srcPort.name}: disponibile ${fmtCash(availableCash)}, richiesto ${fmtCash(directAmt)}.`;
+      }
+      if (submitBtn) submitBtn.disabled = true;
+      return false;
+    }
+
+    const dstCurr = (dstPort.currency || 'EUR').toUpperCase();
+    const fxNote = srcCurr !== dstCurr ? ` • Cambio automatico ${srcCurr} → ${dstCurr}` : '';
+    if (banner) {
+      banner.className = 'text-[11px] font-mono p-2 rounded-lg border bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-500/30 text-emerald-800 dark:text-emerald-300';
+      banner.textContent = `💧 Disponibile in ${srcPort.name}: ${fmtCash(availableCash)} → Deposito in ${dstPort.name}${fxNote}`;
+    }
+    if (submitBtn) submitBtn.disabled = false;
+    return true;
+  }
+
   function recalculateModalCountervalue() {
     const type = document.getElementById('txType')?.value || 'BUY';
     const qty = parseFloat(document.getElementById('txQuantity')?.value) || 0;
@@ -609,6 +713,9 @@
 
     updateCurrencyLabels();
     validateSellQuantity();
+    if (type === 'TRANSFER') {
+      validateTransferLiquidity();
+    }
 
     // 1. Calculate native countervalue in asset currency ($ if USD, € if EUR)
     const isDirectType = ['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(type);
@@ -653,6 +760,10 @@
         counterLabelEl.textContent = `Controvalore Netto Dividendo (${curr}):`;
       } else if (type === 'INTEREST') {
         counterLabelEl.textContent = `Controvalore Netto Cedola (${curr}):`;
+      } else if (type === 'TRANSFER') {
+        const srcName = userPortfolios.find(p => String(p.id) === String(document.getElementById('txPortfolio')?.value))?.name || 'Origine';
+        const dstName = userPortfolios.find(p => String(p.id) === String(document.getElementById('txTargetPortfolio')?.value))?.name || 'Destinazione';
+        counterLabelEl.textContent = `Trasferimento ${srcName} → ${dstName} (${curr}):`;
       } else {
         counterLabelEl.textContent = `Controvalore (${curr}):`;
       }
@@ -692,11 +803,14 @@
     const tickerInputWrap = document.getElementById('tickerInputWrap');
     const tickerRequiredStar = document.getElementById('tickerRequiredStar');
     const directAmountRow = document.getElementById('directAmountRow');
+    const transferTargetRow = document.getElementById('transferTargetRow');
     const feesRow = document.getElementById('feesRow');
     const priceRow = document.getElementById('priceRow');
     const quantityCol = document.getElementById('quantityCol');
     const badgeDot = document.getElementById('txModalBadgeDot');
     const submitBtn = document.getElementById('txModalSubmitBtn');
+    const srcSelect = document.getElementById('txPortfolio');
+    const dstSelect = document.getElementById('txTargetPortfolio');
 
     if (['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(type)) {
       tickerRow.classList.add('hidden');
@@ -717,11 +831,36 @@
       quantityCol.classList.remove('hidden');
     }
 
+    if (transferTargetRow) {
+      if (type === 'TRANSFER') {
+        transferTargetRow.classList.remove('hidden');
+        populateTargetPortfolioOptions(true);
+        const srcPort = userPortfolios.find(p => String(p.id) === String(srcSelect?.value));
+        if (srcPort && srcPort.currency) {
+          const currSel = document.getElementById('txCurrency');
+          if (currSel) currSel.value = srcPort.currency.toUpperCase();
+        }
+        if (srcSelect && dstSelect) {
+          const isEditingTransfer = Boolean(currentEditingTxId && currentEditingOriginalTx?.type === 'TRANSFER');
+          srcSelect.disabled = isEditingTransfer;
+          dstSelect.disabled = isEditingTransfer;
+        }
+      } else {
+        transferTargetRow.classList.add('hidden');
+        if (srcSelect) srcSelect.disabled = false;
+        if (dstSelect) dstSelect.disabled = false;
+      }
+    }
+
     if (badgeDot && submitBtn) {
       if (type === 'SELL') {
         badgeDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500';
         submitBtn.className = 'btn-pill px-6 py-2 bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white text-xs font-medium transition shadow-md shadow-rose-600/20';
         submitBtn.textContent = currentEditingTxId ? 'Aggiorna Vendita (SELL)' : 'Conferma Vendita (SELL)';
+      } else if (type === 'TRANSFER') {
+        badgeDot.className = 'w-2.5 h-2.5 rounded-full bg-indigo-500';
+        submitBtn.className = 'btn-pill px-6 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white text-xs font-medium transition shadow-md shadow-indigo-600/20';
+        submitBtn.textContent = currentEditingTxId ? 'Aggiorna Trasferimento' : 'Esegui Trasferimento';
       } else {
         badgeDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500';
         submitBtn.className = 'btn-pill px-6 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white text-xs font-medium transition shadow-md shadow-emerald-600/20';
@@ -732,6 +871,7 @@
     updateHoldingsQuickPick(options);
     updateCurrencyLabels();
     recalculateModalCountervalue();
+    validateTransferLiquidity();
   }
 
   async function searchTickers(query) {
@@ -836,19 +976,29 @@
     const priceInput = document.getElementById('txPrice');
     if (priceInput && priceInput.dataset) delete priceInput.dataset.autoFilledPrice;
     currentEditingTxId = options.id || null;
+    currentEditingOriginalTx = currentEditingTxId ? { ...options } : null;
     const titleEl = document.getElementById('txModalTitle');
     const cleanType = (options.type || 'BUY').toUpperCase();
     const isSell = cleanType === 'SELL';
     const isDirectType = ['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(cleanType);
     titleEl.textContent = currentEditingTxId
       ? 'Modifica Transazione'
-      : (isSell ? 'Nuova Vendita Titolo (SELL)' : 'Nuova Transazione');
+      : (isSell ? 'Nuova Vendita Titolo (SELL)' : (cleanType === 'TRANSFER' ? 'Nuovo Trasferimento tra Portafogli' : 'Nuova Transazione'));
 
     // Set default date to today
     document.getElementById('txDate').value = options.date ? String(options.date).slice(0, 10) : new Date().toISOString().split('T')[0];
 
     if (options.portfolioId) document.getElementById('txPortfolio').value = options.portfolioId;
     if (options.type) document.getElementById('txType').value = cleanType;
+    if (cleanType === 'TRANSFER') {
+      populateTargetPortfolioOptions(false);
+      if (options.linkedPortfolioId) {
+        const dstEl = document.getElementById('txTargetPortfolio');
+        if (dstEl && dstEl.querySelector(`option[value="${options.linkedPortfolioId}"]`)) {
+          dstEl.value = options.linkedPortfolioId;
+        }
+      }
+    }
 
     const selectedPortfolioId = document.getElementById('txPortfolio').value;
     const openHoldings = getOpenHoldingsInPortfolio(selectedPortfolioId);
@@ -892,7 +1042,8 @@
     if (isDirectType) {
       document.getElementById('txQuantity').value = optQty > 0 ? optQty : '';
       document.getElementById('txPrice').value = optPrice > 0 ? optPrice : '';
-      document.getElementById('txAmount').value = optAmt > 0 ? optAmt : (optQty > 0 && optPrice > 0 ? Number((optQty * optPrice).toFixed(2)) : '');
+      const directVal = Math.abs(Number(options.amount) || 0);
+      document.getElementById('txAmount').value = directVal > 0 ? directVal : (optQty > 0 && optPrice > 0 ? Number((optQty * optPrice).toFixed(2)) : '');
     } else {
       // Never leak hidden stale txAmount into quantity*price+/-fees transactions (BUY/SELL/DIVIDEND/INTEREST)
       document.getElementById('txAmount').value = '';
@@ -933,7 +1084,12 @@
       document.body.classList.remove('overflow-hidden');
       document.getElementById('transactionForm').reset();
       document.getElementById('txModalAlert').classList.add('hidden');
+      const srcEl = document.getElementById('txPortfolio');
+      const dstEl = document.getElementById('txTargetPortfolio');
+      if (srcEl) srcEl.disabled = false;
+      if (dstEl) dstEl.disabled = false;
       currentEditingTxId = null;
+      currentEditingOriginalTx = null;
     }
   }
 
@@ -944,6 +1100,17 @@
     document.getElementById('txPortfolio').addEventListener('change', () => {
       updateHoldingsQuickPick();
       validateSellQuantity();
+      if (document.getElementById('txType')?.value === 'TRANSFER') {
+        populateTargetPortfolioOptions(true);
+        const srcPort = userPortfolios.find(p => String(p.id) === String(document.getElementById('txPortfolio')?.value));
+        if (srcPort?.currency && document.getElementById('txCurrency')) {
+          document.getElementById('txCurrency').value = srcPort.currency.toUpperCase();
+        }
+      }
+      recalculateModalCountervalue();
+    });
+
+    document.getElementById('txTargetPortfolio')?.addEventListener('change', () => {
       recalculateModalCountervalue();
     });
 
@@ -1009,10 +1176,13 @@
       const submitBtn = document.getElementById('txModalSubmitBtn');
 
       const formData = new FormData(e.target);
-      const cleanType = (formData.get('type') || '').toUpperCase().trim();
+      const cleanType = (document.getElementById('txType')?.value || formData.get('type') || '').toUpperCase().trim();
       const isDirectType = ['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(cleanType);
+      const selectedPortId = parseInt(document.getElementById('txPortfolio')?.value || formData.get('portfolioId'), 10);
+      const selectedTargetPortRaw = document.getElementById('txTargetPortfolio')?.value || formData.get('targetPortfolioId');
+      const selectedTargetPortId = selectedTargetPortRaw ? parseInt(selectedTargetPortRaw, 10) : null;
       const payload = {
-        portfolioId: parseInt(formData.get('portfolioId'), 10),
+        portfolioId: selectedPortId,
         type: cleanType,
         assetTicker: formData.get('assetTicker') ? formData.get('assetTicker').trim().toUpperCase() : null,
         date: formData.get('date'),
@@ -1022,10 +1192,29 @@
         tax: parseFloat(formData.get('tax')) || 0,
         exchangeRate: parseFloat(formData.get('exchangeRate')) || 1.0,
         amount: isDirectType ? (parseFloat(formData.get('amount')) || 0) : 0,
-        notes: formData.get('notes') ? formData.get('notes').trim() : ''
+        notes: formData.get('notes') ? formData.get('notes').trim() : '',
+        ...(cleanType === 'TRANSFER' && selectedTargetPortId ? { targetPortfolioId: selectedTargetPortId } : {})
       };
 
       // Strict validation before dispatch
+      if (payload.type === 'TRANSFER') {
+        if (!selectedTargetPortId || selectedTargetPortId === payload.portfolioId) {
+          alertBox.className = 'p-3 rounded-xl text-xs font-medium font-mono bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800/40';
+          alertBox.textContent = 'Errore: Seleziona un portafoglio di destinazione valido e diverso da quello di origine.';
+          alertBox.classList.remove('hidden');
+          return;
+        }
+        if (payload.amount <= 0) {
+          alertBox.className = 'p-3 rounded-xl text-xs font-medium font-mono bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border border-rose-200 dark:border-rose-800/40';
+          alertBox.textContent = 'Errore: Inserisci un importo di trasferimento maggiore di 0.';
+          alertBox.classList.remove('hidden');
+          return;
+        }
+        if (!validateTransferLiquidity()) {
+          return;
+        }
+      }
+
       if (payload.type === 'SELL') {
         if (!validateSellQuantity()) {
           return;
@@ -1079,7 +1268,9 @@
         submitBtn.disabled = false;
         submitBtn.textContent = payload.type === 'SELL'
           ? (currentEditingTxId ? 'Aggiorna Vendita (SELL)' : 'Conferma Vendita (SELL)')
-          : (currentEditingTxId ? 'Aggiorna Movimento' : 'Salva Movimento');
+          : (payload.type === 'TRANSFER'
+            ? (currentEditingTxId ? 'Aggiorna Trasferimento' : 'Esegui Trasferimento')
+            : (currentEditingTxId ? 'Aggiorna Movimento' : 'Salva Movimento'));
       }
     });
   }

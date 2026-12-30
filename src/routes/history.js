@@ -927,7 +927,7 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
       SELECT type, amount, quantity, price, date, notes, portfolioId
       FROM transactions
       WHERE portfolioId IN (${placeholders})
-        AND type IN ('DEPOSIT', 'WITHDRAWAL', 'TAX')
+        AND UPPER(type) IN ('DEPOSIT', 'WITHDRAWAL', 'TRANSFER', 'TAX')
       ORDER BY date ASC, id ASC
     `).all(...portfolioIds);
 
@@ -951,11 +951,21 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
     }
 
     for (const tx of txs) {
+      const txType = String(tx.type || '').toUpperCase();
+      if (txType === 'TRANSFER') {
+        const signedAmt = Number(tx.amount) || 0.0;
+        if (signedAmt > 0) {
+          cashFlows.push({ date: tx.date, amount: -signedAmt });
+        } else if (signedAmt < 0) {
+          cashFlows.push({ date: tx.date, amount: Math.abs(signedAmt) });
+        }
+        continue;
+      }
       const amt = Number(tx.amount) || (Number(tx.quantity) * Number(tx.price)) || 0.0;
       if (amt <= 0) continue;
-      if (tx.type === 'DEPOSIT') {
+      if (txType === 'DEPOSIT') {
         cashFlows.push({ date: tx.date, amount: -amt }); // Outflow from investor to portfolio
-      } else if (tx.type === 'WITHDRAWAL') {
+      } else if (txType === 'WITHDRAWAL') {
         cashFlows.push({ date: tx.date, amount: amt });  // Inflow to investor from portfolio
       }
     }

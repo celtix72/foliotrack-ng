@@ -245,5 +245,171 @@ describe('Transactions Advanced Filters & Running Cash Balance Engine', () => {
     assert.strictEqual(dName.success, true);
     assert.strictEqual(dName.total, 3);
   });
+
+  test('Portfolio-to-portfolio TRANSFER validates liquidity, creates linked withdrawal/deposit legs, updates KPIs/charts/XIRR, and syncs edits/deletes', async () => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const yesterdayStr = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+    const twoDaysAgoStr = new Date(Date.now() - 2 * 86400000).toISOString().split('T')[0];
+
+    // Create dedicated Source (5000 EUR) & Destination (1000 EUR) portfolios with clean history
+    const pSrcRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ name: 'Transfer Source EUR', type: 'Investimento', currency: 'EUR', initialCash: 5000, startDate: twoDaysAgoStr })
+    });
+    const srcPortId = (await pSrcRes.json()).portfolio.id;
+
+    const pDstRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ name: 'Transfer Dest EUR', type: 'Trading', currency: 'EUR', initialCash: 1000, startDate: twoDaysAgoStr })
+    });
+    const dstPortId = (await pDstRes.json()).portfolio.id;
+
+    // 1. Reject transfer to self
+    const selfRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: srcPortId, targetPortfolioId: srcPortId, type: 'TRANSFER', date: yesterdayStr, amount: 500 })
+    });
+    assert.strictEqual(selfRes.status, 400);
+
+    // 2. Reject transfer exceeding available liquidity (requested 6000 > 5000)
+    const overRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: srcPortId, targetPortfolioId: dstPortId, type: 'TRANSFER', date: yesterdayStr, amount: 6000 })
+    });
+    assert.strictEqual(overRes.status, 400);
+    const overData = await overRes.json();
+    assert.ok(overData.error.includes('Liquidità insufficiente'));
+
+    // 3. Reject backdated transfer before initial deposit date
+    const earlyRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: srcPortId, targetPortfolioId: dstPortId, type: 'TRANSFER', date: '2020-01-01', amount: 500 })
+    });
+    assert.strictEqual(earlyRes.status, 400);
+    const earlyData = await earlyRes.json();
+    assert.ok(earlyData.error.includes('Liquidità insufficiente'));
+
+    // Baseline totals before transfer
+    const beforeTotalsRes = await fetch(`${baseUrl}/api/portfolios`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const beforeTotals = (await beforeTotalsRes.json()).totals;
+
+    // 4. Execute valid transfer of 2000 EUR from Source -> Destination
+    const okRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: srcPortId,
+        targetPortfolioId: dstPortId,
+        type: 'TRANSFER',
+        date: yesterdayStr,
+        amount: 2000,
+        notes: 'Spostamento capitale'
+      })
+    });
+    assert.strictEqual(okRes.status, 201);
+    const okData = await okRes.json();
+    assert.strictEqual(okData.success, true);
+    assert.strictEqual(okData.transaction.type, 'TRANSFER');
+    assert.strictEqual(okData.transaction.amount, -2000);
+    assert.strictEqual(okData.counterpartTransaction.type, 'TRANSFER');
+    assert.strictEqual(okData.counterpartTransaction.amount, 2000);
+    assert.strictEqual(okData.transaction.linkedTransactionId, okData.counterpartTransaction.id);
+    assert.strictEqual(okData.counterpartTransaction.linkedTransactionId, okData.transaction.id);
+
+    // Verify individual portfolio balances & investedCapital
+    assert.strictEqual(okData.portfolio.currentCash, 3000);
+    assert.strictEqual(okData.portfolio.investedCapital, 3000);
+    assert.strictEqual(okData.targetPortfolio.currentCash, 3000);
+    assert.strictEqual(okData.targetPortfolio.investedCapital, 3000);
+
+    // Verify global totals conserved across transfer
+    const afterTotalsRes = await fetch(`${baseUrl}/api/portfolios`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const afterTotals = (await afterTotalsRes.json()).totals;
+    assert.strictEqual(Math.round(afterTotals.currentCash), Math.round(beforeTotals.currentCash));
+    assert.strictEqual(Math.round(afterTotals.investedCapital), Math.round(beforeTotals.investedCapital));
+    assert.strictEqual(Math.round(afterTotals.totalValue), Math.round(beforeTotals.totalValue));
+
+    // Verify /api/transactions summary & linked metadata on source and destination
+    const srcTxList = await (await fetch(`${baseUrl}/api/transactions?portfolioId=${srcPortId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.strictEqual(srcTxList.summary.totalInflow, 5000);
+    assert.strictEqual(srcTxList.summary.totalOutflow, 2000);
+    assert.strictEqual(srcTxList.transactions[0].linkedPortfolioId, dstPortId);
+    assert.strictEqual(srcTxList.transactions[0].linkedPortfolioName, 'Transfer Dest EUR');
+
+    // Verify history charts & KPIs (TWR / PeriodGain / cashFlows / XIRR) for source, dest, and aggregated
+    const srcHist = await (await fetch(`${baseUrl}/api/history/performance?portfolioId=${srcPortId}&range=1M`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.strictEqual(srcHist.periodReturnPercent, 0, 'TWR must be immune to outgoing transfer cash flow');
+    assert.strictEqual(srcHist.periodGain, 0, 'Period gain must not treat outgoing transfer as a loss');
+    assert.ok(srcHist.cashFlows.some(cf => cf.type === 'TRANSFER' && cf.signedAmount === -2000));
+
+    const dstHist = await (await fetch(`${baseUrl}/api/history/performance?portfolioId=${dstPortId}&range=1M`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.strictEqual(dstHist.periodReturnPercent, 0, 'TWR must be immune to incoming transfer cash flow');
+    assert.strictEqual(dstHist.periodGain, 0, 'Period gain must not treat incoming transfer as a gain');
+    assert.ok(dstHist.cashFlows.some(cf => cf.type === 'TRANSFER' && cf.signedAmount === 2000));
+
+    const dstMetrics = await (await fetch(`${baseUrl}/api/history/metrics?portfolioId=${dstPortId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.strictEqual(dstMetrics.metrics.totalValue, 3000);
+    assert.strictEqual(dstMetrics.metrics.investedCapital, 3000);
+    assert.strictEqual(dstMetrics.metrics.totalGain, 0);
+
+    // 5. Edit linked transfer to 1500 EUR (also test rejecting edit to 6000 > 5000)
+    const badEditRes = await fetch(`${baseUrl}/api/transactions/${okData.transaction.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ type: 'TRANSFER', date: todayStr, amount: 6000, notes: 'Troppo' })
+    });
+    assert.strictEqual(badEditRes.status, 400);
+
+    const goodEditRes = await fetch(`${baseUrl}/api/transactions/${okData.transaction.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ type: 'TRANSFER', date: todayStr, amount: 1500, notes: 'Aggiornato' })
+    });
+    assert.strictEqual(goodEditRes.status, 200);
+    const goodEditData = await goodEditRes.json();
+    assert.strictEqual(goodEditData.portfolio.currentCash, 3500);
+    assert.strictEqual(goodEditData.targetPortfolio.currentCash, 2500);
+
+    // 6. Delete either leg deletes BOTH linked legs and restores exact balances
+    const delRes = await fetch(`${baseUrl}/api/transactions/${okData.counterpartTransaction.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.strictEqual(delRes.status, 200);
+
+    const srcAfterDel = await (await fetch(`${baseUrl}/api/portfolios/${srcPortId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    const dstAfterDel = await (await fetch(`${baseUrl}/api/portfolios/${dstPortId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.strictEqual(srcAfterDel.portfolio.currentCash, 5000);
+    assert.strictEqual(dstAfterDel.portfolio.currentCash, 1000);
+
+    // 7. Verify frontend TransactionModal exposes TRANSFER option, target portfolio selector, and liquidity check
+    const modalCode = fs.readFileSync(path.join(__dirname, '..', 'public', 'transaction_modal.js'), 'utf8');
+    assert.ok(modalCode.includes('value="TRANSFER"'));
+    assert.ok(modalCode.includes('id="transferTargetRow"'));
+    assert.ok(modalCode.includes('id="txTargetPortfolio"'));
+    assert.ok(modalCode.includes('function validateTransferLiquidity('));
+    assert.ok(modalCode.includes('targetPortfolioId'));
+  });
 });
 

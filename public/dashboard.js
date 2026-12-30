@@ -4425,7 +4425,10 @@
         const valStr = abs >= 1000
           ? `${(abs / 1000).toFixed(abs >= 10000 ? 0 : 1)}k`
           : `${Math.round(abs)}`;
-        if (hasTransfer || (hasDep && hasWdr)) return `⇄ €${valStr}`;
+        if (hasTransfer || (hasDep && hasWdr)) {
+          const sign = net > 0 ? '+' : (net < 0 ? '-' : '');
+          return `⇄ ${sign}€${valStr}`;
+        }
         return `${net >= 0 ? '+' : '-'}€${valStr}`;
       };
 

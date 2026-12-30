@@ -3,7 +3,7 @@ const multer = require('multer');
 const { db, getSetting } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { recalculatePortfolio, checkPortfolioAccess, getAssetsMap } = require('./portfolios');
-const { computeTransactionCashDelta } = require('../utils/finance');
+const { computeTransactionCashDelta, getCurrencyRate } = require('../utils/finance');
 const { TRANSACTION_TYPES, normalizeAssetType, isManualAssetType, getDefaultRiskCategory, getAssetTypeLabel } = require('../utils/constants');
 const { parseBrokerCsv, detectBroker } = require('../utils/brokerParsers');
 const { exportWealthfolioCsv } = require('../utils/exportFormats');
@@ -182,8 +182,13 @@ function computeTransactionAmount(type, quantity, price, commission, tax, exchan
   const comm = Number(commission) || 0.0;
   const tx = Number(tax) || 0.0;
   const fx = Number(exchangeRate) || 1.0;
-  const specified = Number(rawAmount) || 0.0;
+  const rawNum = (rawAmount !== undefined && rawAmount !== null && rawAmount !== '') ? Number(rawAmount) : NaN;
 
+  if (type === 'TRANSFER' && isFinite(rawNum) && rawNum !== 0) {
+    return rawNum;
+  }
+
+  const specified = isFinite(rawNum) ? rawNum : 0.0;
   if (specified > 0) {
     return specified;
   }
@@ -201,6 +206,7 @@ function computeTransactionAmount(type, quantity, price, commission, tax, exchan
       return Math.max(0, grossEur - commEur - tx);
     case 'DEPOSIT':
     case 'WITHDRAWAL':
+    case 'TRANSFER':
       return grossEur;
     case 'FEE':
     case 'TAX':
@@ -208,6 +214,81 @@ function computeTransactionAmount(type, quantity, price, commission, tax, exchan
     default:
       return grossEur;
   }
+}
+
+/**
+ * Validates that `portfolioId` has at least `requestedAmount` of available cash
+ * both at the transfer date (chronological running cash) and in its live balance.
+ */
+function validateSourcePortfolioLiquidityForTransfer({ portfolioId, dateStr, requestedAmount, excludeTxIds = [] }) {
+  const port = db.prepare('SELECT id, name, currency, initialCash FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!port) {
+    return { ok: false, error: 'Portafoglio di origine non trovato.' };
+  }
+
+  const excludeSet = new Set((Array.isArray(excludeTxIds) ? excludeTxIds : []).map(id => Number(id)));
+  const allTxs = db.prepare(`
+    SELECT id, type, quantity, price, commission, tax, exchangeRate, amount, date, notes
+    FROM transactions
+    WHERE portfolioId = ?
+    ORDER BY date ASC, id ASC
+  `).all(portfolioId).filter(t => !excludeSet.has(Number(t.id)));
+
+  const hasInitialDeposit = allTxs.some(t => t.type === 'DEPOSIT' && t.notes === 'Deposito iniziale');
+  let running = hasInitialDeposit ? 0.0 : (Number(port.initialCash) || 0.0);
+
+  const cleanDate = String(dateStr || '').slice(0, 10);
+  let cashAtDate = running;
+  let minFutureCashAfterDate = Infinity;
+  let passedDate = false;
+
+  for (const tx of allTxs) {
+    const txDate = String(tx.date || '').slice(0, 10);
+    if (!passedDate && cleanDate && txDate > cleanDate) {
+      cashAtDate = running;
+      passedDate = true;
+      minFutureCashAfterDate = running;
+    }
+    running += computeTransactionCashDelta(tx);
+    if (passedDate && running < minFutureCashAfterDate) {
+      minFutureCashAfterDate = running;
+    }
+  }
+  if (!passedDate) {
+    cashAtDate = running;
+    minFutureCashAfterDate = running;
+  }
+
+  const currentCashNow = running;
+  const curr = port.currency || 'EUR';
+  const fmtMoney = (v) => `${curr} ${Number(v || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  if (currentCashNow < requestedAmount - 1e-6) {
+    return {
+      ok: false,
+      availableNow: currentCashNow,
+      availableAtDate: cashAtDate,
+      error: `Liquidità insufficiente nel portafoglio "${port.name}": disponibile ${fmtMoney(currentCashNow)}, richiesto ${fmtMoney(requestedAmount)}.`
+    };
+  }
+  if (cashAtDate < requestedAmount - 1e-6) {
+    return {
+      ok: false,
+      availableNow: currentCashNow,
+      availableAtDate: cashAtDate,
+      error: `Liquidità insufficiente nel portafoglio "${port.name}" alla data ${cleanDate}: disponibile ${fmtMoney(cashAtDate)}, richiesto ${fmtMoney(requestedAmount)}.`
+    };
+  }
+  if (minFutureCashAfterDate < requestedAmount - 1e-6) {
+    return {
+      ok: false,
+      availableNow: currentCashNow,
+      availableAtDate: cashAtDate,
+      error: `Il trasferimento alla data ${cleanDate} porterebbe la liquidità successiva di "${port.name}" in negativo (saldo minimo successivo: ${fmtMoney(minFutureCashAfterDate)}).`
+    };
+  }
+
+  return { ok: true, availableNow: currentCashNow, availableAtDate: cashAtDate };
 }
 
 /**
@@ -379,8 +460,8 @@ router.get('/', (req, res) => {
   // Compute summary stats for the filtered transaction set
   const summaryRow = db.prepare(`
     SELECT
-      SUM(CASE WHEN t.type IN ('DEPOSIT', 'SELL', 'DIVIDEND', 'INTEREST') THEN t.amount ELSE 0 END) as totalInflow,
-      SUM(CASE WHEN t.type IN ('BUY', 'WITHDRAWAL', 'FEE', 'TAX') THEN t.amount ELSE 0 END) as totalOutflow
+      SUM(CASE WHEN t.type IN ('DEPOSIT', 'SELL', 'DIVIDEND', 'INTEREST') OR (t.type = 'TRANSFER' AND t.amount > 0) THEN ABS(t.amount) ELSE 0 END) as totalInflow,
+      SUM(CASE WHEN t.type IN ('BUY', 'WITHDRAWAL', 'FEE', 'TAX') OR (t.type = 'TRANSFER' AND t.amount < 0) THEN ABS(t.amount) ELSE 0 END) as totalOutflow
     FROM transactions t
     LEFT JOIN assets a ON a.ticker = t.assetTicker
     ${whereClause}
@@ -395,6 +476,9 @@ router.get('/', (req, res) => {
     SELECT t.*,
            p.name AS portfolioName,
            p.currency AS portfolioCurrency,
+           lt.portfolioId AS linkedPortfolioId,
+           lp.name AS linkedPortfolioName,
+           lp.currency AS linkedPortfolioCurrency,
            a.name AS assetName,
            a.type AS assetType,
            a.sector AS assetSector,
@@ -402,6 +486,8 @@ router.get('/', (req, res) => {
            a.currentPrice AS assetCurrentPrice
     FROM transactions t
     LEFT JOIN portfolios p ON p.id = t.portfolioId
+    LEFT JOIN transactions lt ON lt.id = t.linkedTransactionId
+    LEFT JOIN portfolios lp ON lp.id = lt.portfolioId
     LEFT JOIN assets a ON a.ticker = t.assetTicker
     ${whereClause}
     ORDER BY t.date DESC, t.id DESC
@@ -854,6 +940,7 @@ router.get('/:id', (req, res) => {
 router.post('/', (req, res) => {
   const {
     portfolioId,
+    targetPortfolioId = null,
     type,
     assetTicker,
     assetType,
@@ -863,6 +950,7 @@ router.post('/', (req, res) => {
     commission = 0.0,
     tax = 0.0,
     exchangeRate = 1.0,
+    targetExchangeRate = null,
     amount,
     notes = '',
     linkedTransactionId = null
@@ -897,6 +985,115 @@ router.post('/', (req, res) => {
   const comm = Number(commission) || 0.0;
   const tx = Number(tax) || 0.0;
   const fx = Number(exchangeRate) || 1.0;
+
+  // Portfolio-to-portfolio TRANSFER (atomic withdrawal from source + corresponding deposit into destination)
+  const hasTargetPortfolio = targetPortfolioId !== null && targetPortfolioId !== undefined && String(targetPortfolioId).trim() !== '';
+  if (cleanType === 'TRANSFER' && hasTargetPortfolio) {
+    const targetPId = parseInt(targetPortfolioId, 10);
+    if (isNaN(targetPId)) {
+      return res.status(400).json({ success: false, error: 'Portafoglio di destinazione non valido.' });
+    }
+    if (targetPId === pId) {
+      return res.status(400).json({ success: false, error: 'Il portafoglio di destinazione deve essere diverso da quello di origine.' });
+    }
+
+    const targetAccess = checkPortfolioAccess(targetPId, req.user.id, req.user.role);
+    if (!targetAccess.isOwner) {
+      return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio di destinazione.' });
+    }
+
+    const targetPortfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(targetPId);
+    if (!targetPortfolio) {
+      return res.status(404).json({ success: false, error: 'Portafoglio di destinazione non trovato.' });
+    }
+
+    const transferMagnitude = Number(amount) > 0
+      ? Number(amount)
+      : (qty > 0 && prc > 0 ? qty * prc : 0.0);
+    if (!isFinite(transferMagnitude) || transferMagnitude <= 0) {
+      return res.status(400).json({ success: false, error: 'L\'importo del trasferimento deve essere maggiore di 0.' });
+    }
+
+    const srcCurr = (portfolio.currency || 'EUR').toUpperCase();
+    const dstCurr = (targetPortfolio.currency || 'EUR').toUpperCase();
+    let fxSrcToDst = 1.0;
+    if (srcCurr !== dstCurr) {
+      const explicitFx = Number(targetExchangeRate);
+      if (isFinite(explicitFx) && explicitFx > 0) {
+        fxSrcToDst = explicitFx;
+      } else {
+        const ratesMap = {};
+        try {
+          for (const r of db.prepare('SELECT pair, rate FROM currency_rates').all()) {
+            ratesMap[r.pair] = Number(r.rate);
+          }
+        } catch {}
+        fxSrcToDst = getCurrencyRate(srcCurr, dstCurr, ratesMap);
+      }
+    }
+
+    const sourceOutAmount = -Number(transferMagnitude.toFixed(2));
+    const destInAmount = Number((transferMagnitude * fxSrcToDst).toFixed(2));
+    const cleanNotes = String(notes || '').trim();
+    const outNotes = cleanNotes
+      ? `Trasferimento verso ${targetPortfolio.name} — ${cleanNotes}`
+      : `Trasferimento verso ${targetPortfolio.name}`;
+    const inNotes = cleanNotes
+      ? `Trasferimento da ${portfolio.name} — ${cleanNotes}`
+      : `Trasferimento da ${portfolio.name}`;
+
+    try {
+      const runTransferAtomic = db.transaction(() => {
+        const liqCheck = validateSourcePortfolioLiquidityForTransfer({
+          portfolioId: pId,
+          dateStr: date,
+          requestedAmount: Math.abs(sourceOutAmount)
+        });
+        if (!liqCheck.ok) {
+          throw new Error(liqCheck.error);
+        }
+
+        const insertStmt = db.prepare(`
+          INSERT INTO transactions (
+            portfolioId, type, assetTicker, date, quantity, price,
+            commission, tax, exchangeRate, amount, notes, linkedTransactionId
+          ) VALUES (?, 'TRANSFER', NULL, ?, 0, 0, 0, 0, ?, ?, ?, ?)
+        `);
+
+        const outInfo = insertStmt.run(pId, date, fxSrcToDst, sourceOutAmount, outNotes, null);
+        const outId = outInfo.lastInsertRowid;
+
+        const inInfo = insertStmt.run(targetPId, date, 1.0, destInAmount, inNotes, outId);
+        const inId = inInfo.lastInsertRowid;
+
+        db.prepare('UPDATE transactions SET linkedTransactionId = ? WHERE id = ?').run(inId, outId);
+
+        const updatedSource = recalculatePortfolio(pId);
+        const updatedTarget = recalculatePortfolio(targetPId);
+        return { outId, inId, updatedSource, updatedTarget };
+      });
+
+      const result = runTransferAtomic();
+      try { reconstructPortfolioHistoryFromQuotes(pId, 1825); } catch {}
+      try { reconstructPortfolioHistoryFromQuotes(targetPId, 1825); } catch {}
+
+      const createdOutTx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(result.outId);
+      const createdInTx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(result.inId);
+
+      return res.status(201).json({
+        success: true,
+        transaction: createdOutTx,
+        counterpartTransaction: createdInTx,
+        portfolio: result.updatedSource,
+        targetPortfolio: result.updatedTarget
+      });
+    } catch (err) {
+      return res.status(400).json({
+        success: false,
+        error: err.message
+      });
+    }
+  }
 
   // Validation rules for BUY and SELL
   if (cleanType === 'BUY' || cleanType === 'SELL') {
@@ -1098,6 +1295,86 @@ router.put('/:id', (req, res) => {
 
   const finalAmount = computeTransactionAmount(cleanType, qty, prc, comm, tx, fx, amount);
 
+  // Linked portfolio-to-portfolio TRANSFER update
+  if (existingTx.type === 'TRANSFER' && cleanType === 'TRANSFER' && existingTx.linkedTransactionId) {
+    const linkedTx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(existingTx.linkedTransactionId);
+    if (linkedTx && linkedTx.type === 'TRANSFER') {
+      const linkedAccess = checkPortfolioAccess(linkedTx.portfolioId, req.user.id, req.user.role);
+      if (!linkedAccess.isOwner) {
+        return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio collegato al trasferimento.' });
+      }
+      const isExistingSource = Number(existingTx.amount) < 0;
+      const sourceTx = isExistingSource ? existingTx : linkedTx;
+      const destTx = isExistingSource ? linkedTx : existingTx;
+      const newMagnitude = Math.abs(Number(amount) || Number(finalAmount) || 0);
+      if (!isFinite(newMagnitude) || newMagnitude <= 0) {
+        return res.status(400).json({ success: false, error: 'L\'importo del trasferimento deve essere maggiore di 0.' });
+      }
+
+      const sourcePort = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(sourceTx.portfolioId);
+      const destPort = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(destTx.portfolioId);
+      const srcCurr = (sourcePort?.currency || 'EUR').toUpperCase();
+      const dstCurr = (destPort?.currency || 'EUR').toUpperCase();
+      let fxSrcToDst = 1.0;
+      if (srcCurr !== dstCurr) {
+        const ratesMap = {};
+        try {
+          for (const r of db.prepare('SELECT pair, rate FROM currency_rates').all()) {
+            ratesMap[r.pair] = Number(r.rate);
+          }
+        } catch {}
+        fxSrcToDst = getCurrencyRate(srcCurr, dstCurr, ratesMap);
+      }
+
+      const newSourceAmt = -Number(newMagnitude.toFixed(2));
+      const newDestAmt = Number((newMagnitude * fxSrcToDst).toFixed(2));
+      const rawNote = String(notes || '').trim()
+        .replace(/^Trasferimento\s+(?:verso|da)\s+[^—]+(?:\s+—\s+)?/i, '')
+        .trim();
+      const outNotes = rawNote
+        ? `Trasferimento verso ${destPort?.name || '#' + destTx.portfolioId} — ${rawNote}`
+        : `Trasferimento verso ${destPort?.name || '#' + destTx.portfolioId}`;
+      const inNotes = rawNote
+        ? `Trasferimento da ${sourcePort?.name || '#' + sourceTx.portfolioId} — ${rawNote}`
+        : `Trasferimento da ${sourcePort?.name || '#' + sourceTx.portfolioId}`;
+
+      try {
+        const updateTransferAtomic = db.transaction(() => {
+          const liqCheck = validateSourcePortfolioLiquidityForTransfer({
+            portfolioId: sourceTx.portfolioId,
+            dateStr: date,
+            requestedAmount: Math.abs(newSourceAmt),
+            excludeTxIds: [sourceTx.id]
+          });
+          if (!liqCheck.ok) {
+            throw new Error(liqCheck.error);
+          }
+          db.prepare('UPDATE transactions SET date = ?, exchangeRate = ?, amount = ?, notes = ? WHERE id = ?')
+            .run(date, fxSrcToDst, newSourceAmt, outNotes, sourceTx.id);
+          db.prepare('UPDATE transactions SET date = ?, exchangeRate = 1.0, amount = ?, notes = ? WHERE id = ?')
+            .run(date, newDestAmt, inNotes, destTx.id);
+
+          const updatedSource = recalculatePortfolio(sourceTx.portfolioId);
+          const updatedDest = recalculatePortfolio(destTx.portfolioId);
+          return { updatedSource, updatedDest };
+        });
+
+        const updRes = updateTransferAtomic();
+        try { reconstructPortfolioHistoryFromQuotes(sourceTx.portfolioId, 1825); } catch {}
+        try { reconstructPortfolioHistoryFromQuotes(destTx.portfolioId, 1825); } catch {}
+        const updatedTx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(txId);
+        return res.json({
+          success: true,
+          transaction: updatedTx,
+          portfolio: isExistingSource ? updRes.updatedSource : updRes.updatedDest,
+          targetPortfolio: isExistingSource ? updRes.updatedDest : updRes.updatedSource
+        });
+      } catch (err) {
+        return res.status(400).json({ success: false, error: err.message });
+      }
+    }
+  }
+
   try {
     const updateAtomic = db.transaction(() => {
       db.prepare(`
@@ -1194,15 +1471,37 @@ router.delete('/:id', (req, res) => {
   }
 
   try {
+    let linkedTx = null;
+    if (existingTx.type === 'TRANSFER' && existingTx.linkedTransactionId) {
+      linkedTx = db.prepare('SELECT * FROM transactions WHERE id = ?').get(existingTx.linkedTransactionId);
+      if (linkedTx && linkedTx.type === 'TRANSFER') {
+        const linkedAccess = checkPortfolioAccess(linkedTx.portfolioId, req.user.id, req.user.role);
+        if (!linkedAccess.isOwner) {
+          return res.status(403).json({ success: false, error: 'Accesso negato: solo il proprietario può eliminare la controparte del trasferimento.' });
+        }
+      } else {
+        linkedTx = null;
+      }
+    }
+
     const deleteAtomic = db.transaction(() => {
       db.prepare('DELETE FROM transactions WHERE id = ?').run(txId);
+      if (linkedTx) {
+        db.prepare('DELETE FROM transactions WHERE id = ?').run(linkedTx.id);
+      }
       const updatedPortfolio = recalculatePortfolio(existingTx.portfolioId);
+      if (linkedTx && linkedTx.portfolioId !== existingTx.portfolioId) {
+        recalculatePortfolio(linkedTx.portfolioId);
+      }
       return updatedPortfolio;
     });
 
     const updatedPortfolio = deleteAtomic();
     try {
       reconstructPortfolioHistoryFromQuotes(existingTx.portfolioId, 1825);
+      if (linkedTx && linkedTx.portfolioId !== existingTx.portfolioId) {
+        reconstructPortfolioHistoryFromQuotes(linkedTx.portfolioId, 1825);
+      }
     } catch {}
     try {
       recalculateDividendProjections(existingTx.portfolioId);
@@ -1210,7 +1509,9 @@ router.delete('/:id', (req, res) => {
 
     return res.json({
       success: true,
-      message: 'Transazione eliminata con successo.',
+      message: linkedTx
+        ? 'Trasferimento eliminato con successo su entrambi i portafogli.'
+        : 'Transazione eliminata con successo.',
       portfolio: updatedPortfolio
     });
   } catch (err) {

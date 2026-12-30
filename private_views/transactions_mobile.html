@@ -160,7 +160,7 @@
 
   <!-- Vendors & Component Scripts -->
   <script src="/header_indices.js"></script>
-  <script src="/transaction_modal.js?v=20261221_02"></script>
+  <script src="/transaction_modal.js?v=20261230_01"></script>
   <script src="/bulk_import.js"></script>
 
   <script>
@@ -281,9 +281,13 @@
             instBadge = '<span class="px-1 py-0.2 rounded text-[8px] font-bold bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-300">CSH</span>';
           }
 
-          const isInflow = ['DEPOSIT', 'SELL', 'DIVIDEND', 'INTEREST'].includes(t.type);
-          const flowSign = isInflow ? '+' : (['BUY', 'WITHDRAWAL', 'FEE', 'TAX'].includes(t.type) ? '-' : '');
+          const rawAmtNum = Number(t.amount) || 0;
+          const isTransfer = t.type === 'TRANSFER';
+          const isInflow = ['DEPOSIT', 'SELL', 'DIVIDEND', 'INTEREST'].includes(t.type) || (isTransfer && rawAmtNum > 0);
+          const isOutflow = ['BUY', 'WITHDRAWAL', 'FEE', 'TAX'].includes(t.type) || (isTransfer && rawAmtNum < 0);
+          const flowSign = isInflow ? '+' : (isOutflow ? '-' : '');
           const flowColor = isInflow ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-gray-900 dark:text-white font-bold';
+          const displayAmount = isTransfer ? Math.abs(rawAmtNum) : t.amount;
 
           // Short date format: DD/MM/YY
           let shortDate = t.date || '';
@@ -295,7 +299,7 @@
           // Subtitle details on Line 2
           const detailText = t.quantity
             ? `${fmtQty(t.quantity)} @ ${fmtPrice(t.price)}`
-            : (t.notes ? t.notes : (t.type === 'DEPOSIT' || t.type === 'WITHDRAWAL' ? 'Liquidità' : ''));
+            : (t.notes ? t.notes : (['DEPOSIT', 'WITHDRAWAL', 'TRANSFER'].includes(t.type) ? 'Liquidità' : ''));
 
           return `
             <div class="signature-card p-1.5 px-2 flex flex-col justify-between gap-0.5 hover:bg-gray-50/50 dark:hover:bg-white/[0.02] transition">
@@ -304,10 +308,10 @@
                 <div class="flex items-center space-x-1.5 min-w-0 overflow-hidden">
                   <span class="${badgeClass}">${t.type}</span>
                   ${instBadge}
-                  <span class="font-bold text-xs font-mono text-gray-900 dark:text-white truncate max-w-[120px]">${t.assetTicker || (t.type === 'DEPOSIT' || t.type === 'WITHDRAWAL' ? 'Cassa' : '-')}</span>
+                  <span class="font-bold text-xs font-mono text-gray-900 dark:text-white truncate max-w-[120px]">${t.assetTicker || (t.type === 'TRANSFER' ? 'Giroconto' : (t.type === 'DEPOSIT' || t.type === 'WITHDRAWAL' ? 'Cassa' : '-'))}</span>
                   <span class="text-[10px] text-gray-400 font-mono flex-shrink-0">${shortDate}</span>
                 </div>
-                <div class="font-mono text-xs tabular-nums ${flowColor} flex-shrink-0 ml-2">${flowSign}${fmtEur(t.amount)}</div>
+                <div class="font-mono text-xs tabular-nums ${flowColor} flex-shrink-0 ml-2">${flowSign}${fmtEur(displayAmount)}</div>
               </div>
 
               <!-- Line 2: Conto + Qty/Price/Note (Left) | Quick Actions (Right) -->

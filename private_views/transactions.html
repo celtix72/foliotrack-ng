@@ -264,7 +264,7 @@
 
   <!-- Vendors & Component Scripts -->
   <script src="/header_indices.js"></script>
-  <script src="/transaction_modal.js?v=20261221_02"></script>
+  <script src="/transaction_modal.js?v=20261230_01"></script>
   <script src="/bulk_import.js"></script>
 
   <script>
@@ -405,9 +405,13 @@
           }
 
           const fees = (Number(t.commission) || 0) + (Number(t.tax) || 0);
-          const isInflow = ['DEPOSIT', 'SELL', 'DIVIDEND', 'INTEREST'].includes(t.type);
+          const rawAmtNum = Number(t.amount) || 0;
+          const isTransfer = t.type === 'TRANSFER';
+          const isInflow = ['DEPOSIT', 'SELL', 'DIVIDEND', 'INTEREST'].includes(t.type) || (isTransfer && rawAmtNum > 0);
+          const isOutflow = ['BUY', 'WITHDRAWAL', 'FEE', 'TAX'].includes(t.type) || (isTransfer && rawAmtNum < 0);
           const flowColor = isInflow ? 'text-emerald-600 dark:text-emerald-400 font-bold' : 'text-gray-900 dark:text-white font-bold';
-          const flowSign = isInflow ? '+' : (['BUY', 'WITHDRAWAL', 'FEE', 'TAX'].includes(t.type) ? '-' : '');
+          const flowSign = isInflow ? '+' : (isOutflow ? '-' : '');
+          const displayAmount = isTransfer ? Math.abs(rawAmtNum) : t.amount;
 
           const runningCashVal = Number(t.runningCash) || 0.0;
           const runningCashColor = runningCashVal < 0
@@ -426,12 +430,12 @@
                     <span class="font-bold text-xs text-gray-900 dark:text-white">${t.assetTicker}</span>
                     ${t.assetName ? `<span class="text-gray-400 text-[10px] truncate max-w-[120px] font-sans" title="${t.assetName}">(${t.assetName})</span>` : ''}
                   </div>
-                ` : '<span class="text-gray-400 text-xs italic">Liquidità (Cassa)</span>'}
+                ` : (t.type === 'TRANSFER' ? '<span class="text-indigo-600 dark:text-indigo-400 text-xs font-medium">Giroconto / Cassa</span>' : '<span class="text-gray-400 text-xs italic">Liquidità (Cassa)</span>')}
               </td>
               <td class="px-2 py-1 whitespace-nowrap text-right font-medium text-xs text-gray-800 dark:text-gray-200">${t.quantity ? fmtQty(t.quantity) : '-'}</td>
               <td class="px-2 py-1 whitespace-nowrap text-right text-xs text-gray-700 dark:text-gray-300">${t.price ? fmtPrice(t.price) : '-'}</td>
               <td class="px-2 py-1 whitespace-nowrap text-right text-[11px] text-gray-400 font-mono">${fees > 0 ? fmtEur(fees) : '-'}</td>
-              <td class="px-2.5 py-1 whitespace-nowrap text-right text-xs font-mono ${flowColor}">${flowSign}${fmtEur(t.amount)}</td>
+              <td class="px-2.5 py-1 whitespace-nowrap text-right text-xs font-mono ${flowColor}">${flowSign}${fmtEur(displayAmount)}</td>
               <td class="px-3 py-1 whitespace-nowrap text-right font-mono text-xs">
                 <div class="${runningCashColor}">${fmtEur(t.runningCash)}</div>
                 ${!isSinglePortfolio && t.globalRunningCash !== undefined ? `
