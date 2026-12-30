@@ -833,6 +833,89 @@ TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
     assert.equal(rstData.operations.length, 0);
   });
 
+  test('Landscape rotated-90 Telemaco PDF extracts separate rows and runs same-date contributions before switch-out', async () => {
+    const buildRotated90Pdf = (rows) => {
+      const esc = (s) => String(s).replace(/€/g, '').replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+      const streamLines = ['BT', '/F1 7 Tf'];
+      let rowX = 213.7;
+      for (const cells of rows) {
+        let colY = 15.0;
+        for (const cell of cells) {
+          streamLines.push(`0 7 -7 0 ${rowX.toFixed(1)} ${colY.toFixed(1)} Tm (${esc(cell)}) Tj`);
+          colY += 75.0;
+        }
+        rowX += 10.0;
+      }
+      streamLines.push('ET');
+      const streamContent = streamLines.join('\n');
+      const objs = [
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /Rotate 90 /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n',
+        `4 0 obj\n<< /Length ${Buffer.byteLength(streamContent, 'latin1')} >>\nstream\n${streamContent}\nendstream\nendobj\n`,
+        '5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n'
+      ];
+      let pdf = '%PDF-1.4\n';
+      const offsets = [];
+      for (const o of objs) {
+        offsets.push(Buffer.byteLength(pdf, 'latin1'));
+        pdf += o;
+      }
+      const xrefPos = Buffer.byteLength(pdf, 'latin1');
+      pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+      for (const off of offsets) {
+        pdf += String(off).padStart(10, '0') + ' 00000 n \n';
+      }
+      pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF`;
+      return Buffer.from(pdf, 'latin1');
+    };
+
+    const rotatedBuf = buildRotated90Pdf([
+      ['Codice Fiscale: TEST000000000000', 'Valore Posizione: 1.500,00', 'Data Valore Quota: 31/01/2004'],
+      ['Contributo', '30/11/2003', 'TELECOM ITALIA SPA', '40,00', '40,00', '40,00', '0,00', '0,00', '120,00', 'MONOCOMPARTO', '10,564', '11,359', '31/01/2004', 'Abbinato'],
+      ['Contributo', '31/12/2003', 'TELECOM ITALIA SPA', '40,00', '40,00', '40,00', '0,00', '0,00', '120,00', 'MONOCOMPARTO', '10,564', '11,359', '31/01/2004', 'Abbinato'],
+      ['Prelievo spese', '31/01/2004', 'TELECOM ITALIA SPA', '0,00', '0,00', '0,00', '0,00', '15,50', '-15,50', 'MONOCOMPARTO', '-1,365', '11,359', '31/01/2004', 'Abbinato'],
+      ['Switch uscita', '31/01/2004', '', '0,00', '0,00', '0,00', '-224,50', '0,00', '-224,50', 'MONOCOMPARTO', '-19,763', '11,359', '31/01/2004', 'Abbinato'],
+      ['Switch ingresso', '31/01/2004', '', '0,00', '0,00', '0,00', '224,50', '0,00', '224,50', 'CRESCITA', '19,763', '11,359', '31/01/2004', 'Abbinato']
+    ]);
+
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ name: 'Telemaco Rotated 90 Test', type: 'Pensione', currency: 'EUR', initialCash: 0, taxRate: 15 })
+    });
+    const pId = (await pRes.json()).portfolio.id;
+
+    const fd = new FormData();
+    fd.append('file', new Blob([rotatedBuf], { type: 'application/pdf' }), 'telemaco_rot90.pdf');
+    const parseRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-pdf/parse`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` },
+      body: fd
+    });
+    assert.equal(parseRes.status, 200);
+    const parsedData = await parseRes.json();
+    assert.equal(parsedData.parsed.operations.length, 5);
+    assert.equal(parsedData.parsed.statementMeta.reportedPositionValue, 1500);
+
+    const impRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-pdf/import`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        operations: parsedData.parsed.operations,
+        statementMeta: parsedData.parsed.statementMeta,
+        mode: 'reset'
+      })
+    });
+    assert.equal(impRes.status, 200);
+    const imp = await impRes.json();
+    assert.equal(imp.portfolio.metrics.holdings.length, 1);
+    assert.equal(imp.portfolio.metrics.holdings[0].name, 'Telemaco Rotated 90 Test - CRESCITA');
+    assert.equal(imp.portfolio.metrics.holdings[0].quantity, 19.763);
+    assert.equal((imp.portfolio.metrics.closedPositions || []).length, 0);
+    assert.equal(imp.portfolio.metrics.totalDividends, 0);
+  });
+
   test('Frontend pension_annual_modal.js and portfolio detail views integrate cleanly', () => {
     const modalJs = fs.readFileSync(path.join(__dirname, '../public/pension_annual_modal.js'), 'utf8');
     const detailDesktop = fs.readFileSync(path.join(__dirname, '../private_views/portfolio_detail.html'), 'utf8');

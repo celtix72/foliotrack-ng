@@ -687,6 +687,26 @@ function classifyOperationAction(opType, uscite, investedAmount, units = 0) {
 /**
  * Parses full Fondo Telemaco PDF ("Dettaglio operazioni") text lines and metadata.
  */
+function getPensionOpPhaseRank(op) {
+  if (isSwitchInOp(op)) return 3;
+  if (isSwitchOutOp(op)) return 2;
+  if (op?.actionType === 'SELL') return 1;
+  return 0;
+}
+
+function comparePensionOpsChronologically(a, b) {
+  const da = a?.valDate || a?.opDate || '';
+  const db = b?.valDate || b?.opDate || '';
+  if (da !== db) return da.localeCompare(db);
+  const pa = getPensionOpPhaseRank(a);
+  const pb = getPensionOpPhaseRank(b);
+  if (pa !== pb) return pa - pb;
+  const oa = a?.opDate || '';
+  const ob = b?.opDate || '';
+  if (oa !== ob) return oa.localeCompare(ob);
+  return (a?.id || 0) - (b?.id || 0);
+}
+
 function parseTelemacoDetailOperationsText(cleanText) {
   const rawLines = String(cleanText || '').split(/\r?\n/).map(l => l.trim().replace(/\s+/g, ' ')).filter(Boolean);
   let reportedPositionValue = null;
@@ -808,15 +828,7 @@ function parseTelemacoDetailOperationsText(cleanText) {
 
   if (operations.length === 0) return null;
 
-  operations.sort((a, b) => {
-    const da = a.valDate || a.opDate || '';
-    const db = b.valDate || b.opDate || '';
-    if (da !== db) return da.localeCompare(db);
-    if (a.opDate !== b.opDate) return a.opDate.localeCompare(b.opDate);
-    const sa = isSwitchOutOp(a) ? 0 : (isSwitchInOp(a) ? 2 : 1);
-    const sb = isSwitchOutOp(b) ? 0 : (isSwitchInOp(b) ? 2 : 1);
-    return sa - sb;
-  });
+  operations.sort(comparePensionOpsChronologically);
 
   const hashedOps = assignRowHashes(operations);
 
@@ -863,31 +875,48 @@ async function parseTelemacoPdfBuffer(buffer) {
   // Copy into a standalone Uint8Array so pdfjs-dist never reads from a pooled Node Buffer slab with byteOffset > 0
   const parsedPdf = await pdfParse(Uint8Array.from(buffer), {
     pagerender: async (pageData) => {
+      const rotate = ((Number(pageData.rotate || 0) % 360) + 360) % 360;
       const textContent = await pageData.getTextContent({ normalizeWhitespace: true });
       const items = (textContent.items || [])
         .filter(it => it && String(it.str || '').trim() !== '')
-        .map(it => ({
-          str: String(it.str).trim(),
-          x: Number(it.transform?.[4] || 0),
-          y: Number(it.transform?.[5] || 0)
-        }));
-      items.sort((a, b) => (Math.abs(b.y - a.y) > 3 ? b.y - a.y : a.x - b.x));
+        .map(it => {
+          const x = Number(it.transform?.[4] || 0);
+          const y = Number(it.transform?.[5] || 0);
+          let col = x;
+          let rowDesc = y;
+          if (rotate === 90) {
+            rowDesc = -x;
+            col = y;
+          } else if (rotate === 180) {
+            rowDesc = -y;
+            col = -x;
+          } else if (rotate === 270) {
+            rowDesc = x;
+            col = -y;
+          }
+          return {
+            str: String(it.str).trim(),
+            col,
+            rowDesc
+          };
+        });
+      items.sort((a, b) => (Math.abs(b.rowDesc - a.rowDesc) > 3 ? b.rowDesc - a.rowDesc : a.col - b.col));
       const lines = [];
       let curLine = [];
-      let curY = null;
+      let curRow = null;
       for (const item of items) {
-        if (curY === null || Math.abs(item.y - curY) <= 3) {
+        if (curRow === null || Math.abs(item.rowDesc - curRow) <= 3) {
           curLine.push(item);
-          if (curY === null) curY = item.y;
+          if (curRow === null) curRow = item.rowDesc;
         } else {
-          curLine.sort((a, b) => a.x - b.x);
+          curLine.sort((a, b) => a.col - b.col);
           lines.push(curLine.map(i => i.str).join(' '));
           curLine = [item];
-          curY = item.y;
+          curRow = item.rowDesc;
         }
       }
       if (curLine.length > 0) {
-        curLine.sort((a, b) => a.x - b.x);
+        curLine.sort((a, b) => a.col - b.col);
         lines.push(curLine.map(i => i.str).join(' '));
       }
       return lines.join('\n') + '\n';
@@ -1356,16 +1385,8 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       const opsForYear = byOpsYear.get(yr);
 
       if (opsForYear && opsForYear.length > 0) {
-        // Sort by valuation date ascending, and execute SELL/SWITCH_OUT before BUY/SWITCH_IN on the same date
-        const orderedOps = [...opsForYear].sort((a, b) => {
-          const da = a.valDate || a.opDate || '';
-          const db = b.valDate || b.opDate || '';
-          if (da !== db) return da.localeCompare(db);
-          const sa = (a.actionType === 'SELL' || isSwitchOutOp(a)) ? 0 : (isSwitchInOp(a) ? 2 : 1);
-          const sb = (b.actionType === 'SELL' || isSwitchOutOp(b)) ? 0 : (isSwitchInOp(b) ? 2 : 1);
-          if (sa !== sb) return sa - sb;
-          return (a.id || 0) - (b.id || 0);
-        });
+        // Sort by valuation date ascending: regular contributions (BUY) -> deductions (SELL) -> Switch Out -> Switch In
+        const orderedOps = [...opsForYear].sort(comparePensionOpsChronologically);
 
         // Bridge known renamed compartments entering this year (e.g. Telemaco YELLOW -> DINAMICO)
         const seenYearTickers = new Set();
