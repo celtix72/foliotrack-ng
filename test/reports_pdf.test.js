@@ -841,5 +841,30 @@ describe('Reports & PDF Section under Strumenti (/reports & /api/reports)', () =
     assert.strictEqual(p.currentAssetsSummary.grossGain, 4000.00); // +5000 - 3000 + 2000
     assert.strictEqual(p.currentAssetsSummary.netGain, 3230.00); // 4000 - 770
   });
+
+  test('11. PDF Report includes compact first-page portfolio summary with annual returns/GAIN and enforces page breaks per section', async () => {
+    const repRes = await fetch(`${baseUrl}/api/reports/portfolio-data`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.strictEqual(repRes.status, 200);
+    const data = await repRes.json();
+
+    assert.ok(Array.isArray(data.totals.summaryReturnYears));
+    assert.ok(Array.isArray(data.totals.annualReturnsByYear));
+    assert.strictEqual(typeof data.totals.annualizedReturnPct, 'number');
+    assert.ok(data.portfolios.length >= 2);
+    for (const ep of data.portfolios) {
+      assert.strictEqual(typeof ep.annualizedReturnPct, 'number');
+      assert.ok(Array.isArray(ep.annualReturnsByYear));
+    }
+
+    const repHtml = fs.readFileSync(path.join(__dirname, '../private_views/reports.html'), 'utf8');
+    const repMobHtml = fs.readFileSync(path.join(__dirname, '../private_views/reports_mobile.html'), 'utf8');
+    const pdfJs = fs.readFileSync(path.join(__dirname, '../public/pdf_report.js'), 'utf8');
+
+    assert.ok(repHtml.includes('portfoliosOverviewCard') && repHtml.includes('portfoliosOverviewTableWrap'));
+    assert.ok(repHtml.includes('pdf-page-break') && repMobHtml.includes('pdf-page-break'));
+    assert.ok(pdfJs.includes('pdf-page-break') && pdfJs.includes('counter(page)'));
+  });
 });
 

@@ -19,7 +19,17 @@
     @media print {
       @page {
         size: A4 portrait;
-        margin: 10mm 12mm 12mm 12mm;
+        margin: 11mm 11mm 14mm 11mm;
+        @bottom-left {
+          content: "FolioTrack Wealth Analytics • Documento Riservato";
+          font-size: 7.5pt;
+          color: #64748b;
+        }
+        @bottom-right {
+          content: "Pagina " counter(page) " di " counter(pages);
+          font-size: 7.5pt;
+          color: #64748b;
+        }
       }
 
       /* Root and body reset: allow natural multi-page pagination */
@@ -34,8 +44,8 @@
         display: block !important;
         position: static !important;
         background: #ffffff !important;
-        color: #111827 !important;
-        font-size: 11px !important;
+        color: #0f172a !important;
+        font-size: 10.5px !important;
         -webkit-print-color-adjust: exact !important;
         print-color-adjust: exact !important;
       }
@@ -79,37 +89,60 @@
         padding-right: 0 !important;
       }
 
-      .signature-card {
-        box-shadow: none !important;
-        border: 1px solid #e5e7eb !important;
-        background: #ffffff !important;
-        margin-bottom: 0.75rem !important;
-        padding: 0.75rem !important;
+      /* Hard page break at start of every distinct report section */
+      .pdf-page-break {
+        break-before: page !important;
+        page-break-before: always !important;
       }
 
-      /* Report cards allow breaking across pages when long */
+      .pdf-avoid-break {
+        break-inside: avoid !important;
+        page-break-inside: avoid !important;
+      }
+
+      .signature-card {
+        box-shadow: none !important;
+        border: 1px solid #cbd5e1 !important;
+        background: #ffffff !important;
+        margin-bottom: 0.65rem !important;
+        padding: 0.7rem !important;
+        border-radius: 0.5rem !important;
+      }
+
+      /* Executive grid in print keeps 4 columns cleanly */
+      #pdfExecKpiGrid {
+        display: grid !important;
+        grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+        gap: 0.5rem !important;
+        break-inside: avoid !important;
+        page-break-inside: avoid !important;
+        margin-bottom: 0.65rem !important;
+      }
+
+      /* Report cards allow breaking across pages when long, always start cleanly */
       .portfolio-report-card {
         box-shadow: none !important;
-        border: 1px solid #e5e7eb !important;
+        border: 1px solid #cbd5e1 !important;
         background: #ffffff !important;
         break-inside: auto !important;
         page-break-inside: auto !important;
-        margin-bottom: 1.25rem !important;
-        padding: 0.85rem !important;
+        margin-bottom: 0.85rem !important;
+        padding: 0.75rem !important;
+        border-radius: 0.5rem !important;
       }
 
       .portfolio-summary-section {
         break-inside: avoid !important;
         page-break-inside: avoid !important;
-        border: 1px solid #d1d5db !important;
-        background: #f9fafb !important;
+        border: 1px solid #cbd5e1 !important;
+        background: #f8fafc !important;
       }
 
       /* Multi-page table flow */
       table {
         width: 100% !important;
         max-width: 100% !important;
-        font-size: 10px !important;
+        font-size: 9.5px !important;
         border-collapse: collapse !important;
         table-layout: fixed !important;
         page-break-inside: auto !important;
@@ -130,15 +163,16 @@
       }
 
       th, td {
-        border-bottom: 1px solid #e5e7eb !important;
-        padding: 3px 5px !important;
+        border-bottom: 1px solid #e2e8f0 !important;
+        padding: 3px 4px !important;
         word-wrap: break-word !important;
+        color: #0f172a !important;
       }
 
       th {
-        background-color: #f9fafb !important;
-        color: #374151 !important;
-        font-size: 9px !important;
+        background-color: #f1f5f9 !important;
+        color: #334155 !important;
+        font-size: 8.5px !important;
       }
 
       .print-badge {
@@ -149,7 +183,8 @@
         display: block !important;
         font-size: 8px !important;
         padding-top: 6px !important;
-        margin-top: 1.5rem !important;
+        margin-top: 1rem !important;
+        color: #64748b !important;
         break-inside: avoid !important;
         page-break-inside: avoid !important;
       }
@@ -275,7 +310,7 @@
         <!-- Portfolios Content Container -->
         <div id="reportContent" class="hidden space-y-6">
           <!-- Executive Summary KPIs -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div id="pdfExecKpiGrid" class="grid grid-cols-2 lg:grid-cols-4 gap-4 pdf-avoid-break">
             <!-- KPI 1: Patrimonio Totale -->
             <div class="signature-card p-4 space-y-1">
               <span class="text-[11px] font-mono text-gray-400 uppercase tracking-wider block">Patrimonio Totale</span>
@@ -321,6 +356,20 @@
                 <strong id="kpiTaxSavings" class="text-emerald-600 dark:text-emerald-400 font-semibold">-</strong>
               </div>
             </div>
+          </div>
+
+          <!-- Compact First-Page Executive Summary Table of All Portfolios (GAIN & Annual Returns) -->
+          <div id="portfoliosOverviewCard" class="signature-card p-5 space-y-3 border-l-4 border-l-emerald-600 pdf-avoid-break">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 border-b border-gray-100 dark:border-white/5 pb-2.5">
+              <div>
+                <h3 class="text-sm font-bold text-gray-900 dark:text-white tracking-tight">Riepilogo Comparativo Portafogli — GAIN Complessivi &amp; Rendimenti Annuali</h3>
+                <p class="text-[11px] font-mono text-gray-500 dark:text-gray-400">Quadro sintetico consolidato su pagina iniziale • ogni sezione di dettaglio prosegue su pagina dedicata</p>
+              </div>
+              <span class="px-2 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                Pagina 1 • Executive Summary
+              </span>
+            </div>
+            <div id="portfoliosOverviewTableWrap" class="overflow-x-auto"></div>
           </div>
 
           <!-- Portfolios Breakdown Container -->
@@ -626,12 +675,91 @@
         document.getElementById('kpiTotalMinusvalenze').textContent = formatMoney(totals.totalMinusvalenze);
         document.getElementById('kpiTaxSavings').textContent = formatMoney(totals.potentialTaxSaving);
 
+        // Render compact executive comparison table on Page 1
+        const overviewWrap = document.getElementById('portfoliosOverviewTableWrap');
+        if (overviewWrap) {
+          const yrs = Array.isArray(totals.summaryReturnYears) ? totals.summaryReturnYears : [];
+          const fmtShortPct = (val) => {
+            if (val === null || val === undefined || isNaN(Number(val))) return '<span class="text-gray-400">-</span>';
+            const n = Number(val);
+            const cls = n >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
+            return `<span class="font-bold ${cls}">${n > 0 ? '+' : ''}${n.toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%</span>`;
+          };
+          const yearHeaders = yrs.map(y => `<th class="py-1.5 px-2 text-right">${y}</th>`).join('');
+          const rowsHtml = (data.portfolios || []).map((ep, idx) => {
+            const retMap = new Map((ep.annualReturnsByYear || []).map(r => [r.year, r.returnPct]));
+            const yrCells = yrs.map(y => `<td class="py-1.5 px-2 text-right font-mono">${fmtShortPct(retMap.get(y))}</td>`).join('');
+            const gCls = ep.totalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
+            const nCls = ep.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
+            const bg = idx % 2 === 0 ? '' : 'bg-gray-50/60 dark:bg-white/[0.02]';
+            return `
+              <tr class="${bg} border-b border-gray-100 dark:border-white/5">
+                <td class="py-1.5 px-2 font-sans">
+                  <div class="font-bold text-gray-900 dark:text-white text-[11px] leading-tight">${ep.name}</div>
+                  <div class="text-[9px] font-mono text-gray-400">${ep.type} • ${ep.currency}</div>
+                </td>
+                <td class="py-1.5 px-2 text-right font-mono">${formatMoney(ep.investedCapital, ep.currency)}</td>
+                <td class="py-1.5 px-2 text-right font-mono font-bold text-gray-900 dark:text-white">${formatMoney(ep.totalValue, ep.currency)}</td>
+                <td class="py-1.5 px-2 text-right font-mono">
+                  <div class="font-bold text-indigo-600 dark:text-indigo-400">${formatMoney(ep.netValue, ep.currency)}</div>
+                  <div class="text-[9px] text-amber-600 dark:text-amber-400">-${formatMoney(ep.estimatedTax, ep.currency)}</div>
+                </td>
+                <td class="py-1.5 px-2 text-right font-mono">
+                  <div class="font-bold ${gCls}">${ep.totalGain >= 0 ? '+' : ''}${formatMoney(ep.totalGain, ep.currency)} (${formatPercent(ep.gainPercent)})</div>
+                  <div class="text-[9px] ${nCls}">Net: ${ep.netGain >= 0 ? '+' : ''}${formatMoney(ep.netGain, ep.currency)}</div>
+                </td>
+                <td class="py-1.5 px-2 text-right font-mono">${fmtShortPct(ep.annualizedReturnPct)}</td>
+                ${yrCells}
+              </tr>
+            `;
+          }).join('');
+
+          const totRetMap = new Map((totals.annualReturnsByYear || []).map(r => [r.year, r.returnPct]));
+          const totYrCells = yrs.map(y => `<td class="py-2 px-2 text-right font-mono">${fmtShortPct(totRetMap.get(y))}</td>`).join('');
+          const tgCls = totals.totalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
+          const tnCls = (totals.totalNetGain ?? totals.totalGain) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400';
+
+          overviewWrap.innerHTML = `
+            <table class="w-full text-left text-[11px] border-collapse">
+              <thead class="bg-slate-100/90 dark:bg-white/5 text-gray-600 dark:text-gray-300 font-mono uppercase text-[9px] border-b border-gray-200 dark:border-white/10">
+                <tr>
+                  <th class="py-1.5 px-2 w-[22%]">Portafoglio</th>
+                  <th class="py-1.5 px-2 text-right">Versato</th>
+                  <th class="py-1.5 px-2 text-right">Lordo</th>
+                  <th class="py-1.5 px-2 text-right">Netto / Imp.</th>
+                  <th class="py-1.5 px-2 text-right w-[19%]">GAIN Complessivo</th>
+                  <th class="py-1.5 px-2 text-right">MWRR</th>
+                  ${yearHeaders}
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+              <tfoot class="bg-emerald-50/70 dark:bg-emerald-950/20 font-mono font-bold border-t-2 border-emerald-500/40 text-[11px]">
+                <tr>
+                  <td class="py-2 px-2 uppercase text-[10px] text-gray-800 dark:text-white">Totale Consolidato (${(data.portfolios || []).length})</td>
+                  <td class="py-2 px-2 text-right">${formatMoney(totals.investedCapital)}</td>
+                  <td class="py-2 px-2 text-right text-gray-900 dark:text-white">${formatMoney(totals.totalValue)}</td>
+                  <td class="py-2 px-2 text-right">
+                    <div class="text-indigo-700 dark:text-indigo-300">${formatMoney(totals.netValue)}</div>
+                    <div class="text-[9px] text-amber-600 font-normal">-${formatMoney(totals.totalEstimatedTax)}</div>
+                  </td>
+                  <td class="py-2 px-2 text-right">
+                    <div class="${tgCls}">${totals.totalGain >= 0 ? '+' : ''}${formatMoney(totals.totalGain)} (${formatPercent(totals.gainPercent)})</div>
+                    <div class="text-[9px] ${tnCls}">Net: ${(totals.totalNetGain ?? 0) >= 0 ? '+' : ''}${formatMoney(totals.totalNetGain ?? totals.totalGain)}</div>
+                  </td>
+                  <td class="py-2 px-2 text-right">${fmtShortPct(totals.annualizedReturnPct)}</td>
+                  ${totYrCells}
+                </tr>
+              </tfoot>
+            </table>
+          `;
+        }
+
         const container = document.getElementById('portfoliosContainer');
         container.innerHTML = '';
 
         if (totals.manualAssetsCount > 0) {
           const manualSummaryCard = document.createElement('div');
-          manualSummaryCard.className = 'signature-card p-5 bg-gradient-to-r from-indigo-500/[0.05] via-blue-500/[0.03] to-indigo-500/[0.02] border border-indigo-500/25 space-y-4';
+          manualSummaryCard.className = 'signature-card pdf-page-break p-5 bg-gradient-to-r from-indigo-500/[0.05] via-blue-500/[0.03] to-indigo-500/[0.02] border border-indigo-500/25 space-y-4';
 
           const cats = totals.manualCategories || {};
           const catList = [
@@ -1130,7 +1258,7 @@
 
           data.portfolios.forEach(p => {
             const pCard = document.createElement('section');
-            pCard.className = 'signature-card portfolio-report-card p-6 space-y-5';
+            pCard.className = 'signature-card portfolio-report-card pdf-page-break p-6 space-y-5';
 
             const mHoldings = p.marketHoldings || [];
             const cats = p.manualCategories || {};
@@ -1431,7 +1559,7 @@
         } else {
           data.byYear.forEach(y => {
             const yCard = document.createElement('section');
-            yCard.className = 'signature-card portfolio-report-card p-6 space-y-4';
+            yCard.className = 'signature-card portfolio-report-card pdf-page-break p-6 space-y-4';
 
             const yGainPos = y.totalRealizedGain >= 0;
             const yGainClass = yGainPos ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';

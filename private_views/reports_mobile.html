@@ -61,11 +61,15 @@
       }
       .signature-card {
         box-shadow: none !important;
-        border: 1px solid #e5e7eb !important;
+        border: 1px solid #cbd5e1 !important;
         background: #ffffff !important;
         break-inside: auto !important;
         page-break-inside: auto !important;
         margin-bottom: 0.75rem !important;
+      }
+      .pdf-page-break {
+        break-before: page !important;
+        page-break-before: always !important;
       }
       .portfolio-summary-section {
         break-inside: avoid !important;
@@ -409,7 +413,7 @@
 
         if (totals.manualAssetsCount > 0) {
           const mSummaryCard = document.createElement('div');
-          mSummaryCard.className = 'signature-card p-3.5 bg-gradient-to-r from-indigo-500/[0.06] to-blue-500/[0.04] border border-indigo-500/25 space-y-2.5';
+          mSummaryCard.className = 'signature-card pdf-page-break p-3.5 bg-gradient-to-r from-indigo-500/[0.06] to-blue-500/[0.04] border border-indigo-500/25 space-y-2.5';
 
           const cats = totals.manualCategories || {};
           const catList = [
@@ -459,7 +463,7 @@
 
         (data.portfolios || []).forEach(p => {
           const card = document.createElement('div');
-          card.className = 'signature-card space-y-2.5';
+          card.className = 'signature-card pdf-page-break space-y-2.5';
 
           const pGainPos = p.totalGain >= 0;
           const pGainClass = pGainPos ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';

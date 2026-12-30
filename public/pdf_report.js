@@ -13,7 +13,17 @@
         @media print {
           @page {
             size: A4 portrait;
-            margin: 10mm 12mm 12mm 12mm;
+            margin: 11mm 11mm 14mm 11mm;
+            @bottom-left {
+              content: "FolioTrack Wealth Analytics • Prospetto Ufficiale";
+              font-size: 7.5pt;
+              color: #64748b;
+            }
+            @bottom-right {
+              content: "Pagina " counter(page) " di " counter(pages);
+              font-size: 7.5pt;
+              color: #64748b;
+            }
           }
           html,
           body {
@@ -26,7 +36,7 @@
             display: block !important;
             position: static !important;
             background: #ffffff !important;
-            color: #000000 !important;
+            color: #0f172a !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
@@ -59,20 +69,25 @@
             width: 100% !important;
             max-width: 100% !important;
           }
+          .pdf-page-break {
+            break-before: page !important;
+            page-break-before: always !important;
+          }
           .signature-card {
             box-shadow: none !important;
-            border: 1px solid #e5e7eb !important;
+            border: 1px solid #cbd5e1 !important;
             background: #ffffff !important;
-            margin-bottom: 12px !important;
+            margin-bottom: 10px !important;
           }
           .portfolio-report-card {
             box-shadow: none !important;
-            border: 1px solid #e5e7eb !important;
+            border: 1px solid #cbd5e1 !important;
             background: #ffffff !important;
             break-inside: auto !important;
             page-break-inside: auto !important;
-            margin-bottom: 16px !important;
+            margin-bottom: 12px !important;
           }
+          .pdf-avoid-break,
           .portfolio-summary-section {
             break-inside: avoid !important;
             page-break-inside: avoid !important;

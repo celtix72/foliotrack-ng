@@ -49,6 +49,60 @@ function detectPortfolioManualCategory(portfolio) {
 }
 
 /**
+ * Computes calendar-year TWRR (%) from chronological portfolio_history rows (date, totalValue, netDeposits).
+ */
+function computeCalendarYearReturnsFromHistory(historyRows = []) {
+  if (!Array.isArray(historyRows) || historyRows.length < 2) return [];
+  const rows = historyRows
+    .filter(r => r && r.date)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const byYear = new Map();
+
+  let prevRow = null;
+  for (const r of rows) {
+    const yr = parseInt(String(r.date).slice(0, 4), 10);
+    if (!Number.isInteger(yr)) continue;
+    if (!byYear.has(yr)) byYear.set(yr, []);
+    const arr = byYear.get(yr);
+    if (arr.length === 0 && prevRow) {
+      arr.push(prevRow);
+    }
+    arr.push(r);
+    prevRow = r;
+  }
+
+  const res = [];
+  const yearsSorted = [...byYear.keys()].sort((a, b) => a - b);
+  for (const yr of yearsSorted) {
+    const yrRows = byYear.get(yr);
+    if (!yrRows || yrRows.length < 2) continue;
+    let cum = 1.0;
+    let validSteps = 0;
+    for (let i = 1; i < yrRows.length; i++) {
+      const prev = yrRows[i - 1];
+      const curr = yrRows[i];
+      const prevVal = Number(prev.totalValue) || 0.0;
+      const currVal = Number(curr.totalValue) || 0.0;
+      const flow = (Number(curr.netDeposits) || 0.0) - (Number(prev.netDeposits) || 0.0);
+      if (prevVal > 1.0) {
+        const rDay = (currVal - flow - prevVal) / prevVal;
+        if (rDay > -0.95 && rDay < 5.0) {
+          cum *= (1.0 + rDay);
+          validSteps++;
+        }
+      }
+    }
+    if (validSteps > 0) {
+      res.push({
+        year: yr,
+        returnPct: Number(((cum - 1.0) * 100.0).toFixed(2))
+      });
+    }
+  }
+  return res;
+}
+
+/**
  * Summarizes an array of manual asset holdings into a categorized financial structure
  * with gross value, estimated taxation, and net expected value.
  */
@@ -569,6 +623,24 @@ router.get('/portfolio-data', (req, res) => {
       fondiPensione: portFondiPensione
     };
 
+    let pAnnualReturns = [];
+    try {
+      const pHistRows = db.prepare(`
+        SELECT date, totalValue, netDeposits
+        FROM portfolio_history
+        WHERE portfolioId = ?
+          AND (totalValue > 0 OR ABS(netDeposits) > 0.001)
+        ORDER BY date ASC
+      `).all(p.id);
+      pAnnualReturns = computeCalendarYearReturnsFromHistory(pHistRows);
+    } catch {
+      pAnnualReturns = [];
+    }
+    const rawXirrPct = Number(metrics.xirr);
+    const pAnnualizedReturnPct = (Number.isFinite(rawXirrPct) && Math.abs(rawXirrPct) > 0.0001)
+      ? Number((rawXirrPct * 100.0).toFixed(2))
+      : Number(historicalGainPercent.toFixed(2));
+
     const portfolioReport = {
       id: p.id,
       name: p.name,
@@ -613,6 +685,8 @@ router.get('/portfolio-data', (req, res) => {
       estimatedTax: portfolioEstimatedTax,
       netGain: historicalNetGain,
       netGainPercent: historicalNetGainPercent,
+      annualizedReturnPct: pAnnualizedReturnPct,
+      annualReturnsByYear: pAnnualReturns,
       currentAssetsSummary,
       historicalSummary,
       minusvalenze: {
@@ -755,6 +829,43 @@ router.get('/portfolio-data', (req, res) => {
   const grandManualNetGain = Math.round((grandContiDeposito.netGain + grandBuoniPostali.netGain + grandTfr.netGain + grandFondiPensione.netGain) * 100) / 100;
   const grandManualNetValue = Math.round((grandContiDeposito.netValue + grandBuoniPostali.netValue + grandTfr.netValue + grandFondiPensione.netValue) * 100) / 100;
 
+  // Consolidated calendar-year returns across all shown portfolios
+  let grandAnnualReturns = [];
+  try {
+    const pIds = enrichedPortfolios.map(ep => ep.id);
+    if (pIds.length > 0) {
+      const fxById = new Map(enrichedPortfolios.map(ep => [ep.id, ep.fxToEur || 1.0]));
+      const placeholders = pIds.map(() => '?').join(',');
+      const allHist = db.prepare(`
+        SELECT portfolioId, date, totalValue, netDeposits
+        FROM portfolio_history
+        WHERE portfolioId IN (${placeholders})
+          AND (totalValue > 0 OR ABS(netDeposits) > 0.001)
+        ORDER BY date ASC
+      `).all(...pIds);
+      const byDateMap = new Map();
+      for (const hr of allHist) {
+        const fx = fxById.get(hr.portfolioId) || 1.0;
+        if (!byDateMap.has(hr.date)) byDateMap.set(hr.date, { date: hr.date, totalValue: 0, netDeposits: 0 });
+        const agg = byDateMap.get(hr.date);
+        agg.totalValue += (Number(hr.totalValue) || 0) * fx;
+        agg.netDeposits += (Number(hr.netDeposits) || 0) * fx;
+      }
+      grandAnnualReturns = computeCalendarYearReturnsFromHistory([...byDateMap.values()]);
+    }
+  } catch {
+    grandAnnualReturns = [];
+  }
+
+  const allReportYearsSet = new Set(grandAnnualReturns.map(r => r.year));
+  for (const ep of enrichedPortfolios) {
+    for (const r of (ep.annualReturnsByYear || [])) allReportYearsSet.add(r.year);
+  }
+  const summaryReturnYears = [...allReportYearsSet].sort((a, b) => a - b).slice(-4);
+  const grandAnnualizedReturnPct = grandTotalValue > 0
+    ? Number((enrichedPortfolios.reduce((s, ep) => s + ((ep.annualizedReturnPct || 0) * ((ep.totalValue || 0) * (ep.fxToEur || 1.0))), 0) / grandTotalValue).toFixed(2))
+    : Number(grandGainPercent.toFixed(2));
+
   return res.json({
     success: true,
     generatedAt: today.toISOString(),
@@ -773,6 +884,9 @@ router.get('/portfolio-data', (req, res) => {
       totalEstimatedTax: grandTotalEstimatedTax,
       totalNetGain: grandTotalNetGain,
       netGainPercent: grandNetGainPercent,
+      annualizedReturnPct: grandAnnualizedReturnPct,
+      annualReturnsByYear: grandAnnualReturns,
+      summaryReturnYears,
       currentAssetsSummary: {
         assetCount: enrichedPortfolios.reduce((sum, p) => sum + p.assetCount, 0),
         costBasis: Math.round(grandCurrentAssetsCostBasis * 100) / 100,
