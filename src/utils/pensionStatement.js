@@ -419,9 +419,236 @@ function getPensionAnnualSnapshots(dbInstance, portfolioId) {
   `).all(portfolioId);
 }
 
+function getPensionOperations(dbInstance, portfolioId) {
+  return dbInstance.prepare(`
+    SELECT id, portfolio_id as portfolioId, op_type as opType, op_date as opDate,
+           val_date as valDate, year, compartment, ticker,
+           contr_lav as contrLav, contr_dat_lav as contrDatLav, tfr, altro,
+           uscite, spese, invested_amount as investedAmount,
+           unit_value as unitValue, units, action_type as actionType, created_at as createdAt
+    FROM pension_operations
+    WHERE portfolio_id = ?
+    ORDER BY val_date ASC, op_date ASC, id ASC
+  `).all(portfolioId);
+}
+
+function normalizeItalianDateToIso(rawDate) {
+  const s = String(rawDate || '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (!m) return null;
+  const dd = m[1].padStart(2, '0');
+  const mm = m[2].padStart(2, '0');
+  let yy = parseInt(m[3], 10);
+  if (m[3].length === 2) {
+    yy = yy <= 70 ? 2000 + yy : 1900 + yy;
+  }
+  const monthNum = parseInt(mm, 10);
+  const dayNum = parseInt(dd, 10);
+  if (monthNum < 1 || monthNum > 12 || dayNum < 1 || dayNum > 31) return null;
+  return `${yy}-${mm}-${dd}`;
+}
+
+function resolveValuationDateIso(rawValDate, opDateIso) {
+  const clean = String(rawValDate || '').trim();
+  if (!clean) return opDateIso;
+  const fullIso = normalizeItalianDateToIso(clean);
+  if (fullIso) return fullIso;
+
+  const shortMatch = clean.match(/^(\d{1,2})\/(\d{1,2})$/);
+  if (!shortMatch || !opDateIso) return opDateIso;
+
+  const opParts = opDateIso.split('-').map(Number);
+  const opYear = opParts[0];
+  const opMonth = opParts[1];
+  const valDay = parseInt(shortMatch[1], 10);
+  const valMonth = parseInt(shortMatch[2], 10);
+  if (valMonth < 1 || valMonth > 12 || valDay < 1 || valDay > 31) return opDateIso;
+
+  // Handle Dec operation valuing in early Jan of next year
+  const valYear = (opMonth === 12 && valMonth <= 2) ? (opYear + 1) : opYear;
+  return `${valYear}-${String(valMonth).padStart(2, '0')}-${String(valDay).padStart(2, '0')}`;
+}
+
+function classifyOperationAction(opType, uscite, investedAmount) {
+  const cleanType = String(opType || '').trim().toUpperCase();
+  if (Number(uscite) > 0 || Number(investedAmount) < 0) return 'SELL';
+  if (['SU', 'SO', 'SWU', 'DS', 'RS', 'RI', 'AD', 'LIQ', 'ANT'].includes(cleanType) && Number(uscite) >= 0 && Number(investedAmount) > 0) {
+    // Only treat as SELL if explicitly flagged outflow or known exit code without inflows
+    if (['SU', 'SO', 'SWU', 'LIQ', 'ANT'].includes(cleanType)) return 'SELL';
+  }
+  return 'BUY';
+}
+
 /**
- * Rebuilds FONDO_PENSIONE assets, year-end asset_quotes, and deterministic [FP_ANNUAL_YYYY] transactions
- * for the given pension portfolio from all rows saved in pension_annual_snapshots.
+ * Parses detailed monthly/quarterly pension fund operations table (Tipo Ope, Data Ope, Comparto,
+ * Entrate [Contr. lav, Contr. dat. lav, TFR, Altro], Uscite, Spese, Ammontare investito/disinvestito,
+ * Data val. quota, Val. quota, N. quota).
+ */
+function parsePensionOperationsText(rawText) {
+  const cleanText = String(rawText || '').trim();
+  if (!cleanText) {
+    return { success: false, error: 'Incolla la tabella dei movimenti dettagliati del fondo pensione.', operations: [], totalsByCompartment: {}, warnings: [] };
+  }
+
+  const rawLines = cleanText
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
+
+  // Merge wrapped lines (e.g. when PDF copy wraps numbers after an operation or TOTALE line)
+  const logicalRows = [];
+  const opStartRe = /^[A-Z0-9]{1,8}\s+(?:\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
+  const totalStartRe = /^TOTALE\b/i;
+  for (const line of rawLines) {
+    if (opStartRe.test(line) || totalStartRe.test(line)) {
+      logicalRows.push(line);
+    } else if (logicalRows.length > 0 && /^[\d.,/\-\s€$]+$/.test(line)) {
+      logicalRows[logicalRows.length - 1] += ' ' + line;
+    }
+  }
+
+  const operations = [];
+  const totalsByCompartment = {};
+  const warnings = [];
+
+  for (const row of logicalRows) {
+    if (totalStartRe.test(row)) {
+      const rest = row.replace(/^TOTALE\s*/i, '').trim();
+      const firstNum = rest.search(/(?:^|\s)-?\d[\d.]*(?:,\d+)?(?:\s|$)/);
+      const compName = firstNum > 0 ? normalizeCompartmentName(rest.slice(0, firstNum)) : 'TOTALE';
+      const numTokens = (firstNum >= 0 ? rest.slice(firstNum) : rest).trim().split(/\s+/).map(parseItalianOrDecimalNumber).filter(n => n !== null);
+      if (numTokens.length >= 2) {
+        totalsByCompartment[compName || 'TOTALE'] = {
+          rawNumbers: numTokens,
+          units: numTokens[numTokens.length - 1],
+          investedAmount: numTokens[numTokens.length - 2]
+        };
+      }
+      continue;
+    }
+
+    const opMatch = row.match(/^([A-Z0-9]{1,8})\s+(\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\s+(.+)$/i);
+    if (!opMatch) continue;
+
+    const opType = opMatch[1].toUpperCase().trim();
+    const opDateIso = normalizeItalianDateToIso(opMatch[2]);
+    if (!opDateIso) continue;
+
+    const rest = opMatch[3].trim();
+    // Compartment label ends at the first numeric/date token
+    const splitMatch = rest.match(/\s+(-?\d[\d.,/]*)$|\s+(-?\d[\d.]*(?:,\d+)?)\s+/);
+    if (!splitMatch) continue;
+
+    const compartment = normalizeCompartmentName(rest.slice(0, splitMatch.index));
+    const tokens = rest.slice(splitMatch.index).trim().split(/\s+/).filter(Boolean);
+    if (!compartment || tokens.length < 3) continue;
+
+    // Anchor on Data val. quota (DD/MM or DD/MM/YY) right before Val. quota and N. quota
+    const dateTokenRe = /^\d{1,2}\/\d{1,2}(?:\/\d{2,4})?$/;
+    let valDateIdx = -1;
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      if (dateTokenRe.test(tokens[i])) {
+        valDateIdx = i;
+        break;
+      }
+    }
+
+    let valDateIso = opDateIso;
+    let unitValue = null;
+    let units = null;
+    let preNumbers = [];
+
+    if (valDateIdx !== -1 && tokens[valDateIdx + 1] !== undefined && tokens[valDateIdx + 2] !== undefined) {
+      valDateIso = resolveValuationDateIso(tokens[valDateIdx], opDateIso);
+      unitValue = parseItalianOrDecimalNumber(tokens[valDateIdx + 1]);
+      units = parseItalianOrDecimalNumber(tokens[valDateIdx + 2]);
+      preNumbers = tokens.slice(0, valDateIdx).map(parseItalianOrDecimalNumber).filter(n => n !== null);
+    } else {
+      const nums = tokens.map(parseItalianOrDecimalNumber).filter(n => n !== null);
+      if (nums.length >= 3) {
+        units = nums[nums.length - 1];
+        unitValue = nums[nums.length - 2];
+        preNumbers = nums.slice(0, nums.length - 2);
+      }
+    }
+
+    if (unitValue === null || units === null || unitValue <= 0 || units <= 0) {
+      continue;
+    }
+
+    const len = preNumbers.length;
+    const investedAmount = len >= 1 ? preNumbers[len - 1] : Number((units * unitValue).toFixed(2));
+    const spese = len >= 2 ? preNumbers[len - 2] : 0;
+    const uscite = len >= 3 ? preNumbers[len - 3] : 0;
+    const prefix = len >= 3 ? preNumbers.slice(0, len - 3) : [];
+    const contrLav = prefix[0] ?? 0;
+    const contrDatLav = prefix[1] ?? 0;
+    const tfr = prefix[2] ?? 0;
+    const altro = prefix[3] ?? 0;
+
+    const year = parseInt(valDateIso.slice(0, 4), 10) || parseInt(opDateIso.slice(0, 4), 10);
+    const actionType = classifyOperationAction(opType, uscite, investedAmount);
+
+    operations.push({
+      opType,
+      opDate: opDateIso,
+      valDate: valDateIso,
+      year,
+      compartment,
+      contrLav: Number(contrLav.toFixed(2)),
+      contrDatLav: Number(contrDatLav.toFixed(2)),
+      tfr: Number(tfr.toFixed(2)),
+      altro: Number(altro.toFixed(2)),
+      uscite: Number(uscite.toFixed(2)),
+      spese: Number(spese.toFixed(2)),
+      investedAmount: Number(Math.abs(investedAmount).toFixed(2)),
+      unitValue: Number(unitValue.toFixed(6)),
+      units: Number(Math.abs(units).toFixed(6)),
+      actionType
+    });
+  }
+
+  if (operations.length === 0) {
+    return {
+      success: false,
+      error: 'Nessuna riga operativa valida trovata (formato atteso es: "CT 17/01/22 YELLOW ... 173,94 31/01 24,278 7,165").',
+      operations: [],
+      totalsByCompartment: {},
+      warnings: []
+    };
+  }
+
+  // Verify against any TOTALE rows parsed
+  for (const [comp, tot] of Object.entries(totalsByCompartment)) {
+    const matching = comp === 'TOTALE' ? operations : operations.filter(o => o.compartment === comp);
+    if (matching.length > 0) {
+      const sumInv = matching.reduce((s, o) => s + o.investedAmount, 0);
+      const sumUnits = matching.reduce((s, o) => s + o.units, 0);
+      if (tot.investedAmount && Math.abs(sumInv - tot.investedAmount) > 0.5) {
+        warnings.push(`${comp}: somma investito (€ ${sumInv.toFixed(2)}) diversa da TOTALE (€ ${tot.investedAmount.toFixed(2)}).`);
+      }
+      if (tot.units && Math.abs(sumUnits - tot.units) > 0.05) {
+        warnings.push(`${comp}: somma quote (${sumUnits.toFixed(3)}) diversa da TOTALE (${tot.units.toFixed(3)}).`);
+      }
+    }
+  }
+
+  const years = [...new Set(operations.map(o => o.year))].sort((a, b) => a - b);
+  return {
+    success: true,
+    years,
+    operations,
+    totalsByCompartment,
+    warnings
+  };
+}
+
+/**
+ * Rebuilds FONDO_PENSIONE assets, historical asset_quotes, and deterministic
+ * [FP_ANNUAL_YYYY] / [FP_OP_YYYY] transactions from both pension_annual_snapshots
+ * and detailed pension_operations without double-counting years with detailed rows.
  */
 function syncPensionAnnualTransactions(dbInstance, portfolioId) {
   const portfolio = dbInstance.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
@@ -429,12 +656,13 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
   const currency = (portfolio.currency || 'EUR').toUpperCase();
 
   const snapshots = getPensionAnnualSnapshots(dbInstance, portfolioId);
+  const operations = getPensionOperations(dbInstance, portfolioId);
 
-  // Preserve non-annual user transactions, calculate baseline cash prior to annual entries
+  // Preserve non-pension-sync user transactions, calculate baseline cash prior to synced entries
   const existingTxs = dbInstance.prepare(`
     SELECT * FROM transactions
     WHERE portfolioId = ?
-      AND (notes IS NULL OR notes NOT LIKE '[FP_ANNUAL_%')
+      AND (notes IS NULL OR (notes NOT LIKE '[FP_ANNUAL_%' AND notes NOT LIKE '[FP_OP_%'))
     ORDER BY date ASC, id ASC
   `).all(portfolioId);
 
@@ -465,21 +693,30 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
   }
 
   dbInstance.transaction(() => {
-    // 1. Remove previously synthesized annual pension transactions
+    // 1. Remove previously synthesized pension transactions
     dbInstance.prepare(`
       DELETE FROM transactions
-      WHERE portfolioId = ? AND notes LIKE '[FP_ANNUAL_%'
+      WHERE portfolioId = ? AND (notes LIKE '[FP_ANNUAL_%' OR notes LIKE '[FP_OP_%')
     `).run(portfolioId);
 
-    if (snapshots.length === 0) return;
+    if (snapshots.length === 0 && operations.length === 0) return;
 
-    // 2. Determine latest unit_value and year per compartment ticker
+    // 2. Determine chronologically latest valuation date & unitValue per ticker across both sources
     const latestByTicker = {};
-    for (const s of snapshots) {
-      const prev = latestByTicker[s.ticker];
-      if (!prev || s.year >= prev.year) {
-        latestByTicker[s.ticker] = s;
+    const considerQuote = (ticker, compartment, qDate, unitValue) => {
+      const uv = Number(unitValue) || 0;
+      if (!ticker || !qDate || uv <= 0) return;
+      const prev = latestByTicker[ticker];
+      if (!prev || qDate >= prev.quoteDate) {
+        latestByTicker[ticker] = { ticker, compartment, quoteDate: qDate, unitValue: uv };
       }
+    };
+
+    for (const s of snapshots) {
+      considerQuote(s.ticker, s.compartment, `${s.year}-12-31`, s.unitValue);
+    }
+    for (const o of operations) {
+      considerQuote(o.ticker, o.compartment, o.valDate || o.opDate, o.unitValue);
     }
 
     const upsertAssetStmt = dbInstance.prepare(`
@@ -510,47 +747,145 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
 
     for (const [ticker, latest] of Object.entries(latestByTicker)) {
       const assetName = `${portfolio.name} - ${latest.compartment}`;
-      const qDate = `${latest.year}-12-31`;
       upsertAssetStmt.run(
         ticker,
         assetName,
         currency,
-        Number(latest.unitValue) || 0,
-        Number(latest.unitValue) || 0,
-        qDate
+        latest.unitValue,
+        latest.unitValue,
+        latest.quoteDate
       );
     }
 
     for (const s of snapshots) {
-      const qDate = `${s.year}-12-31`;
       const uv = Number(s.unitValue) || 0;
-      if (uv > 0) {
-        upsertQuoteStmt.run(s.ticker, qDate, uv);
-      }
+      if (uv > 0) upsertQuoteStmt.run(s.ticker, `${s.year}-12-31`, uv);
+    }
+    for (const o of operations) {
+      const uv = Number(o.unitValue) || 0;
+      const qDate = o.valDate || o.opDate;
+      if (uv > 0 && qDate) upsertQuoteStmt.run(o.ticker, qDate, uv);
     }
 
-    // 3. Reconstruct annual chronological deltas (buys, sells/switches, net annual deposit)
-    const years = [...new Set(snapshots.map(s => s.year))].sort((a, b) => a - b);
-    const byYear = new Map();
+    // 3. Reconstruct chronological transactions year by year
+    const byAnnualYear = new Map();
     for (const s of snapshots) {
-      if (!byYear.has(s.year)) byYear.set(s.year, []);
-      byYear.get(s.year).push(s);
+      if (!byAnnualYear.has(s.year)) byAnnualYear.set(s.year, []);
+      byAnnualYear.get(s.year).push(s);
     }
+
+    const byOpsYear = new Map();
+    for (const o of operations) {
+      if (!byOpsYear.has(o.year)) byOpsYear.set(o.year, []);
+      byOpsYear.get(o.year).push(o);
+    }
+
+    const allYears = [...new Set([
+      ...byAnnualYear.keys(),
+      ...byOpsYear.keys()
+    ])].sort((a, b) => a - b);
 
     const insertTxStmt = dbInstance.prepare(`
       INSERT INTO transactions (
         portfolioId, type, assetTicker, date, quantity, price,
         commission, tax, exchangeRate, amount, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, 0.0, 0.0, 1.0, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 1.0, ?, ?)
     `);
 
     const currentUnitsByTicker = { ...manualUnitsByTicker };
     const lastUnitValueByTicker = {};
     let simCash = baselineCash;
 
-    for (const yr of years) {
+    for (const yr of allYears) {
+      const opsForYear = byOpsYear.get(yr);
+
+      if (opsForYear && opsForYear.length > 0) {
+        // Year has detailed monthly/periodic operations -> replay exact operations on valuation dates
+        for (const op of opsForYear) {
+          const txDate = op.valDate || op.opDate;
+          const uv = Number(op.unitValue) || 0;
+          const qty = Number(op.units) || 0;
+          const spese = Number(op.spese) || 0;
+          const inv = Number(op.investedAmount) || 0;
+          if (uv > 0) lastUnitValueByTicker[op.ticker] = uv;
+
+          if (op.actionType === 'SELL') {
+            const grossProceeds = inv > 0 ? inv : Number((qty * uv).toFixed(2));
+            const netProceeds = Math.max(0, Number((grossProceeds - spese).toFixed(2)));
+            insertTxStmt.run(
+              portfolioId,
+              'SELL',
+              op.ticker,
+              txDate,
+              Number(qty.toFixed(6)),
+              Number(uv.toFixed(6)),
+              spese,
+              netProceeds,
+              `[FP_OP_${yr}] ${op.opType} ${op.compartment} (Ope ${op.opDate})`
+            );
+            simCash += netProceeds;
+            currentUnitsByTicker[op.ticker] = Math.max(0, (currentUnitsByTicker[op.ticker] || 0) - qty);
+          } else {
+            const grossInflow = (Number(op.contrLav) || 0) + (Number(op.contrDatLav) || 0) + (Number(op.tfr) || 0) + (Number(op.altro) || 0);
+            const totalBuyCost = Number(((inv > 0 ? inv : qty * uv) + spese).toFixed(2));
+
+            if (grossInflow > 0) {
+              const depositAmt = totalBuyCost;
+              const breakdownParts = [];
+              if (op.contrLav > 0) breakdownParts.push(`Lav ${op.contrLav}`);
+              if (op.contrDatLav > 0) breakdownParts.push(`Dat ${op.contrDatLav}`);
+              if (op.tfr > 0) breakdownParts.push(`TFR ${op.tfr}`);
+              if (op.altro > 0) breakdownParts.push(`Altro ${op.altro}`);
+              insertTxStmt.run(
+                portfolioId,
+                'DEPOSIT',
+                null,
+                txDate,
+                0,
+                0,
+                0,
+                depositAmt,
+                `[FP_OP_${yr}] Vers. ${op.opType} ${op.compartment}${breakdownParts.length ? ' (' + breakdownParts.join(', ') + ')' : ''}`
+              );
+              simCash += depositAmt;
+            } else if (simCash < totalBuyCost - 0.009) {
+              const shortfall = Number((totalBuyCost - simCash).toFixed(2));
+              insertTxStmt.run(
+                portfolioId,
+                'DEPOSIT',
+                null,
+                txDate,
+                0,
+                0,
+                0,
+                shortfall,
+                `[FP_OP_${yr}] Vers. ${op.opType} ${op.compartment}`
+              );
+              simCash += shortfall;
+            }
+
+            insertTxStmt.run(
+              portfolioId,
+              'BUY',
+              op.ticker,
+              txDate,
+              Number(qty.toFixed(6)),
+              Number(uv.toFixed(6)),
+              spese,
+              totalBuyCost,
+              `[FP_OP_${yr}] ${op.opType} ${op.compartment} (Ope ${op.opDate})`
+            );
+            simCash -= totalBuyCost;
+            currentUnitsByTicker[op.ticker] = (currentUnitsByTicker[op.ticker] || 0) + qty;
+          }
+        }
+        continue;
+      }
+
+      // Annual summary snapshot reconciliation for years without detailed operations
       const txDate = `${yr}-12-31`;
-      const yearRows = byYear.get(yr) || [];
+      const yearRows = byAnnualYear.get(yr) || [];
+      if (yearRows.length === 0) continue;
       const targetByTicker = new Map();
 
       for (const r of yearRows) {
@@ -605,7 +940,6 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
         }
       }
 
-      // Apply sells/switches out first so cash is available for incoming compartments
       for (const s of sells) {
         insertTxStmt.run(
           portfolioId,
@@ -614,6 +948,7 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
           txDate,
           s.qty,
           s.price,
+          0,
           s.proceeds,
           `[FP_ANNUAL_${yr}] Switch / riscatto ${s.compartment} ${yr}`
         );
@@ -631,6 +966,7 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
           txDate,
           0,
           0,
+          0,
           netDepositNeeded,
           `[FP_ANNUAL_${yr}] Contribuzione / saldo posizione ${yr}`
         );
@@ -645,6 +981,7 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
           txDate,
           b.qty,
           b.price,
+          0,
           b.cost,
           `[FP_ANNUAL_${yr}] Posizione ${b.compartment} ${yr}`
         );
@@ -753,14 +1090,131 @@ function deletePensionAnnualYear(dbInstance, portfolioId, year) {
   return syncPensionAnnualTransactions(dbInstance, portfolioId);
 }
 
+function upsertAndSyncPensionOperations({ dbInstance, portfolioId, operations = [], replaceExistingForYears = true }) {
+  if (!Array.isArray(operations) || operations.length === 0) {
+    throw new Error('Inserisci almeno un movimento operativo valido.');
+  }
+
+  const normalized = operations.map(raw => {
+    const opType = String(raw.opType || 'CT').trim().toUpperCase().slice(0, 12) || 'CT';
+    const opDate = normalizeItalianDateToIso(raw.opDate) || String(raw.opDate || '').trim();
+    const valDate = normalizeItalianDateToIso(raw.valDate) || resolveValuationDateIso(raw.valDate, opDate) || opDate;
+    const year = parseInt(raw.year || (valDate ? valDate.slice(0, 4) : ''), 10);
+    const compartment = normalizeCompartmentName(raw.compartment || 'UNICO');
+    const contrLav = Number(raw.contrLav) || 0;
+    const contrDatLav = Number(raw.contrDatLav) || 0;
+    const tfr = Number(raw.tfr) || 0;
+    const altro = Number(raw.altro) || 0;
+    const uscite = Number(raw.uscite) || 0;
+    const spese = Number(raw.spese) || 0;
+    const units = Number(raw.units);
+    const unitValue = Number(raw.unitValue);
+    let investedAmount = (raw.investedAmount !== undefined && raw.investedAmount !== null && isFinite(Number(raw.investedAmount)))
+      ? Number(raw.investedAmount)
+      : Number((units * unitValue).toFixed(2));
+    const actionType = String(raw.actionType || classifyOperationAction(opType, uscite, investedAmount)).toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(opDate) || !/^\d{4}-\d{2}-\d{2}$/.test(valDate)) {
+      throw new Error(`Data operazione/valuta non valida per ${compartment}.`);
+    }
+    if (!Number.isInteger(year) || year < 1990 || year > 2100) {
+      throw new Error(`Anno non valido per operazione ${opDate}.`);
+    }
+    if (!compartment) {
+      throw new Error(`Comparto mancante nell'operazione del ${opDate}.`);
+    }
+    if (!isFinite(units) || units <= 0) {
+      throw new Error(`Numero quote non valido per ${compartment} del ${opDate}.`);
+    }
+    if (!isFinite(unitValue) || unitValue <= 0) {
+      throw new Error(`Valore quota non valido per ${compartment} del ${opDate}.`);
+    }
+
+    return {
+      opType,
+      opDate,
+      valDate,
+      year,
+      compartment,
+      ticker: buildPensionCompartmentTicker(portfolioId, compartment),
+      contrLav: Number(contrLav.toFixed(2)),
+      contrDatLav: Number(contrDatLav.toFixed(2)),
+      tfr: Number(tfr.toFixed(2)),
+      altro: Number(altro.toFixed(2)),
+      uscite: Number(Math.abs(uscite).toFixed(2)),
+      spese: Number(Math.max(0, spese).toFixed(2)),
+      investedAmount: Number(Math.abs(investedAmount).toFixed(2)),
+      unitValue: Number(unitValue.toFixed(6)),
+      units: Number(Math.abs(units).toFixed(6)),
+      actionType
+    };
+  });
+
+  const yearsSet = new Set(normalized.map(o => o.year));
+
+  dbInstance.transaction(() => {
+    if (replaceExistingForYears) {
+      const delStmt = dbInstance.prepare('DELETE FROM pension_operations WHERE portfolio_id = ? AND year = ?');
+      for (const y of yearsSet) {
+        delStmt.run(portfolioId, y);
+      }
+    }
+
+    const insStmt = dbInstance.prepare(`
+      INSERT INTO pension_operations (
+        portfolio_id, op_type, op_date, val_date, year, compartment, ticker,
+        contr_lav, contr_dat_lav, tfr, altro, uscite, spese, invested_amount,
+        unit_value, units, action_type
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const o of normalized) {
+      insStmt.run(
+        portfolioId,
+        o.opType,
+        o.opDate,
+        o.valDate,
+        o.year,
+        o.compartment,
+        o.ticker,
+        o.contrLav,
+        o.contrDatLav,
+        o.tfr,
+        o.altro,
+        o.uscite,
+        o.spese,
+        o.investedAmount,
+        o.unitValue,
+        o.units,
+        o.actionType
+      );
+    }
+  })();
+
+  syncPensionAnnualTransactions(dbInstance, portfolioId);
+  return getPensionOperations(dbInstance, portfolioId);
+}
+
+function deletePensionOperationsYear(dbInstance, portfolioId, year) {
+  const yr = parseInt(year, 10);
+  if (!Number.isInteger(yr)) throw new Error('Anno non valido.');
+  dbInstance.prepare('DELETE FROM pension_operations WHERE portfolio_id = ? AND year = ?').run(portfolioId, yr);
+  syncPensionAnnualTransactions(dbInstance, portfolioId);
+  return getPensionOperations(dbInstance, portfolioId);
+}
+
 module.exports = {
   parseItalianOrDecimalNumber,
   normalizeCompartmentName,
   buildPensionCompartmentTicker,
   extractYearsFromText,
   parsePensionAnnualText,
+  parsePensionOperationsText,
   getPensionAnnualSnapshots,
+  getPensionOperations,
   syncPensionAnnualTransactions,
   upsertAndSyncPensionAnnualSnapshots,
-  deletePensionAnnualYear
+  deletePensionAnnualYear,
+  upsertAndSyncPensionOperations,
+  deletePensionOperationsYear
 };

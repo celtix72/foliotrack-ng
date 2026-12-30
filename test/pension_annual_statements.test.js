@@ -11,8 +11,42 @@ const app = require('../src/app');
 const { initDb, closeDb, getDb } = require('../src/db');
 const {
   parseItalianOrDecimalNumber,
-  parsePensionAnnualText
+  parsePensionAnnualText,
+  parsePensionOperationsText
 } = require('../src/utils/pensionStatement');
+
+const EXAMPLE_OPS_2022_TEXT = `Tipo
+Ope* Data Ope Comparto* Entrate Uscite
+Spese
+dirett.
+a carico
+Ammon.
+investito/
+disinvestito
+Data val.
+quota
+Val.
+quota
+N. quota
+
+Contr.
+lav.
+Contr.
+dat .lav. TFR Altro
+
+CT 17/01/22 YELLOW 108,71 35,33 29,90 0,00 0,00 0,00 173,94 31/01 24,278 7,165
+CT 17/01/22 YELLOW 108,71 35,33 29,90 0,00 0,00 20,00 153,94 31/01 24,278 6,341
+CT 17/01/22 YELLOW 110,39 35,88 30,36 0,00 0,00 0,00 176,63 31/01 24,278 7,275
+CT 20/04/22 YELLOW 109,61 35,63 30,15 0,00 0,00 0,00 175,39 29/04 23,395 7,497
+CT 20/04/22 YELLOW 109,61 35,63 30,14 0,00 0,00 0,00 175,38 29/04 23,395 7,496
+CT 20/04/22 YELLOW 109,61 35,63 30,14 0,00 0,00 0,00 175,38 29/04 23,395 7,496
+CT 18/07/22 YELLOW 111,29 36,17 30,60 0,00 0,00 0,00 178,06 29/07 23,141 7,695
+CT 18/07/22 YELLOW 114,92 37,35 31,60 0,00 0,00 0,00 183,87 29/07 23,141 7,946
+CT 18/07/22 YELLOW 110,97 36,07 30,52 0,00 0,00 0,00 177,56 29/07 23,141 7,673
+CT 17/10/22 YELLOW 110,97 36,07 30,52 0,00 0,00 0,00 177,56 31/10 22,196 8,000
+CT 17/10/22 YELLOW 110,97 36,07 30,52 0,00 0,00 0,00 177,56 31/10 22,196 8,000
+CT 17/10/22 YELLOW 110,97 36,07 30,52 0,00 0,00 0,00 177,56 31/10 22,196 8,000
+TOTALE YELLOW 1.326,73 431,23 364,87 0,00 0,00 20,00 2.102,83 90,582`;
 
 const EXAMPLE_1_TEXT = `(valori in euro) Posizione individuale a fine 2021 Posizione individuale a fine 2022
 Comparto Quota
@@ -240,6 +274,114 @@ describe('Pension Fund Annual Statements (Prospetti Annuali Fondo Pensione)', ()
     assert.equal(delData.portfolio.metrics.holdings.length, 1);
     assert.equal(delData.portfolio.metrics.holdings[0].ticker, `FP_${pensionPortfolioId}_DINAMICO`);
     assert.ok(Math.abs(delData.portfolio.totalValue - 41465.41) < 0.1);
+  });
+
+  test('Detailed monthly operations parser handles 12 CT rows, direct expenses, valuation dates, and TOTALE verification', () => {
+    const parsed = parsePensionOperationsText(EXAMPLE_OPS_2022_TEXT);
+    assert.equal(parsed.success, true);
+    assert.deepEqual(parsed.years, [2022]);
+    assert.equal(parsed.operations.length, 12);
+    assert.equal(parsed.warnings.length, 0);
+
+    const row1 = parsed.operations[0];
+    assert.equal(row1.opType, 'CT');
+    assert.equal(row1.opDate, '2022-01-17');
+    assert.equal(row1.valDate, '2022-01-31');
+    assert.equal(row1.compartment, 'YELLOW');
+    assert.equal(row1.contrLav, 108.71);
+    assert.equal(row1.contrDatLav, 35.33);
+    assert.equal(row1.tfr, 29.90);
+    assert.equal(row1.spese, 0);
+    assert.equal(row1.investedAmount, 173.94);
+    assert.equal(row1.unitValue, 24.278);
+    assert.equal(row1.units, 7.165);
+
+    const row2 = parsed.operations[1];
+    assert.equal(row2.spese, 20.0);
+    assert.equal(row2.investedAmount, 153.94);
+    assert.equal(row2.units, 6.341);
+
+    const row10 = parsed.operations[9];
+    assert.equal(row10.opDate, '2022-10-17');
+    assert.equal(row10.valDate, '2022-10-31');
+    assert.equal(row10.unitValue, 22.196);
+    assert.equal(row10.units, 8.0);
+  });
+
+  test('API workflow for detailed operations: integrates with prior baseline year, saves exact quotes/fees, and supports year deletion', async () => {
+    // Create a fresh Pension portfolio for combined 2021 annual baseline + 2022 monthly operations test
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        name: 'Cometa Mensile Test',
+        type: 'Pensione',
+        currency: 'EUR',
+        initialCash: 0,
+        taxRate: 15
+      })
+    });
+    const pId = (await pRes.json()).portfolio.id;
+
+    // 1. Seed 2021 annual position: YELLOW 1314.819 @ 24.748 = 32539.15
+    const aRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-annual`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        entries: [{ year: 2021, compartment: 'YELLOW', quotaPct: 100, units: 1314.819, unitValue: 24.748, positionValue: 32539.15 }],
+        replaceYears: [2021]
+      })
+    });
+    assert.equal(aRes.status, 200);
+
+    // 2. Parse detailed 2022 operations
+    const parseRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-operations/parse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ rawText: EXAMPLE_OPS_2022_TEXT })
+    });
+    assert.equal(parseRes.status, 200);
+    const parseData = await parseRes.json();
+    assert.equal(parseData.parsed.operations.length, 12);
+
+    // 3. Save detailed 2022 operations
+    const saveRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-operations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ operations: parseData.parsed.operations, replaceExistingForYears: true })
+    });
+    assert.equal(saveRes.status, 200);
+    const saveData = await saveRes.json();
+    assert.equal(saveData.operations.length, 12);
+    assert.equal(saveData.operationsSummary[0].totalSpese, 20.0);
+    assert.equal(saveData.operationsSummary[0].totalInvested, 2102.83);
+    assert.equal(saveData.portfolio.currentCash, 0);
+    assert.equal(saveData.portfolio.metrics.holdings.length, 1);
+
+    const expectedUnits = 1314.819 + 90.584; // sum of 12 rounded operation units
+    assert.ok(Math.abs(saveData.portfolio.metrics.holdings[0].quantity - expectedUnits) < 0.005);
+    assert.equal(saveData.portfolio.metrics.holdings[0].currentPrice, 22.196);
+    assert.ok(Math.abs(saveData.portfolio.investedCapital - 34661.98) < 0.05);
+
+    const db = getDb();
+    const janQuote = db.prepare(`SELECT close FROM asset_quotes WHERE ticker = ? AND date = '2022-01-31'`).get(`FP_${pId}_YELLOW`);
+    const julQuote = db.prepare(`SELECT close FROM asset_quotes WHERE ticker = ? AND date = '2022-07-29'`).get(`FP_${pId}_YELLOW`);
+    assert.equal(janQuote.close, 24.278);
+    assert.equal(julQuote.close, 23.141);
+
+    // 4. Delete 2022 detailed operations -> reverts cleanly to 2021 position
+    const delRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-operations/2022`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(delRes.status, 200);
+    const delData = await delRes.json();
+    assert.equal(delData.operations.length, 0);
+    assert.equal(delData.portfolio.metrics.holdings[0].quantity, 1314.819);
+    assert.ok(Math.abs(delData.portfolio.totalValue - 32539.15) < 0.05);
   });
 
   test('Frontend pension_annual_modal.js and portfolio detail views integrate cleanly', () => {
