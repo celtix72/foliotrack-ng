@@ -208,17 +208,229 @@
     });
   }
 
-  // Initialize button handlers once DOM is ready
-  document.addEventListener('DOMContentLoaded', () => {
-    const effective = window.getCurrentTheme();
-    updateThemeIcons(effective);
+  // ==========================================
+  // FLOATING INFO TOOLTIP PORTAL (UNCLIPPED)
+  // Prevents .ft-tooltip-popup from being clipped by GridStack / overflow-hidden cards
+  // ==========================================
+  function initTooltipPortal() {
+    if (window.FolioTrackTooltip || typeof document === 'undefined' || !document.body) return;
 
-    document.querySelectorAll('[data-theme-toggle]').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        window.toggleTheme();
-      });
+    document.documentElement.classList.add('ft-tooltip-portal-ready');
+
+    let portalEl = document.getElementById('ft-tooltip-portal');
+    if (!portalEl) {
+      portalEl = document.createElement('div');
+      portalEl.id = 'ft-tooltip-portal';
+      portalEl.className = 'ft-tooltip-portal';
+      portalEl.setAttribute('role', 'tooltip');
+      document.body.appendChild(portalEl);
+    }
+
+    let activeBtn = null;
+    let activeWrapper = null;
+    let isPinned = false;
+    let hideTimer = null;
+
+    function clearHideTimer() {
+      if (hideTimer) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    }
+
+    function hideTooltip() {
+      clearHideTimer();
+      portalEl.classList.remove('visible');
+      if (activeWrapper) activeWrapper.classList.remove('active');
+      activeBtn = null;
+      activeWrapper = null;
+      isPinned = false;
+    }
+
+    function extractContentHtml(wrapper, btn) {
+      const inlinePopup = wrapper ? wrapper.querySelector('.ft-tooltip-popup') : null;
+      if (inlinePopup && inlinePopup.innerHTML && inlinePopup.innerHTML.trim()) {
+        return inlinePopup.innerHTML;
+      }
+      const rawTitle = btn.getAttribute('data-tooltip-title') || '';
+      const rawText = btn.getAttribute('data-tooltip-text') || btn.getAttribute('title') || btn.getAttribute('aria-label') || '';
+      const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return `${rawTitle ? `<strong class="block font-semibold text-emerald-400 dark:text-emerald-300 mb-0.5 text-[11px] leading-tight">${esc(rawTitle)}</strong>` : ''}<span class="block">${esc(rawText)}</span>`;
+    }
+
+    function positionPortal(btn) {
+      if (!btn || typeof btn.getBoundingClientRect !== 'function') return false;
+      const btnRect = btn.getBoundingClientRect();
+      if (!btnRect || (btnRect.width === 0 && btnRect.height === 0)) return false;
+
+      // Suppress native browser title tooltip while floating popover is open
+      if (btn.hasAttribute('title')) {
+        if (!btn.dataset.ftOrigTitle) btn.dataset.ftOrigTitle = btn.getAttribute('title') || '';
+        btn.removeAttribute('title');
+      }
+
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+
+      // If scrolled out of viewport, close cleanly
+      if (btnRect.bottom < 0 || btnRect.top > vh) {
+        hideTooltip();
+        return false;
+      }
+
+      // Reset coordinates before measuring so previous placement near edges cannot shrink width
+      portalEl.style.left = '0px';
+      portalEl.style.top = '0px';
+      const pRect = portalEl.getBoundingClientRect();
+      const pw = pRect.width || 240;
+      const ph = pRect.height || 72;
+      const gap = 10;
+
+      let placement = 'top';
+      let top = btnRect.top - ph - gap;
+      if (top < 10) {
+        placement = 'bottom';
+        top = Math.min(vh - ph - 10, btnRect.bottom + gap);
+      }
+      if (top < 8) top = 8;
+
+      const btnCenterX = btnRect.left + (btnRect.width / 2);
+      const minLeft = 12;
+      const maxLeft = Math.max(minLeft, vw - pw - 12);
+      const left = Math.max(minLeft, Math.min(maxLeft, btnCenterX - (pw / 2)));
+      const arrowX = Math.max(14, Math.min(pw - 14, btnCenterX - left));
+
+      portalEl.setAttribute('data-placement', placement);
+      portalEl.style.top = `${Math.round(top)}px`;
+      portalEl.style.left = `${Math.round(left)}px`;
+      portalEl.style.setProperty('--ft-arrow-x', `${Math.round(arrowX)}px`);
+      return true;
+    }
+
+    function showTooltip(btn, { pinned = false } = {}) {
+      if (!btn) return;
+      clearHideTimer();
+      const wrapper = btn.closest('.ft-tooltip-wrapper');
+      if (activeWrapper && activeWrapper !== wrapper) {
+        activeWrapper.classList.remove('active');
+      }
+      activeBtn = btn;
+      activeWrapper = wrapper;
+      isPinned = Boolean(pinned);
+
+      if (activeWrapper) {
+        activeWrapper.classList.toggle('active', isPinned);
+      }
+
+      portalEl.innerHTML = extractContentHtml(wrapper, btn);
+      if (!positionPortal(btn)) return;
+      portalEl.classList.add('visible');
+    }
+
+    function toggleTooltip(btn) {
+      if (!btn) return;
+      if (isPinned && activeBtn === btn && portalEl.classList.contains('visible')) {
+        hideTooltip();
+      } else {
+        showTooltip(btn, { pinned: true });
+      }
+    }
+
+    // Hover support (capture phase since mouseenter/mouseleave do not bubble)
+    document.addEventListener('mouseenter', (e) => {
+      if (!e.target || typeof e.target.closest !== 'function') return;
+      const wrapper = e.target.closest('.ft-tooltip-wrapper');
+      if (!wrapper) return;
+      if (isPinned && activeWrapper !== wrapper) return;
+      const btn = wrapper.querySelector('.ft-tooltip-btn') || e.target;
+      showTooltip(btn, { pinned: isPinned && activeWrapper === wrapper });
+    }, true);
+
+    document.addEventListener('mouseleave', (e) => {
+      if (!e.target || typeof e.target.closest !== 'function') return;
+      const wrapper = e.target.closest('.ft-tooltip-wrapper');
+      if (!wrapper || isPinned) return;
+      clearHideTimer();
+      hideTimer = setTimeout(() => {
+        if (!isPinned) hideTooltip();
+      }, 90);
+    }, true);
+
+    portalEl.addEventListener('mouseenter', clearHideTimer);
+    portalEl.addEventListener('mouseleave', () => {
+      if (!isPinned) {
+        clearHideTimer();
+        hideTimer = setTimeout(() => {
+          if (!isPinned) hideTooltip();
+        }, 90);
+      }
     });
-  });
+
+    // Keyboard focus accessibility
+    document.addEventListener('focusin', (e) => {
+      if (!e.target || typeof e.target.closest !== 'function') return;
+      const btn = e.target.closest('.ft-tooltip-btn');
+      if (btn && !isPinned) showTooltip(btn, { pinned: false });
+    });
+
+    document.addEventListener('focusout', (e) => {
+      if (!e.target || typeof e.target.closest !== 'function') return;
+      const btn = e.target.closest('.ft-tooltip-btn');
+      if (btn && !isPinned) hideTooltip();
+    });
+
+    // Click / mobile tap toggle
+    document.addEventListener('click', (e) => {
+      if (!e.target || typeof e.target.closest !== 'function') return;
+      const btn = e.target.closest('.ft-tooltip-btn');
+      if (btn) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleTooltip(btn);
+        return;
+      }
+      if (!e.target.closest('#ft-tooltip-portal')) {
+        hideTooltip();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') hideTooltip();
+    });
+
+    const reposition = () => {
+      if (activeBtn && portalEl.classList.contains('visible')) {
+        positionPortal(activeBtn);
+      }
+    };
+    window.addEventListener('scroll', reposition, true);
+    window.addEventListener('resize', reposition);
+
+    window.FolioTrackTooltip = {
+      show: showTooltip,
+      hide: hideTooltip,
+      toggle: toggleTooltip,
+      reposition
+    };
+  }
+
+  // Initialize button handlers once DOM is ready
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      const effective = window.getCurrentTheme();
+      updateThemeIcons(effective);
+
+      document.querySelectorAll('[data-theme-toggle]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          window.toggleTheme();
+        });
+      });
+
+      initTooltipPortal();
+    });
+  } else {
+    initTooltipPortal();
+  }
 })();
 

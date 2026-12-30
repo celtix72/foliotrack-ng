@@ -257,6 +257,98 @@ describe('Performance Chart Benchmark Index Comparison & Asset Scope Filtering',
     assert.ok(js.includes('data-perf-metric="VOLATILITY"'), 'Must have VOLATILITY metric toggle button');
     assert.ok(js.includes('id="perf-volatility-box"'), 'Must have perf-volatility-box element');
     assert.ok(js.includes('id="perf-display-vol"'), 'Must have perf-display-vol element');
+
+    // Verify theme.js mounts floating tooltip portal on document.body and flips placement cleanly when near top edge
+    const vm = require('vm');
+    const themeCode = fs.readFileSync(path.join(__dirname, '../public/theme.js'), 'utf8');
+    const cssCode = fs.readFileSync(path.join(__dirname, '../public/input.css'), 'utf8');
+    assert.ok(cssCode.includes('.ft-tooltip-portal.visible'), 'input.css must style floating portal visibility');
+    assert.ok(cssCode.includes('html.ft-tooltip-portal-ready .ft-tooltip-wrapper .ft-tooltip-popup'), 'input.css must hide clipped inline popup once portal is ready');
+
+    const rootClasses = new Set();
+    const docListeners = {};
+    let appendedPortal = null;
+    const portalClasses = new Set();
+    const portalAttrs = {};
+    const portalStyle = { setProperty(k, v) { this[k] = v; } };
+
+    const portalMock = {
+      id: '',
+      className: '',
+      innerHTML: '',
+      style: portalStyle,
+      classList: {
+        add: (c) => portalClasses.add(c),
+        remove: (c) => portalClasses.delete(c),
+        contains: (c) => portalClasses.has(c)
+      },
+      setAttribute: (k, v) => { portalAttrs[k] = v; },
+      addEventListener: () => {},
+      getBoundingClientRect: () => ({ width: 260, height: 80 })
+    };
+
+    const btnMockTopEdge = {
+      dataset: {},
+      hasAttribute: () => false,
+      getAttribute: (k) => (k === 'data-tooltip-title' ? 'TWRR' : (k === 'data-tooltip-text' ? 'Rendimento puro.' : '')),
+      getBoundingClientRect: () => ({ top: 20, bottom: 34, left: 300, width: 14, height: 14 }),
+      closest: (sel) => (sel === '.ft-tooltip-wrapper' ? wrapperMock : null)
+    };
+    const wrapperClasses = new Set();
+    const wrapperMock = {
+      classList: {
+        add: (c) => wrapperClasses.add(c),
+        remove: (c) => wrapperClasses.delete(c),
+        toggle: (c, force) => (force ? wrapperClasses.add(c) : wrapperClasses.delete(c)),
+        contains: (c) => wrapperClasses.has(c)
+      },
+      querySelector: () => ({ innerHTML: '<strong>TWRR</strong><span>Descrizione TWRR</span>' })
+    };
+
+    const evalEnv = vm.createContext({
+      window: {
+        innerWidth: 1024,
+        innerHeight: 768,
+        addEventListener: () => {},
+        matchMedia: null
+      },
+      document: {
+        readyState: 'complete',
+        documentElement: {
+          clientWidth: 1024,
+          clientHeight: 768,
+          classList: {
+            add: (c) => rootClasses.add(c),
+            remove: (c) => rootClasses.delete(c),
+            contains: (c) => rootClasses.has(c)
+          },
+          style: { setProperty: () => {} }
+        },
+        body: {
+          appendChild: (el) => { appendedPortal = el; }
+        },
+        createElement: () => portalMock,
+        getElementById: (id) => (id === 'ft-tooltip-portal' && appendedPortal ? appendedPortal : null),
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => { docListeners[ev] = fn; },
+        dispatchEvent: () => {}
+      },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      CustomEvent: function (ev, o) { this.ev = ev; this.detail = o?.detail; },
+      console,
+      setTimeout,
+      clearTimeout
+    });
+    evalEnv.window = evalEnv.window;
+
+    vm.runInContext(themeCode, evalEnv);
+    assert.ok(rootClasses.has('ft-tooltip-portal-ready'), 'Portal initialization must mark documentElement ready');
+    assert.ok(appendedPortal, 'Portal element must append directly to document.body outside card overflow containers');
+
+    evalEnv.window.FolioTrackTooltip.toggle(btnMockTopEdge);
+    assert.ok(portalClasses.has('visible'), 'Toggling info button must make floating portal visible');
+    assert.strictEqual(portalAttrs['data-placement'], 'bottom', 'When button is near top of viewport, portal must flip below so it is not clipped');
+    assert.ok(portalMock.innerHTML.includes('TWRR'));
   });
 
   test('Portfolio with only Buoni Postali returns non-empty performance history and dashboard avoids equity_only lock without benchmark', async () => {

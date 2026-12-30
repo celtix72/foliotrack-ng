@@ -349,10 +349,19 @@
   }
 
   function renderTooltip(text, title = '') {
-    const cleanText = String(text || '').replace(/"/g, '&quot;');
-    const cleanTitle = String(title || '').replace(/"/g, '&quot;');
+    const esc = (s) => (typeof escapeHtml === 'function'
+      ? escapeHtml(s)
+      : String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;'));
+    const cleanText = esc(text || '');
+    const cleanTitle = esc(title || '');
     const titleHtml = cleanTitle ? `<strong class="block font-semibold text-emerald-400 dark:text-emerald-300 mb-0.5 text-[11px] leading-tight">${cleanTitle}</strong>` : '';
-    return `<span class="ft-tooltip-wrapper inline-flex items-center ml-1 align-middle"><span class="ft-tooltip-btn inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-[9px] font-bold font-mono text-gray-400 hover:text-emerald-500 bg-gray-100 hover:bg-emerald-50 dark:bg-white/5 dark:hover:bg-emerald-950/40 border border-gray-200 dark:border-white/10 transition-colors cursor-help shrink-0" title="${cleanText}" aria-label="Info" tabindex="0">i</span><span class="ft-tooltip-popup">${titleHtml}<span class="block">${cleanText}</span></span></span>`;
+    const ariaLabel = cleanTitle ? `${cleanTitle}: ${cleanText}` : (cleanText || 'Info');
+    return `<span class="ft-tooltip-wrapper inline-flex items-center ml-1 align-middle"><span class="ft-tooltip-btn inline-flex items-center justify-center w-3.5 h-3.5 rounded-full text-[9px] font-bold font-mono text-gray-400 hover:text-emerald-500 bg-gray-100 hover:bg-emerald-50 dark:bg-white/5 dark:hover:bg-emerald-950/40 border border-gray-200 dark:border-white/10 transition-colors cursor-help shrink-0" data-tooltip-title="${cleanTitle}" data-tooltip-text="${cleanText}" aria-label="${ariaLabel}" tabindex="0">i</span><span class="ft-tooltip-popup">${titleHtml}<span class="block">${cleanText}</span></span></span>`;
   }
 
   let activeMoversMode = (typeof localStorage !== 'undefined' ? localStorage.getItem('foliotrack_movers_mode') : null) || 'pct';
@@ -6572,9 +6581,10 @@
 
     // Delegated click listeners
     document.addEventListener('click', (e) => {
-      // 0. Tooltip interactive toggle on click / tap
+      // 0. Tooltip interactive toggle fallback (when theme.js portal isn't bound)
       const tooltipBtn = e.target.closest('.ft-tooltip-btn');
       if (tooltipBtn) {
+        if (window.FolioTrackTooltip) return;
         e.preventDefault();
         e.stopPropagation();
         const wrapper = tooltipBtn.closest('.ft-tooltip-wrapper');
@@ -6587,7 +6597,7 @@
         }
         return;
       }
-      if (!e.target.closest('.ft-tooltip-popup')) {
+      if (!window.FolioTrackTooltip && !e.target.closest('.ft-tooltip-popup')) {
         document.querySelectorAll('.ft-tooltip-wrapper.active').forEach(w => w.classList.remove('active'));
       }
 
