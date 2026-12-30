@@ -302,10 +302,10 @@ describe('Manual Assets (Depositi Vincolati, Buoni Postali, TFR, Fondi Pensione)
     assert.strictEqual(tfr.isManualType, true);
     assert.strictEqual(tfr.manualCategory, 'TFR');
     assert.strictEqual(tfr.gain, 1500.00);
-    assert.strictEqual(tfr.taxRate, 0.17);
-    assert.strictEqual(tfr.estimatedTax, 255.00); // 1500 * 0.17
-    assert.strictEqual(tfr.netGain, 1245.00);
-    assert.strictEqual(tfr.netValue, 26245.00); // 26500 - 255
+    // TFR: 25% IRPEF on 25,000 capital (€ 6,250) + 17% on 1,500 revaluation (€ 255) = € 6,505
+    assert.strictEqual(tfr.estimatedTax, 6505.00);
+    assert.strictEqual(tfr.netGain, -5005.00);
+    assert.strictEqual(tfr.netValue, 19995.00); // 26500 - 6505
 
     // Verify manualCategories on portfolio object
     assert.ok(port.manualCategories, 'manualCategories object must exist');
@@ -338,11 +338,9 @@ describe('Manual Assets (Depositi Vincolati, Buoni Postali, TFR, Fondi Pensione)
     assert.strictEqual(port.manualCategories.tfr.grossValue, 26500.00);
     assert.strictEqual(port.manualCategories.tfr.investedCapital, 25000.00);
     assert.strictEqual(port.manualCategories.tfr.grossGain, 1500.00);
-    assert.strictEqual(port.manualCategories.tfr.taxRate, 0.17);
-    assert.strictEqual(port.manualCategories.tfr.taxRateFormatted, '17%');
-    assert.strictEqual(port.manualCategories.tfr.estimatedTax, 255.00);
-    assert.strictEqual(port.manualCategories.tfr.netGain, 1245.00);
-    assert.strictEqual(port.manualCategories.tfr.netValue, 26245.00);
+    assert.strictEqual(port.manualCategories.tfr.estimatedTax, 6505.00);
+    assert.strictEqual(port.manualCategories.tfr.netGain, -5005.00);
+    assert.strictEqual(port.manualCategories.tfr.netValue, 19995.00);
 
     // Verify portfolio-level manual totals
     assert.strictEqual(port.manualHoldingsTotalValue, 10000 + 5200 + 26500); // 41700
@@ -352,9 +350,9 @@ describe('Manual Assets (Depositi Vincolati, Buoni Postali, TFR, Fondi Pensione)
     assert.strictEqual(data.totals.manualAssetsCount, 3);
     assert.strictEqual(data.totals.manualAssetsValue, 41700);
     assert.strictEqual(data.totals.manualAssetsGain, 1700);
-    assert.strictEqual(data.totals.manualAssetsEstimatedTax, 280); // 25 + 255
-    assert.strictEqual(data.totals.manualAssetsNetGain, 1420); // 175 + 1245
-    assert.strictEqual(data.totals.manualAssetsNetValue, 41420); // 41700 - 280
+    assert.strictEqual(data.totals.manualAssetsEstimatedTax, 6530); // 25 + 6505
+    assert.strictEqual(data.totals.manualAssetsNetGain, -4830); // 175 - 5005
+    assert.strictEqual(data.totals.manualAssetsNetValue, 35170); // 41700 - 6530
     assert.ok(data.totals.manualCategories);
     assert.strictEqual(data.totals.manualCategories.contiDeposito.count, 1);
     assert.strictEqual(data.totals.manualCategories.buoniPostali.count, 1);
@@ -663,12 +661,51 @@ describe('Manual Assets (Depositi Vincolati, Buoni Postali, TFR, Fondi Pensione)
     assert.strictEqual(posteReport.manualCategories.buoniPostali.grossValue, 12000);
     assert.strictEqual(posteReport.manualCategories.buoniPostali.count, 1);
 
-    // Verify TFR Maturato Azienda is categorized as tfr
+    // Verify TFR Maturato Azienda is categorized as tfr and taxed identically on /api/portfolios, detail & /api/reports
     const tfrReport = repData.portfolios.find(p => p.id === tfrId);
     assert.ok(tfrReport);
     assert.strictEqual(tfrReport.hasTfr, true);
     assert.strictEqual(tfrReport.manualCategories.tfr.grossValue, 35000);
     assert.strictEqual(tfrReport.manualCategories.tfr.count, 1);
+    assert.strictEqual(tfrReport.estimatedTax, 8750); // 35000 * 25% IRPEF (salary €35,000)
+    assert.strictEqual(tfrReport.netValue, 26250);
+
+    // Verify /api/portfolios/:id matches /api/reports identically for TFR!
+    const tfrDetailRes = await fetch(`${baseUrl}/api/portfolios/${tfrId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const tfrDetailData = await tfrDetailRes.json();
+    assert.strictEqual(tfrDetailData.portfolio.estimatedTax, 8750);
+    assert.strictEqual(tfrDetailData.portfolio.netValue, 26250);
+    assert.strictEqual(tfrDetailData.portfolio.taxation.isTfr, true);
+    assert.strictEqual(tfrDetailData.portfolio.taxation.irpefRatePercent, 25);
+
+    // Verify dedicated type='TFR' portfolio with custom €32k–€38k salary stays 100% congruent everywhere
+    const customTfrRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'TFR',
+        type: 'TFR',
+        currency: 'EUR',
+        initialCash: 44000,
+        tfrAvgSalary: 32000,
+        include_in_totals: 0
+      })
+    });
+    assert.strictEqual(customTfrRes.status, 201);
+    const customTfrPort = (await customTfrRes.json()).portfolio;
+    // €32,000 salary -> (28000*0.23 + 4000*0.33)/32000 = 24.25% IRPEF -> 44000 * 24.25% = 10670
+    assert.strictEqual(customTfrPort.taxation.irpefRatePercent, 24.25);
+    assert.strictEqual(customTfrPort.estimatedTax, 10670);
+    assert.strictEqual(customTfrPort.netValue, 33330);
+    const customTfrRepRes = await fetch(`${baseUrl}/api/reports/portfolio-data?portfolioId=${customTfrPort.id}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    const customTfrRep = (await customTfrRepRes.json()).portfolios[0];
+    assert.strictEqual(customTfrRep.estimatedTax, 10670);
+    assert.strictEqual(customTfrRep.netValue, 33330);
+    assert.strictEqual(customTfrRep.hasTfr, true);
 
     // Verify Fondo Pensione Integrativo is categorized as fondiPensione
     const pensReport = repData.portfolios.find(p => p.id === pensId);

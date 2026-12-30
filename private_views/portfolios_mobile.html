@@ -116,6 +116,7 @@
             <select id="modalPortfolioType" class="w-full px-2.5 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-300 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-emerald-500">
               <option value="Investimento">Investimento</option>
               <option value="Pensione">Pensione</option>
+              <option value="TFR">TFR (Trattamento Fine Rapporto)</option>
               <option value="Trading">Trading</option>
               <option value="Liquidità">Liquidità</option>
             </select>
@@ -160,6 +161,16 @@
             </div>
           </div>
           <p class="text-[10px] text-gray-400">Ante-2007 IRPEF separata (23–27%) + Post-2007 15%→9% al netto rendimenti già tassati</p>
+        </div>
+
+        <!-- Tassazione TFR (visibile solo se Tipologia = TFR) -->
+        <div id="modalTfrTaxGroup" class="hidden space-y-1.5 p-2.5 rounded-xl bg-purple-50/60 dark:bg-purple-950/20 border border-purple-500/20">
+          <label class="block text-gray-700 dark:text-gray-300 font-medium text-xs">
+            Stipendio Medio TFR (€)
+          </label>
+          <input type="number" id="modalPortfolioTfrSalary" step="500" min="5000" max="500000" placeholder="35000"
+            class="w-full px-2.5 py-1.5 rounded-xl bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-purple-500 font-mono text-xs">
+          <p class="text-[10px] text-gray-400">IRPEF separata su capitale (32k–38k€ ≈ 24,25%–25,63%) + 17% riv.</p>
         </div>
 
         <!-- Metodo Costo & Data Inizio -->

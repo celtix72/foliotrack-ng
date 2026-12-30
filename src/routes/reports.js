@@ -11,7 +11,9 @@ const {
 const {
   resolveAssetTaxInfo,
   calculatePortfolioUnrealizedTax,
-  processPortfolioClosedPositionsTaxes
+  processPortfolioClosedPositionsTaxes,
+  calculateTfrTaxation,
+  detectPortfolioManualCategory
 } = require('../utils/taxEngine');
 const { getCurrencyRate } = require('../utils/finance');
 const { getCurrencyRatesMap } = require('../services/portfolioAggregationService');
@@ -20,33 +22,6 @@ const { calculatePensionComposedTaxation } = require('../utils/pensionStatement'
 const router = express.Router();
 
 router.use(requireAuth);
-
-/**
- * Detects if a portfolio itself represents an administered or pension category
- * (e.g. Buoni Postali from Poste Italiane, TFR, Fondi Pensione, or Conti Deposito).
- *
- * @param {object} portfolio
- * @returns {'FONDO_PENSIONE'|'TFR'|'BUONO_POSTALE'|'DEPOSITO_VINCOLATO'|null}
- */
-function detectPortfolioManualCategory(portfolio) {
-  if (!portfolio) return null;
-  const pName = String(portfolio.name || '').trim();
-  const pType = String(portfolio.type || '').trim();
-
-  if (pType === 'Pensione' || /(pensione|previdenza|fondo[\s_-]*pens|cometa|fonte|fondoposte|secondapensione|pip)/i.test(pName)) {
-    return 'FONDO_PENSIONE';
-  }
-  if (/(^|[^a-z0-9])tfr([^a-z0-9]|$)|fine[\s_-]*rapporto|liquidazione/i.test(pName)) {
-    return 'TFR';
-  }
-  if (/(poste|buon[oi]|bfp|fruttifer)/i.test(pName)) {
-    return 'BUONO_POSTALE';
-  }
-  if (/(ifis|rendimax|deposito[\s_-]*vincolato|conto[\s_-]*deposito|illimity.*dep|cherry.*bank|santander)/i.test(pName)) {
-    return 'DEPOSITO_VINCOLATO';
-  }
-  return null;
-}
 
 /**
  * Computes calendar-year TWRR (%) from chronological portfolio_history rows (date, totalValue, netDeposits).
@@ -327,7 +302,14 @@ router.get('/portfolio-data', (req, res) => {
         portfolioLatentLosses += Math.abs(pnl);
       }
 
-      const estTax = pnl > 0 ? Math.round((pnl * taxInfo.taxRate) * 100) / 100 : 0.0;
+      const bookVal = Number(h.bookValue) || (qta * pmc);
+      const isTfrAsset = normType === 'TFR';
+      const tfrTaxDetail = isTfrAsset
+        ? calculateTfrTaxation({ grossValue: val, investedCapital: bookVal, avgSalary: p.tfrAvgSalary ?? 35000 })
+        : null;
+      const estTax = isTfrAsset
+        ? tfrTaxDetail.estimatedTax
+        : (pnl > 0 ? Math.round((pnl * taxInfo.taxRate) * 100) / 100 : 0.0);
       const netHoldingGain = Math.round((pnl - estTax) * 100) / 100;
       const netHoldingValue = Math.round(Math.max(0.0, val - estTax) * 100) / 100;
 
@@ -339,9 +321,9 @@ router.get('/portfolio-data', (req, res) => {
         manualCategory: manualCatLabel,
         taxCategory: taxInfo.taxCategory,
         taxCategoryLabel: taxInfo.label,
-        taxRate: taxInfo.taxRate,
-        taxRatePercent: taxInfo.taxRatePercent,
-        taxRateFormatted: taxInfo.taxRateFormatted,
+        taxRate: isTfrAsset ? tfrTaxDetail.effectiveRateFraction : taxInfo.taxRate,
+        taxRatePercent: isTfrAsset ? tfrTaxDetail.taxRate : taxInfo.taxRatePercent,
+        taxRateFormatted: isTfrAsset ? tfrTaxDetail.taxRateFormatted : taxInfo.taxRateFormatted,
         currency: pCurrency,
         nativeCurrency: h.currency || pCurrency,
         quantity: qta,
@@ -375,32 +357,37 @@ router.get('/portfolio-data', (req, res) => {
 
     // Detect if portfolio itself represents an administered/pension category (e.g. POSTE_Emy, Poste_SN, Poste_Mauro, TFR, Pensione, IFIS)
     const portCat = detectPortfolioManualCategory(p);
-    const composedPensionTax = p.type === 'Pensione'
+    const isTfrPortfolio = p.type === 'TFR' || portCat === 'TFR';
+    const isPensionPortfolio = p.type === 'Pensione' && !isTfrPortfolio;
+    const composedPensionTax = isPensionPortfolio
       ? calculatePensionComposedTaxation(db, p, { totalValue: totalVal })
       : { isComposed: false };
     const pTaxRateNum = p.taxRate !== undefined && p.taxRate !== null && !isNaN(Number(p.taxRate))
       ? Number(p.taxRate)
-      : (p.type === 'Pensione' ? 15.0 : 20.0);
+      : (isPensionPortfolio ? 15.0 : 20.0);
     const pensionPortfolioRateFraction = composedPensionTax.isComposed
       ? (composedPensionTax.effectiveRateOnNavPct / 100.0)
       : (pTaxRateNum > 1.0 ? pTaxRateNum / 100.0 : pTaxRateNum);
     const pensionPortfolioRatePercent = composedPensionTax.isComposed
       ? composedPensionTax.effectiveRateOnNavPct
       : (pensionPortfolioRateFraction * 100.0);
-    const pensionDirectTax = p.type === 'Pensione'
+    const pensionDirectTax = isPensionPortfolio
       ? (composedPensionTax.isComposed ? composedPensionTax.totalEstimatedTax : Math.round((totalVal * pensionPortfolioRateFraction) * 100) / 100)
       : 0.0;
+    const tfrPortfolioTax = isTfrPortfolio
+      ? calculateTfrTaxation({ grossValue: totalVal, investedCapital: invCap, avgSalary: p.tfrAvgSalary ?? 35000 })
+      : null;
 
     if (portCat) {
       const existingCatItems = manualHoldings.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === portCat);
-      if (existingCatItems.length === 0 && (marketHoldings.length === 0 || p.type === 'Pensione') && totalVal > 0) {
+      if (existingCatItems.length === 0 && (marketHoldings.length === 0 || isPensionPortfolio || isTfrPortfolio) && totalVal > 0) {
         const catLabel = getAssetTypeLabel(portCat);
         const synthRate = portCat === 'DEPOSITO_VINCOLATO'
           ? 0.26
           : (portCat === 'BUONO_POSTALE'
             ? 0.125
             : (portCat === 'TFR'
-              ? 0.17
+              ? tfrPortfolioTax.effectiveRateFraction
               : (p.taxRate ? (Number(p.taxRate) > 1 ? Number(p.taxRate) / 100 : Number(p.taxRate)) : 0.20)));
 
         const synthRateFormatted = portCat === 'DEPOSITO_VINCOLATO'
@@ -408,12 +395,14 @@ router.get('/portfolio-data', (req, res) => {
           : (portCat === 'BUONO_POSTALE'
             ? '12,5%'
             : (portCat === 'TFR'
-              ? '17%'
+              ? tfrPortfolioTax.taxRateFormatted
               : `${(synthRate * 100).toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`));
 
-        const synthTax = p.type === 'Pensione'
+        const synthTax = isPensionPortfolio
           ? pensionDirectTax
-          : (historicalTotalGain > 0 ? Math.round(historicalTotalGain * synthRate * 100) / 100 : 0.0);
+          : (isTfrPortfolio
+            ? tfrPortfolioTax.estimatedTax
+            : (historicalTotalGain > 0 ? Math.round(historicalTotalGain * synthRate * 100) / 100 : 0.0));
         const synthNetGain = Math.round((historicalTotalGain - synthTax) * 100) / 100;
         const synthNetVal = Math.round(Math.max(0.0, totalVal - synthTax) * 100) / 100;
 
@@ -484,15 +473,22 @@ router.get('/portfolio-data', (req, res) => {
       currency: pCurrency
     });
 
-    const portTfr = summarizeManualCategory(manualHoldings.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === 'TFR'), {
+    const tfrItems = manualHoldings.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === 'TFR');
+    const tfrEffRate = tfrPortfolioTax
+      ? tfrPortfolioTax.effectiveRateFraction
+      : (tfrItems[0]?.taxRate ?? 0.25);
+    const tfrEffFmt = tfrPortfolioTax
+      ? tfrPortfolioTax.taxRateFormatted
+      : (tfrItems[0]?.taxRateFormatted || '25% IRPEF + 17% riv.');
+    const portTfr = summarizeManualCategory(tfrItems, {
       key: 'tfr',
       type: 'TFR',
       title: 'Trattamento Fine Rapporto (TFR)',
       shortTitle: 'TFR',
       icon: '📑',
-      taxRate: 0.17,
-      taxRateFormatted: '17%',
-      taxDescription: 'Imposta sostitutiva 17% sulle rivalutazioni annue maturate (D.Lgs. 47/2000)',
+      taxRate: tfrEffRate,
+      taxRateFormatted: tfrEffFmt,
+      taxDescription: `Tassazione separata IRPEF su quota capitale (stip. € ${(Number(p.tfrAvgSalary) || 35000).toLocaleString('it-IT')}) + 17% su rivalutazioni (Art. 19 TUIR / D.Lgs. 47/2000)`,
       portfolioTotalVal: totalVal,
       currency: pCurrency
     });
@@ -520,7 +516,37 @@ router.get('/portfolio-data', (req, res) => {
     let portfolioTax;
     let portfolioEstimatedTax = 0.0;
 
-    if (p.type === 'Pensione') {
+    if (isTfrPortfolio && tfrPortfolioTax) {
+      portfolioEstimatedTax = tfrPortfolioTax.estimatedTax;
+      portfolioTax = {
+        ...tfrPortfolioTax,
+        isPension: false,
+        equity: {
+          grossGain: 0,
+          availableMinusvalenze: 0,
+          compensatedAmount: 0,
+          taxableGain: 0,
+          taxRate: 0.26,
+          taxRateFormatted: '26%',
+          taxDue: 0,
+          netGain: 0
+        },
+        bond: {
+          grossGain: 0,
+          availableMinusvalenze: 0,
+          compensatedAmount: 0,
+          taxableGain: 0,
+          taxRate: 0.125,
+          taxRateFormatted: '12,5%',
+          taxDue: 0,
+          netGain: 0
+        },
+        totalGrossGain: tfrPortfolioTax.revalGain,
+        totalCompensated: 0,
+        totalTaxable: Number((tfrPortfolioTax.capitalBase + tfrPortfolioTax.revalGain).toFixed(2)),
+        potentialTaxSaving: 0
+      };
+    } else if (isPensionPortfolio) {
       portfolioEstimatedTax = pensionDirectTax;
       portfolioTax = {
         ...(composedPensionTax.isComposed ? composedPensionTax : {
@@ -590,7 +616,8 @@ router.get('/portfolio-data', (req, res) => {
       netValue: currentNetValue,
       netGain: currentNetGain,
       netGainPercent: currentNetGainPercent,
-      isPensionTax: p.type === 'Pensione'
+      isPensionTax: isPensionPortfolio,
+      isTfrTax: isTfrPortfolio
     };
 
     const historicalNetValue = Math.round(Math.max(0.0, totalVal - portfolioEstimatedTax) * 100) / 100;
@@ -792,15 +819,22 @@ router.get('/portfolio-data', (req, res) => {
     currency: 'EUR'
   });
 
-  const grandTfr = summarizeManualCategory(allManualHoldingsSummary.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === 'TFR'), {
+  const grandTfrItems = allManualHoldingsSummary.filter(h => normalizeAssetType(h.type, h.ticker, h.name) === 'TFR');
+  const grandTfrGross = grandTfrItems.reduce((s, h) => s + (Number(h.currentValue) || 0), 0);
+  const grandTfrTaxSum = grandTfrItems.reduce((s, h) => s + (Number(h.estimatedTax) || 0), 0);
+  const grandTfrEffFrac = grandTfrGross > 0 ? (grandTfrTaxSum / grandTfrGross) : 0.25;
+  const grandTfrEffFmt = grandTfrGross > 0
+    ? `${((grandTfrTaxSum / grandTfrGross) * 100).toLocaleString('it-IT', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}%`
+    : '25% IRPEF';
+  const grandTfr = summarizeManualCategory(grandTfrItems, {
     key: 'tfr',
     type: 'TFR',
     title: 'Trattamento Fine Rapporto (TFR)',
     shortTitle: 'TFR',
     icon: '📑',
-    taxRate: 0.17,
-    taxRateFormatted: '17%',
-    taxDescription: 'Imposta sostitutiva 17% sulle rivalutazioni annue maturate (D.Lgs. 47/2000)',
+    taxRate: grandTfrEffFrac,
+    taxRateFormatted: grandTfrEffFmt,
+    taxDescription: 'Tassazione separata IRPEF su quota capitale + 17% su rivalutazioni (Art. 19 TUIR / D.Lgs. 47/2000)',
     portfolioTotalVal: grandTotalValue,
     currency: 'EUR'
   });
@@ -944,10 +978,10 @@ router.get('/portfolio-data', (req, res) => {
           taxRateFormatted: '12,5%'
         },
         tfr: {
-          taxableGain: grandTfr.grossGain,
+          taxableGain: grandTfr.grossValue,
           taxDue: grandTfr.estimatedTax,
-          taxRate: 0.17,
-          taxRateFormatted: '17%'
+          taxRate: grandTfrEffFrac,
+          taxRateFormatted: grandTfrEffFmt
         },
         fondiPensione: {
           taxableGain: grandFondiPensione.grossGain,

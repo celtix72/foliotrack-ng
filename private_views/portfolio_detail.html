@@ -543,6 +543,19 @@
             <span>${fmtEur(nav)}</span>
             <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Netto Stimato: ${fmtEur(netVal)}</div>
           `;
+        } else if (portfolioData.type === 'TFR' || portfolioData.taxation?.isTfr) {
+          document.getElementById('pensionAnnualBtn')?.classList.add('hidden');
+          document.getElementById('closedPositionsCard')?.classList.add('hidden');
+          document.getElementById('pensionYearlyKpiCard')?.classList.add('hidden');
+          const tfrTax = portfolioData.taxation || {};
+          const netVal = portfolioData.netValue !== undefined ? Number(portfolioData.netValue) : Math.max(0, nav - (Number(portfolioData.estimatedTax) || 0));
+          const lbl = document.getElementById('statNavLabel');
+          const tfrBadge = tfrTax.taxRateFormatted || '25% IRPEF';
+          if (lbl) lbl.innerHTML = `Valore Totale <span class="text-[10px] font-mono text-purple-600 dark:text-purple-400 font-bold">(TFR: ${tfrBadge})</span>`;
+          document.getElementById('statNav').innerHTML = `
+            <span>${fmtEur(nav)}</span>
+            <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Netto Stimato: ${fmtEur(netVal)} <span class="text-[11px] font-mono text-amber-600">(-${fmtEur(portfolioData.estimatedTax || 0)} tass.)</span></div>
+          `;
         } else {
           document.getElementById('pensionAnnualBtn')?.classList.add('hidden');
           document.getElementById('closedPositionsCard')?.classList.remove('hidden');

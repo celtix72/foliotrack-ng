@@ -117,6 +117,7 @@
             <select id="modalPortfolioType" class="w-full px-3 py-2 rounded-xl bg-gray-50 dark:bg-black/20 border border-gray-300 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-emerald-500">
               <option value="Investimento">Investimento</option>
               <option value="Pensione">Pensione</option>
+              <option value="TFR">TFR (Trattamento Fine Rapporto)</option>
               <option value="Trading">Trading</option>
               <option value="Liquidità">Liquidità</option>
             </select>
@@ -165,6 +166,20 @@
                 class="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-mono text-xs">
               <p class="text-[10px] text-gray-400 mt-1">Regola sconto Post-2007 (15%→9%)</p>
             </div>
+          </div>
+        </div>
+
+        <!-- Tassazione TFR (visibile solo se Tipologia = TFR) -->
+        <div id="modalTfrTaxGroup" class="hidden space-y-2 p-3 rounded-xl bg-purple-50/60 dark:bg-purple-950/20 border border-purple-500/20">
+          <div>
+            <label class="block text-gray-700 dark:text-gray-300 font-medium mb-1 text-xs">
+              Stipendio Medio di Riferimento TFR (€)
+            </label>
+            <input type="number" id="modalPortfolioTfrSalary" step="500" min="5000" max="500000" placeholder="35000"
+              class="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-black/20 border border-gray-300 dark:border-white/10 focus:outline-none focus:ring-2 focus:ring-purple-500 font-mono text-xs">
+            <p class="text-[10px] text-gray-400 mt-1">
+              Tassazione separata IRPEF su quota capitale (es. 32.000–38.000€ ≈ 24,25%–25,63%, default 35.000€ = 25,00%) + 17% su rivalutazioni.
+            </p>
           </div>
         </div>
 

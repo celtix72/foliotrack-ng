@@ -3,7 +3,12 @@ const multer = require('multer');
 const { db } = require('../db');
 const { requireAuth } = require('../middlewares/authMiddleware');
 const { calculateHoldingsAndMetrics, calculateROI, calculateXIRR } = require('../utils/finance');
-const { calculatePortfolioUnrealizedTax } = require('../utils/taxEngine');
+const {
+  calculatePortfolioUnrealizedTax,
+  calculateTfrTaxation,
+  detectPortfolioManualCategory,
+  calculateAdministeredHoldingsTax
+} = require('../utils/taxEngine');
 const { PORTFOLIO_TYPES, CURRENCIES } = require('../utils/constants');
 const { exportWealthfolioCsv } = require('../utils/exportFormats');
 const {
@@ -143,7 +148,46 @@ function recalculatePortfolio(portfolioId, assetsMap = null) {
   let estimatedTax = 0.0;
   let netValue = Number(metrics.totalValue) || 0.0;
 
-  if (portfolio.type === 'Pensione') {
+  const portfolioManualCat = detectPortfolioManualCategory(portfolio);
+  const isTfrPortfolio = portfolio.type === 'TFR' || portfolioManualCat === 'TFR';
+
+  if (isTfrPortfolio) {
+    const tfrTax = calculateTfrTaxation({
+      grossValue: Number(metrics.totalValue) || 0.0,
+      investedCapital: Number(metrics.investedCapital) || 0.0,
+      avgSalary: portfolio.tfrAvgSalary ?? 35000
+    });
+    estimatedTax = tfrTax.estimatedTax;
+    netValue = tfrTax.netValue;
+    taxation = {
+      ...tfrTax,
+      isPension: false,
+      equity: {
+        grossGain: 0,
+        availableMinusvalenze: 0,
+        compensatedAmount: 0,
+        taxableGain: 0,
+        taxRate: 0.26,
+        taxRateFormatted: '26%',
+        taxDue: 0,
+        netGain: 0
+      },
+      bond: {
+        grossGain: 0,
+        availableMinusvalenze: 0,
+        compensatedAmount: 0,
+        taxableGain: 0,
+        taxRate: 0.125,
+        taxRateFormatted: '12,5%',
+        taxDue: 0,
+        netGain: 0
+      },
+      totalGrossGain: tfrTax.revalGain,
+      totalCompensated: 0,
+      totalTaxable: Number((tfrTax.capitalBase + tfrTax.revalGain).toFixed(2)),
+      potentialTaxSaving: 0
+    };
+  } else if (portfolio.type === 'Pensione') {
     const composedTax = calculatePensionComposedTaxation(db, portfolio, {
       totalValue: Number(metrics.totalValue) || 0.0
     });
@@ -204,8 +248,14 @@ function recalculatePortfolio(portfolioId, assetsMap = null) {
     }
   } else {
     taxation = calculatePortfolioUnrealizedTax(metrics.holdings || [], detailedLosses);
+    const adminTax = calculateAdministeredHoldingsTax(metrics.holdings || [], {
+      avgTfrSalary: portfolio.tfrAvgSalary ?? 35000,
+      pensionFallbackTaxRate: portfolio.taxRate ?? 20.0
+    });
+    taxation.manualTaxDue = adminTax.totalManualNonBondTax;
+    taxation.totalEstimatedTax = Number(((Number(taxation.totalEstimatedTax) || 0.0) + adminTax.totalManualNonBondTax).toFixed(2));
     estimatedTax = Number(taxation.totalEstimatedTax) || 0.0;
-    netValue = (Number(metrics.totalValue) || 0.0) - estimatedTax;
+    netValue = Math.max(0.0, (Number(metrics.totalValue) || 0.0) - estimatedTax);
   }
 
   metrics.taxation = taxation;
@@ -486,7 +536,8 @@ router.post('/', (req, res) => {
     include_in_totals = 1,
     taxRate = null,
     pensionIrpefRate = null,
-    pensionEnrollmentYear = null
+    pensionEnrollmentYear = null,
+    tfrAvgSalary = null
   } = req.body || {};
 
   if (!name || typeof name !== 'string' || name.trim().length === 0) {
@@ -530,12 +581,20 @@ router.post('/', (req, res) => {
     }
   }
 
+  let tfrSalaryNum = 35000.0;
+  if (tfrAvgSalary !== undefined && tfrAvgSalary !== null && tfrAvgSalary !== '') {
+    const parsedSal = Number(tfrAvgSalary);
+    if (!isNaN(parsedSal) && parsedSal >= 1000 && parsedSal <= 500000) {
+      tfrSalaryNum = parsedSal;
+    }
+  }
+
   const createTx = db.transaction(() => {
     const insertPortfolio = db.prepare(`
       INSERT INTO portfolios (
         name, type, currency, costBasisMethod, startDate,
-        initialCash, currentCash, investedCapital, color, include_in_totals, taxRate, pensionIrpefRate, pensionEnrollmentYear
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        initialCash, currentCash, investedCapital, color, include_in_totals, taxRate, pensionIrpefRate, pensionEnrollmentYear, tfrAvgSalary
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const info = insertPortfolio.run(
@@ -551,7 +610,8 @@ router.post('/', (req, res) => {
       includeTotalsNum,
       taxRateNum,
       irpefRateNum,
-      enrollYearNum
+      enrollYearNum,
+      tfrSalaryNum
     );
 
     const portfolioId = info.lastInsertRowid;
@@ -613,6 +673,7 @@ const handleUpdatePortfolio = (req, res) => {
     taxRate,
     pensionIrpefRate,
     pensionEnrollmentYear,
+    tfrAvgSalary,
     startDate,
     initialCash
   } = req.body || {};
@@ -664,6 +725,20 @@ const handleUpdatePortfolio = (req, res) => {
     }
   }
 
+  let updatedTfrAvgSalary = (portfolio.tfrAvgSalary !== undefined && portfolio.tfrAvgSalary !== null && Number(portfolio.tfrAvgSalary) > 0)
+    ? Number(portfolio.tfrAvgSalary)
+    : 35000.0;
+  if (tfrAvgSalary !== undefined) {
+    if (tfrAvgSalary === null || tfrAvgSalary === '') {
+      updatedTfrAvgSalary = 35000.0;
+    } else {
+      const parsedSal = Number(tfrAvgSalary);
+      if (!isNaN(parsedSal) && parsedSal >= 1000 && parsedSal <= 500000) {
+        updatedTfrAvgSalary = parsedSal;
+      }
+    }
+  }
+
   db.prepare(`
     UPDATE portfolios
     SET name = ?,
@@ -675,6 +750,7 @@ const handleUpdatePortfolio = (req, res) => {
         taxRate = ?,
         pensionIrpefRate = ?,
         pensionEnrollmentYear = ?,
+        tfrAvgSalary = ?,
         startDate = ?,
         initialCash = ?,
         updatedAt = datetime('now')
@@ -689,6 +765,7 @@ const handleUpdatePortfolio = (req, res) => {
     updatedTaxRate,
     updatedIrpefRate,
     updatedEnrollYear,
+    updatedTfrAvgSalary,
     updatedStartDate,
     updatedInitialCash,
     portfolioId

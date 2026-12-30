@@ -765,7 +765,7 @@
           const catList = [
             cats.contiDeposito || { key: 'contiDeposito', type: 'DEPOSITO_VINCOLATO', title: 'Conti Deposito Vincolati', shortTitle: 'Conti Deposito', icon: '🏦', taxRateFormatted: '26%', count: 0, grossValue: 0, estimatedTax: 0, netValue: 0, grossGain: 0, netGain: 0 },
             cats.buoniPostali || { key: 'buoniPostali', type: 'BUONO_POSTALE', title: 'Buoni Fruttiferi Postali', shortTitle: 'Buoni Postali', icon: '📮', taxRateFormatted: '12,5%', count: 0, grossValue: 0, estimatedTax: 0, netValue: 0, grossGain: 0, netGain: 0 },
-            cats.tfr || { key: 'tfr', type: 'TFR', title: 'Trattamento Fine Rapporto (TFR)', shortTitle: 'TFR', icon: '📑', taxRateFormatted: '17%', count: 0, grossValue: 0, estimatedTax: 0, netValue: 0, grossGain: 0, netGain: 0 },
+            cats.tfr || { key: 'tfr', type: 'TFR', title: 'Trattamento Fine Rapporto (TFR)', shortTitle: 'TFR', icon: '📑', taxRateFormatted: '25% IRPEF', count: 0, grossValue: 0, estimatedTax: 0, netValue: 0, grossGain: 0, netGain: 0 },
             cats.fondiPensione || { key: 'fondiPensione', type: 'FONDO_PENSIONE', title: 'Fondi Pensione & Previdenza', shortTitle: 'Fondi Pensione', icon: '🛡️', taxRateFormatted: '20%', count: 0, grossValue: 0, estimatedTax: 0, netValue: 0, grossGain: 0, netGain: 0 }
           ];
 
@@ -1137,7 +1137,11 @@
             const curNetColor = cur.netGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400';
 
             let taxSubNote = 'Imposta latente su plusvalenze posizioni aperte';
-            if (cur.isPensionTax) {
+            if (cur.isTfrTax) {
+              const irpefPct = Number(p.taxation?.irpefRatePercent ?? 25).toLocaleString('it-IT', { maximumFractionDigits: 2 });
+              const salFmt = Math.round(Number(p.taxation?.avgSalary ?? 35000)).toLocaleString('it-IT');
+              taxSubNote = `TFR: Tass. Separata IRPEF ${irpefPct}% (stip. € ${salFmt}) su capitale + 17% su rivalutazioni`;
+            } else if (cur.isPensionTax) {
               if (p.taxation?.isComposed) {
                 const postPct = Number(p.taxation.post2007?.ratePct ?? 11.7).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                 const prePct = Number(p.taxation.pre2007?.ratePct ?? 25).toLocaleString('it-IT', { maximumFractionDigits: 2 });

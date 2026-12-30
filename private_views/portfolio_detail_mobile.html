@@ -311,6 +311,18 @@
             <span>${fmtEur(nav)}</span>
             <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Netto: ${fmtEur(netVal)}</div>
           `;
+        } else if (portfolioData.type === 'TFR' || portfolioData.taxation?.isTfr) {
+          document.getElementById('mPensionAnnualBtn')?.classList.add('hidden');
+          document.getElementById('mTabClosed')?.classList.add('hidden');
+          document.getElementById('mPensionYearlyKpiCard')?.classList.add('hidden');
+          const tfrTax = portfolioData.taxation || {};
+          const netVal = portfolioData.netValue !== undefined ? Number(portfolioData.netValue) : Math.max(0, nav - (Number(portfolioData.estimatedTax) || 0));
+          const lbl = document.getElementById('mStatNavLabel');
+          if (lbl) lbl.innerHTML = `Patrimonio <span class="text-[9px] text-purple-600 dark:text-purple-400 font-bold">(TFR ${tfrTax.taxRateFormatted || '25% IRPEF'})</span>`;
+          document.getElementById('mStatNav').innerHTML = `
+            <span>${fmtEur(nav)}</span>
+            <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Netto: ${fmtEur(netVal)}</div>
+          `;
         } else {
           document.getElementById('mPensionAnnualBtn')?.classList.add('hidden');
           document.getElementById('mTabClosed')?.classList.remove('hidden');

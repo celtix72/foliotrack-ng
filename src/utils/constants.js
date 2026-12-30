@@ -235,6 +235,7 @@ function getDefaultRiskCategory(type, ticker = '', name = '', sector = '') {
 const PORTFOLIO_TYPES = [
   'Investimento',
   'Pensione',
+  'TFR',
   'Trading',
   'Liquidità'
 ];

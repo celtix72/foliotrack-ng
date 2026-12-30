@@ -425,10 +425,136 @@ function processPortfolioClosedPositionsTaxes(operations = [], initialLosses = [
   return sorted;
 }
 
+function calculateTfrIrpefRate(avgSalary = 35000) {
+  const sal = Number(avgSalary);
+  const salary = (Number.isFinite(sal) && sal > 0) ? sal : 35000;
+  // Italian IRPEF brackets (23% <= 28k, 33% 28k-50k, 43% > 50k)
+  let tax = 0.0;
+  if (salary <= 28000) {
+    tax = salary * 0.23;
+  } else if (salary <= 50000) {
+    tax = (28000 * 0.23) + ((salary - 28000) * 0.33);
+  } else {
+    tax = (28000 * 0.23) + (22000 * 0.33) + ((salary - 50000) * 0.43);
+  }
+  return Number(((tax / salary) * 100.0).toFixed(2));
+}
+
+/**
+ * Calculates full Italian TFR taxation:
+ * - Principal accrued capital (investedCapital / bookValue): Separate IRPEF taxation at average rate from avgSalary (default €35,000 -> 25.00%; €32k–€38k -> 24.25%–25.63%).
+ * - Annual revaluation gain (grossValue - capitalBase > 0): 17% substitute tax (D.Lgs. 47/2000).
+ */
+function calculateTfrTaxation({ grossValue = 0, investedCapital = 0, avgSalary = 35000 } = {}) {
+  const gross = Math.max(0.0, Number(grossValue) || 0.0);
+  const inv = Number(investedCapital) || 0.0;
+  const sal = (Number.isFinite(Number(avgSalary)) && Number(avgSalary) > 0) ? Number(avgSalary) : 35000;
+  const irpefPct = calculateTfrIrpefRate(sal);
+  const capitalBase = gross > 0
+    ? Math.min(gross, inv > 0 ? inv : gross)
+    : 0.0;
+  const revalGain = Math.max(0.0, gross - capitalBase);
+  const capitalTax = Number((capitalBase * (irpefPct / 100.0)).toFixed(2));
+  const revalTax = Number((revalGain * 0.17).toFixed(2));
+  const estimatedTax = Number((capitalTax + revalTax).toFixed(2));
+  const netValue = Number(Math.max(0.0, gross - estimatedTax).toFixed(2));
+  const effectiveRatePercent = gross > 0
+    ? Number(((estimatedTax / gross) * 100.0).toFixed(2))
+    : irpefPct;
+  const irpefFmt = `${irpefPct.toLocaleString('it-IT', { maximumFractionDigits: 2 })}%`;
+  return {
+    isTfr: true,
+    avgSalary: sal,
+    irpefRatePercent: irpefPct,
+    revalTaxRatePercent: 17.0,
+    capitalBase: Number(capitalBase.toFixed(2)),
+    capitalTax,
+    revalGain: Number(revalGain.toFixed(2)),
+    revalTax,
+    totalEstimatedTax: estimatedTax,
+    estimatedTax,
+    grossValue: Number(gross.toFixed(2)),
+    netValue,
+    taxRate: effectiveRatePercent,
+    effectiveRateFraction: gross > 0 ? (estimatedTax / gross) : (irpefPct / 100.0),
+    taxRateFormatted: revalGain > 0.01 ? `${irpefFmt} IRPEF + 17% riv.` : `${irpefFmt} IRPEF`
+  };
+}
+
+/**
+ * Detects whether a portfolio represents a dedicated administered or pension category
+ * (checking TFR explicitly before Pensione so a portfolio named "TFR" is never treated as a Pension Fund).
+ *
+ * @param {object} portfolio
+ * @returns {'TFR'|'FONDO_PENSIONE'|'BUONO_POSTALE'|'DEPOSITO_VINCOLATO'|null}
+ */
+function detectPortfolioManualCategory(portfolio) {
+  if (!portfolio) return null;
+  const pName = String(portfolio.name || '').trim();
+  const pType = String(portfolio.type || '').trim();
+
+  if (pType === 'TFR' || /(^|[^a-z0-9])tfr([^a-z0-9]|$)|trattamento[\s_-]*fine[\s_-]*rapporto|fine[\s_-]*rapporto|liquidazione/i.test(pName)) {
+    return 'TFR';
+  }
+  if (pType === 'Pensione' || /(pensione|previdenza|fondo[\s_-]*pens|cometa|fonte|fondoposte|secondapensione|pip|telemaco)/i.test(pName)) {
+    return 'FONDO_PENSIONE';
+  }
+  if (/(poste|buon[oi]|bfp|fruttifer)/i.test(pName)) {
+    return 'BUONO_POSTALE';
+  }
+  if (/(ifis|rendimax|deposito[\s_-]*vincolato|conto[\s_-]*deposito|illimity.*dep|cherry.*bank|santander)/i.test(pName)) {
+    return 'DEPOSITO_VINCOLATO';
+  }
+  return null;
+}
+
+/**
+ * Computes unrealized tax on administered non-bond holdings (Deposito Vincolato, TFR, non-Pensione Fondo Pensione).
+ * Matches reports.js item-level rules so portfolio cards, detail pages, dashboard, and PDF reports stay 100% congruent.
+ */
+function calculateAdministeredHoldingsTax(holdings = [], { avgTfrSalary = 35000, pensionFallbackTaxRate = 20.0 } = {}) {
+  let depositoTax = 0.0;
+  let tfrTax = 0.0;
+  let fondoPensioneTax = 0.0;
+
+  for (const h of holdings) {
+    const normType = normalizeAssetType(h.type, h.ticker, h.name);
+    const val = Number(h.currentValue !== undefined ? h.currentValue : h.marketValue) || 0.0;
+    const book = Number(h.bookValue) || ((Number(h.quantity) || 0.0) * (Number(h.pmc) || 0.0));
+    const gain = Number(h.gain !== undefined ? h.gain : h.unrealizedPnl) || 0.0;
+
+    if (normType === 'DEPOSITO_VINCOLATO') {
+      if (gain > 0) depositoTax += Number((gain * 0.26).toFixed(2));
+    } else if (normType === 'TFR') {
+      const tfrRes = calculateTfrTaxation({
+        grossValue: val > 0 ? val : (book + gain),
+        investedCapital: book > 0 ? book : Math.max(0, val - gain),
+        avgSalary: avgTfrSalary
+      });
+      tfrTax += tfrRes.estimatedTax;
+    } else if (normType === 'FONDO_PENSIONE') {
+      const frac = Number(pensionFallbackTaxRate) > 1 ? Number(pensionFallbackTaxRate) / 100.0 : (Number(pensionFallbackTaxRate) || 0.20);
+      if (gain > 0) fondoPensioneTax += Number((gain * frac).toFixed(2));
+    }
+  }
+
+  const totalManualNonBondTax = Number((depositoTax + tfrTax + fondoPensioneTax).toFixed(2));
+  return {
+    depositoTax: Number(depositoTax.toFixed(2)),
+    tfrTax: Number(tfrTax.toFixed(2)),
+    fondoPensioneTax: Number(fondoPensioneTax.toFixed(2)),
+    totalManualNonBondTax
+  };
+}
+
 module.exports = {
   TAX_RATES,
   TAX_CATEGORIES,
   resolveAssetTaxInfo,
   calculatePortfolioUnrealizedTax,
-  processPortfolioClosedPositionsTaxes
+  processPortfolioClosedPositionsTaxes,
+  calculateTfrIrpefRate,
+  calculateTfrTaxation,
+  detectPortfolioManualCategory,
+  calculateAdministeredHoldingsTax
 };

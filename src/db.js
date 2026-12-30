@@ -148,7 +148,7 @@ function createSchema(database) {
     CREATE TABLE IF NOT EXISTS portfolios (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
-      type TEXT NOT NULL DEFAULT 'Investimento' CHECK(type IN ('Investimento', 'Pensione', 'Trading', 'Liquidità')),
+      type TEXT NOT NULL DEFAULT 'Investimento' CHECK(type IN ('Investimento', 'Pensione', 'TFR', 'Trading', 'Liquidità')),
       currency TEXT NOT NULL DEFAULT 'EUR',
       costBasisMethod TEXT NOT NULL DEFAULT 'WAC' CHECK(costBasisMethod IN ('WAC', 'FIFO')),
       startDate TEXT,
@@ -169,6 +169,7 @@ function createSchema(database) {
       taxRate REAL DEFAULT NULL,
       pensionIrpefRate REAL NOT NULL DEFAULT 25.0,
       pensionEnrollmentYear INTEGER DEFAULT NULL,
+      tfrAvgSalary REAL NOT NULL DEFAULT 35000.0,
       createdAt TEXT NOT NULL DEFAULT (datetime('now')),
       updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -676,6 +677,71 @@ function createSchema(database) {
   try { database.exec("ALTER TABLE portfolios ADD COLUMN taxRate REAL DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE portfolios ADD COLUMN pensionIrpefRate REAL NOT NULL DEFAULT 25.0"); } catch {}
   try { database.exec("ALTER TABLE portfolios ADD COLUMN pensionEnrollmentYear INTEGER DEFAULT NULL"); } catch {}
+  try { database.exec("ALTER TABLE portfolios ADD COLUMN tfrAvgSalary REAL NOT NULL DEFAULT 35000.0"); } catch {}
+
+  // Upgrade existing portfolios CHECK constraint to include 'TFR' and normalize legacy TFR portfolios
+  try {
+    const portSchemaRow = database.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='portfolios'").get();
+    if (portSchemaRow && portSchemaRow.sql && portSchemaRow.sql.includes('CHECK') && !portSchemaRow.sql.includes("'TFR'")) {
+      database.pragma('foreign_keys = OFF');
+      database.exec(`
+        BEGIN TRANSACTION;
+        CREATE TABLE portfolios_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          type TEXT NOT NULL DEFAULT 'Investimento' CHECK(type IN ('Investimento', 'Pensione', 'TFR', 'Trading', 'Liquidità')),
+          currency TEXT NOT NULL DEFAULT 'EUR',
+          costBasisMethod TEXT NOT NULL DEFAULT 'WAC' CHECK(costBasisMethod IN ('WAC', 'FIFO')),
+          startDate TEXT,
+          initialCash REAL NOT NULL DEFAULT 0.0,
+          currentCash REAL NOT NULL DEFAULT 0.0,
+          totalValue REAL NOT NULL DEFAULT 0.0,
+          netValue REAL NOT NULL DEFAULT 0.0,
+          estimatedTax REAL NOT NULL DEFAULT 0.0,
+          performance1D REAL NOT NULL DEFAULT 0.0,
+          performance1DPrePost REAL NOT NULL DEFAULT 0.0,
+          totalDividends REAL NOT NULL DEFAULT 0.0,
+          investedCapital REAL NOT NULL DEFAULT 0.0,
+          assetCount INTEGER NOT NULL DEFAULT 0,
+          color TEXT DEFAULT '#4f6b92',
+          include_in_totals INTEGER NOT NULL DEFAULT 1,
+          is_archived INTEGER NOT NULL DEFAULT 0,
+          archivedAt TEXT DEFAULT NULL,
+          taxRate REAL DEFAULT NULL,
+          pensionIrpefRate REAL NOT NULL DEFAULT 25.0,
+          pensionEnrollmentYear INTEGER DEFAULT NULL,
+          tfrAvgSalary REAL NOT NULL DEFAULT 35000.0,
+          createdAt TEXT NOT NULL DEFAULT (datetime('now')),
+          updatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+      `);
+      const oldPortCols = new Set(database.prepare('PRAGMA table_info(portfolios)').all().map(c => c.name));
+      const newPortCols = database.prepare('PRAGMA table_info(portfolios_new)').all().map(c => c.name);
+      const commonPortCols = newPortCols.filter(c => oldPortCols.has(c));
+      if (commonPortCols.length > 0) {
+        const colSql = commonPortCols.join(', ');
+        database.exec(`INSERT INTO portfolios_new (${colSql}) SELECT ${colSql} FROM portfolios;`);
+      }
+      database.exec(`
+        DROP TABLE portfolios;
+        ALTER TABLE portfolios_new RENAME TO portfolios;
+        COMMIT;
+      `);
+      database.pragma('foreign_keys = ON');
+    }
+    database.exec(`
+      UPDATE portfolios
+      SET type = 'TFR',
+          taxRate = NULL,
+          tfrAvgSalary = COALESCE(tfrAvgSalary, 35000.0)
+      WHERE type = 'Pensione'
+        AND (UPPER(TRIM(name)) = 'TFR' OR UPPER(name) LIKE '%TRATTAMENTO FINE RAPPORTO%');
+    `);
+  } catch (migErr) {
+    try { database.exec('ROLLBACK'); } catch {}
+    try { database.pragma('foreign_keys = ON'); } catch {}
+    console.warn('[DB Migration] Impossibile aggiornare CHECK portfolios.type (TFR):', migErr.message);
+  }
   try { database.exec("ALTER TABLE portfolios ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0"); } catch {}
   try { database.exec("ALTER TABLE portfolios ADD COLUMN archivedAt TEXT DEFAULT NULL"); } catch {}
   try { database.exec("ALTER TABLE dividend_projections ADD COLUMN source TEXT DEFAULT 'AUTO'"); } catch {}
