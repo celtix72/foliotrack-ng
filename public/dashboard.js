@@ -3568,27 +3568,33 @@
         `;
       }
 
-      const rowsHtml = newsItems.slice(0, 5).map(item => `
-        <div class="pt-2 first:pt-0 group">
-          <div class="flex items-center justify-between text-[10px] font-mono mb-1">
-            <div class="flex items-center space-x-1.5 overflow-hidden">
-              <span class="px-1.5 py-0.5 rounded font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">${item.ticker}</span>
-              <span class="text-gray-400 truncate max-w-[130px] sm:max-w-[160px]">${item.publisher || 'News'}</span>
-            </div>
-            <span class="text-gray-400 shrink-0 text-[9px]">${item.timeAgo || ''}</span>
-          </div>
-          <a href="${item.link}" target="_blank" rel="noopener noreferrer" class="text-xs font-medium text-gray-900 dark:text-gray-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 line-clamp-2 leading-snug transition-colors flex items-start gap-1">
-            <span class="flex-1">${item.title}</span>
-            <svg class="w-3 h-3 text-gray-400 group-hover:text-emerald-500 shrink-0 mt-0.5 opacity-60 group-hover:opacity-100" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-            </svg>
-          </a>
+      const rowsHtml = newsItems.slice(0, 5).map(item => {
+        const safeTicker = escapeHtml(item.ticker || '');
+        const safeTime = escapeHtml(item.timeAgo || '');
+        const safeTitle = escapeHtml(item.title || '');
+        const safePublisher = escapeHtml(item.publisher || 'News');
+        const safeLink = sanitizeDashboardHttpUrl(item.link) || '#';
+        const hasValidLink = safeLink !== '#';
+        return `
+        <div class="py-1.5 first:pt-0 last:pb-0 flex items-center gap-2 min-w-0 group" data-news-row="single-line">
+          <span class="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">${safeTicker}</span>
+          <span class="font-mono text-[10px] text-gray-400 shrink-0 whitespace-nowrap tabular-nums">${safeTime}</span>
+          ${hasValidLink
+            ? `<a href="${safeLink}" target="_blank" rel="noopener noreferrer" title="${safeTitle} (${safePublisher})" class="flex-1 min-w-0 flex items-center gap-1 text-xs font-medium text-gray-900 dark:text-gray-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                <span class="truncate">${safeTitle}</span>
+                <svg class="w-3 h-3 text-gray-400 group-hover:text-emerald-500 shrink-0 opacity-60 group-hover:opacity-100" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                </svg>
+              </a>`
+            : `<span title="${safeTitle} (${safePublisher})" class="flex-1 min-w-0 truncate text-xs font-medium text-gray-900 dark:text-gray-100">${safeTitle}</span>`
+          }
         </div>
-      `).join('');
+      `;
+      }).join('');
 
       return `
         <div class="h-full flex flex-col justify-between overflow-hidden">
-          <div class="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-white/5 shrink-0">
+          <div class="flex items-center justify-between pb-1.5 border-b border-gray-100 dark:border-white/5 shrink-0">
             <div class="flex items-center space-x-1.5">
               <span class="text-sm">📰</span>
               <span class="text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">Ultime Notizie Portafoglio</span>
@@ -3600,7 +3606,7 @@
               </svg>
             </button>
           </div>
-          <div class="flex-1 overflow-y-auto no-scrollbar py-2 space-y-2 divide-y divide-gray-100 dark:divide-white/5">
+          <div class="flex-1 overflow-y-auto no-scrollbar py-1.5 divide-y divide-gray-100 dark:divide-white/5">
             ${rowsHtml}
           </div>
           <div class="pt-1.5 border-t border-gray-100 dark:border-white/5 text-[10px] font-mono text-gray-400 flex items-center justify-between shrink-0">

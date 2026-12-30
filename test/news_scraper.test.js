@@ -243,5 +243,54 @@ describe('Portfolio News Scraper & Dashboard Widget Engine', () => {
       assert.ok(content.includes('loadPortfolioNews'), 'Must implement loadPortfolioNews');
       assert.ok(content.includes('refreshNews'), 'Must export refreshNews');
     });
+
+    test('News widget renders compact single-line rows in <TICKER> <TIME> <NEWS> order', () => {
+      const vm = require('vm');
+      const dashboardScriptPath = path.join(__dirname, '..', 'public', 'dashboard.js');
+      const content = fs.readFileSync(dashboardScriptPath, 'utf8');
+
+      // Extract the news renderer and its helpers from dashboard.js and run against sample news
+      const match = content.match(/news:\s*\(data\)\s*=>\s*\{[\s\S]*?\n    \},\n\n    \/\/ 15\. TWRR/);
+      assert.ok(match, 'Must locate news widget renderer block');
+
+      const fnSrc = match[0].replace(/,\n\n    \/\/ 15\. TWRR$/, '').replace(/^news:\s*/, 'const renderNews = ');
+      const sandbox = {
+        cachedPortfolioNews: [
+          {
+            ticker: 'NVDA',
+            timeAgo: '2h fa',
+            title: 'NVIDIA launches next-gen AI inference platform with major cloud partners',
+            publisher: 'Reuters',
+            link: 'https://example.com/nvda-news'
+          },
+          {
+            ticker: 'AAPL',
+            timeAgo: '5h fa',
+            title: 'Apple expands European services footprint',
+            publisher: 'Bloomberg',
+            link: 'https://example.com/aapl-news'
+          }
+        ],
+        escapeHtml: (str) => String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+        sanitizeDashboardHttpUrl: (u) => (typeof u === 'string' && /^https?:\/\//i.test(u) ? u : null),
+        loadPortfolioNews: () => {},
+        setTimeout
+      };
+      vm.runInNewContext(`${fnSrc}; __html = renderNews({ activeHoldings: [{ ticker: 'NVDA' }, { ticker: 'AAPL' }] });`, sandbox);
+
+      const html = sandbox.__html;
+      const rows = html.match(/<div[^>]*data-news-row="single-line"[\s\S]*?<\/div>/g) || [];
+      assert.equal(rows.length, 2, 'Must render 2 compact single-line rows');
+
+      const firstRow = rows[0];
+      assert.ok(!firstRow.includes('line-clamp-2'), 'Must not wrap news onto 2 lines');
+      assert.ok(firstRow.includes('truncate'), 'News title must truncate on a single line');
+
+      const idxTicker = firstRow.indexOf('NVDA');
+      const idxTime = firstRow.indexOf('2h fa');
+      const idxTitle = firstRow.indexOf('NVIDIA launches next-gen AI inference platform');
+      assert.ok(idxTicker !== -1 && idxTime !== -1 && idxTitle !== -1);
+      assert.ok(idxTicker < idxTime && idxTime < idxTitle, 'Order must be <STOCK TICKER> <Time> <NEWS>');
+    });
   });
 });
