@@ -704,6 +704,13 @@ function parsePensionOperationsText(rawText) {
   };
 }
 
+/** Known Italian pension fund compartment renames (newName -> legacyNames). */
+const PENSION_COMPARTMENT_RENAMES = {
+  DINAMICO: ['YELLOW', 'GIALLO'],
+  PRUDENTE: ['GREEN', 'VERDE'],
+  GARANTITO: ['WHITE', 'BIANCO']
+};
+
 /**
  * Rebuilds FONDO_PENSIONE assets, historical asset_quotes, and deterministic
  * [FP_ANNUAL_YYYY] / [FP_OP_YYYY] transactions from both pension_annual_snapshots
@@ -843,7 +850,58 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
 
     const currentUnitsByTicker = { ...manualUnitsByTicker };
     const lastUnitValueByTicker = {};
+    const compartmentByTicker = {};
+    for (const init of initialPositions) compartmentByTicker[init.ticker] = init.compartment;
+    for (const s of snapshots) compartmentByTicker[s.ticker] = s.compartment;
+    for (const o of operations) compartmentByTicker[o.ticker] = o.compartment;
     let simCash = baselineCash;
+
+    const bridgeCompartmentRename = (oldTicker, oldComp, newTicker, newComp, bridgeDate, yrLabel, explicitPrice = 0) => {
+      const curOld = Number(currentUnitsByTicker[oldTicker] || 0);
+      if (curOld <= 1e-6 || oldTicker === newTicker) return false;
+      const uv = explicitPrice > 0
+        ? Number(explicitPrice)
+        : (Number(lastUnitValueByTicker[oldTicker]) || Number(lastUnitValueByTicker[newTicker]) || 0);
+      if (uv <= 0) return false;
+      const qty = Number(curOld.toFixed(6));
+      const amount = Number((qty * uv).toFixed(2));
+      const cleanNote = `[FP_OP_${yrLabel}] Cambio nome/comparto ${oldComp} -> ${newComp}`;
+      insertTxStmt.run(
+        portfolioId,
+        'SELL',
+        oldTicker,
+        bridgeDate,
+        qty,
+        Number(uv.toFixed(6)),
+        0,
+        amount,
+        cleanNote
+      );
+      simCash += amount;
+      currentUnitsByTicker[oldTicker] = 0;
+
+      insertTxStmt.run(
+        portfolioId,
+        'BUY',
+        newTicker,
+        bridgeDate,
+        qty,
+        Number(uv.toFixed(6)),
+        0,
+        amount,
+        cleanNote
+      );
+      simCash -= amount;
+      currentUnitsByTicker[newTicker] = Number(((currentUnitsByTicker[newTicker] || 0) + qty).toFixed(6));
+      lastUnitValueByTicker[newTicker] = Number(uv.toFixed(6));
+      return true;
+    };
+
+    const isTickerDormantFrom = (tkr, minYear, minDate = null) => {
+      const hasOps = operations.some(o => o.ticker === tkr && (minDate ? (o.valDate || o.opDate || '') >= minDate : o.year >= minYear));
+      const hasSnaps = snapshots.some(s => s.ticker === tkr && s.year >= minYear);
+      return !hasOps && !hasSnaps;
+    };
 
     // 2b. Apply initial cumulative positions (for all prior periods without detailed breakdown)
     for (const init of initialPositions) {
@@ -891,14 +949,30 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
     }
 
     // 3. Reconstruct chronological transactions year by year
+    const maxInitDateByTicker = {};
+    let globalMaxInitDate = '';
+    for (const init of initialPositions) {
+      if (init.positionDate) {
+        if (!maxInitDateByTicker[init.ticker] || init.positionDate > maxInitDateByTicker[init.ticker]) {
+          maxInitDateByTicker[init.ticker] = init.positionDate;
+        }
+        if (init.positionDate > globalMaxInitDate) globalMaxInitDate = init.positionDate;
+      }
+    }
+
     const byAnnualYear = new Map();
     for (const s of snapshots) {
+      const snapCutoff = maxInitDateByTicker[s.ticker] || globalMaxInitDate;
+      if (snapCutoff && `${s.year}-12-31` <= snapCutoff) continue;
       if (!byAnnualYear.has(s.year)) byAnnualYear.set(s.year, []);
       byAnnualYear.get(s.year).push(s);
     }
 
     const byOpsYear = new Map();
     for (const o of operations) {
+      const opCutoff = maxInitDateByTicker[o.ticker] || globalMaxInitDate;
+      const opDt = o.valDate || o.opDate || '';
+      if (opCutoff && opDt && opDt <= opCutoff) continue;
       if (!byOpsYear.has(o.year)) byOpsYear.set(o.year, []);
       byOpsYear.get(o.year).push(o);
     }
@@ -923,6 +997,32 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
           return (a.id || 0) - (b.id || 0);
         });
 
+        // Bridge known renamed compartments entering this year (e.g. Telemaco YELLOW -> DINAMICO)
+        const seenYearTickers = new Set();
+        for (const op of orderedOps) {
+          if (seenYearTickers.has(op.ticker)) continue;
+          seenYearTickers.add(op.ticker);
+          const curNewQty = Number(currentUnitsByTicker[op.ticker] || 0);
+          if (curNewQty <= 0.05) {
+            const legacyNames = PENSION_COMPARTMENT_RENAMES[op.compartment] || [];
+            for (const oldComp of legacyNames) {
+              const oldTicker = buildPensionCompartmentTicker(portfolioId, oldComp);
+              const curOldQty = Number(currentUnitsByTicker[oldTicker] || 0);
+              if (curOldQty > 0.05 && isTickerDormantFrom(oldTicker, yr)) {
+                bridgeCompartmentRename(
+                  oldTicker,
+                  oldComp,
+                  op.ticker,
+                  op.compartment,
+                  `${yr - 1}-12-31`,
+                  yr,
+                  Number(lastUnitValueByTicker[oldTicker]) || Number(op.unitValue) || 0
+                );
+              }
+            }
+          }
+        }
+
         // Year has detailed monthly/periodic operations -> replay exact operations on valuation dates
         for (const op of orderedOps) {
           const txDate = op.valDate || op.opDate;
@@ -933,10 +1033,37 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
           if (uv > 0) lastUnitValueByTicker[op.ticker] = uv;
 
           if (op.actionType === 'SELL') {
-            const curQty = Number(currentUnitsByTicker[op.ticker] || 0);
-            // Clamp tiny statement rounding residual dust (<= 0.02 units) when exiting a compartment completely
+            let curQty = Number(currentUnitsByTicker[op.ticker] || 0);
+            // If SELL needs more units than currently held in op.ticker, check for an un-bridged dormant predecessor compartment matching the deficit
+            if (qty - curQty > 0.05) {
+              const deficit = qty - curQty;
+              for (const predTicker of Object.keys(currentUnitsByTicker)) {
+                if (predTicker === op.ticker) continue;
+                const predQty = Number(currentUnitsByTicker[predTicker] || 0);
+                if (predQty <= 0.05) continue;
+                if (!isTickerDormantFrom(predTicker, yr, txDate)) continue;
+                if (Math.abs(predQty - deficit) <= Math.max(0.5, deficit * 0.005)) {
+                  const predComp = compartmentByTicker[predTicker] || predTicker.replace(/^FP_\d+_/, '');
+                  bridgeCompartmentRename(
+                    predTicker,
+                    predComp,
+                    op.ticker,
+                    op.compartment,
+                    txDate,
+                    yr,
+                    Number(lastUnitValueByTicker[predTicker]) || uv
+                  );
+                  curQty = Number(currentUnitsByTicker[op.ticker] || 0);
+                  break;
+                }
+              }
+            }
+
+            // Clamp tiny statement rounding residual dust (<= 0.05 units) when exiting a compartment completely
             let sellQty = qty;
-            if (curQty > 0 && (Math.abs(curQty - qty) <= 0.02 || qty > curQty)) {
+            if (curQty > 0 && Math.abs(curQty - qty) <= 0.05) {
+              sellQty = Number(curQty.toFixed(6));
+            } else if (curQty > 0 && qty > curQty + 0.05) {
               sellQty = Number(curQty.toFixed(6));
             }
             const grossProceeds = inv > 0 ? inv : Number((sellQty * uv).toFixed(2));
@@ -1067,10 +1194,23 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
             currentUnitsByTicker[op.ticker] = (currentUnitsByTicker[op.ticker] || 0) + qty;
           }
         }
-        continue;
+
+        // If this year ALSO has a year-end annual snapshot showing a renamed/switched compartment mismatch
+        // (e.g. YELLOW ops during the year, DINAMICO in the year-end snapshot), allow year-end reconciliation.
+        const yearSnapsAfterOps = byAnnualYear.get(yr) || [];
+        const snapTickerSet = new Set(yearSnapsAfterOps.map(r => r.ticker));
+        const hasVanishedHeldTicker = yearSnapsAfterOps.length > 0 && Object.entries(currentUnitsByTicker).some(
+          ([tkr, q]) => Number(q || 0) > 0.05 && !snapTickerSet.has(tkr)
+        );
+        const hasAddedSnapTicker = yearSnapsAfterOps.some(
+          r => (Number(r.units) || 0) - Number(currentUnitsByTicker[r.ticker] || 0) > 0.05
+        );
+        if (!hasVanishedHeldTicker || !hasAddedSnapTicker) {
+          continue;
+        }
       }
 
-      // Annual summary snapshot reconciliation for years without detailed operations
+      // Annual summary snapshot reconciliation (used for years without detailed ops, or year-end compartment switch/rename)
       const txDate = `${yr}-12-31`;
       const yearRows = byAnnualYear.get(yr) || [];
       if (yearRows.length === 0) continue;
@@ -1103,12 +1243,19 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
 
         if (delta < -1e-6) {
           const sellQty = Math.abs(delta);
-          const sellPrice = (target && target.unitValue > 0)
+          let sellPrice = (target && target.unitValue > 0)
             ? target.unitValue
             : (lastUnitValueByTicker[tkr] || 0);
+          // If a vanished compartment was renamed/converted 1:1 into a new year-end compartment, value the exit at the target's year-end NAV
+          if (!target) {
+            const matchingAddedTarget = yearRows.find(
+              r => Math.abs((Number(r.units) || 0) - Number(currentUnitsByTicker[r.ticker] || 0) - sellQty) <= 0.1 && Number(r.unitValue) > 0
+            );
+            if (matchingAddedTarget) sellPrice = Number(matchingAddedTarget.unitValue);
+          }
           sells.push({
             ticker: tkr,
-            compartment: target?.compartment || tkr,
+            compartment: target?.compartment || compartmentByTicker[tkr] || tkr,
             qty: Number(sellQty.toFixed(6)),
             price: Number(sellPrice.toFixed(6)),
             proceeds: Number((sellQty * sellPrice).toFixed(2))
@@ -1483,6 +1630,50 @@ function deletePensionInitialPosition(dbInstance, portfolioId, posIdOrAll) {
   return getPensionInitialPositions(dbInstance, portfolioId);
 }
 
+function healOutdatedPensionSwitchPortfolios(dbInstance, recalculatePortfolioFn = null) {
+  if (!dbInstance) return [];
+  const rows = dbInstance.prepare(`
+    SELECT DISTINCT portfolioId FROM (
+      SELECT t.portfolioId
+      FROM transactions t
+      WHERE t.type = 'SELL'
+        AND t.notes LIKE '[FP_OP_%'
+        AND t.price > 0
+        AND ABS(t.quantity * t.price - t.amount) > MAX(5.0, t.amount * 0.05)
+      UNION
+      SELECT p.portfolio_id AS portfolioId
+      FROM pension_operations p
+      WHERE UPPER(p.compartment) IN ('DINAMICO', 'PRUDENTE', 'GARANTITO')
+        AND EXISTS (
+          SELECT 1 FROM transactions t
+          WHERE t.portfolioId = p.portfolio_id
+            AND t.assetTicker IN (
+              'FP_' || p.portfolio_id || '_YELLOW',
+              'FP_' || p.portfolio_id || '_GIALLO',
+              'FP_' || p.portfolio_id || '_GREEN',
+              'FP_' || p.portfolio_id || '_VERDE',
+              'FP_' || p.portfolio_id || '_WHITE',
+              'FP_' || p.portfolio_id || '_BIANCO'
+            )
+          GROUP BY t.assetTicker
+          HAVING COALESCE(SUM(CASE WHEN t.type = 'BUY' THEN t.quantity WHEN t.type = 'SELL' THEN -t.quantity ELSE 0 END), 0) > 0.05
+        )
+    )
+  `).all();
+
+  const healed = [];
+  for (const r of rows) {
+    const pid = Number(r.portfolioId);
+    if (!Number.isInteger(pid)) continue;
+    syncPensionAnnualTransactions(dbInstance, pid);
+    if (typeof recalculatePortfolioFn === 'function') {
+      recalculatePortfolioFn(pid);
+    }
+    healed.push(pid);
+  }
+  return healed;
+}
+
 module.exports = {
   parseItalianOrDecimalNumber,
   normalizeCompartmentName,
@@ -1499,5 +1690,6 @@ module.exports = {
   upsertAndSyncPensionOperations,
   deletePensionOperationsYear,
   upsertAndSyncPensionInitialPositions,
-  deletePensionInitialPosition
+  deletePensionInitialPosition,
+  healOutdatedPensionSwitchPortfolios
 };

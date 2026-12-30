@@ -1,7 +1,8 @@
 const app = require('./app');
-const { initDb, closeDb } = require('./db');
+const { initDb, closeDb, getDb } = require('./db');
 const { isMobile, serveWithSidebar } = require('./utils/viewRenderer');
 const { startScheduler, stopScheduler } = require('./services/schedulerService');
+const { healOutdatedPensionSwitchPortfolios } = require('./utils/pensionStatement');
 
 const PORT = parseInt(process.env.PORT, 10) || 3000;
 
@@ -9,6 +10,14 @@ const PORT = parseInt(process.env.PORT, 10) || 3000;
 try {
   initDb();
   console.log('[Database] SQLite connected and schema initialized in WAL mode.');
+  try {
+    const healedIds = healOutdatedPensionSwitchPortfolios(getDb(), (pid) => require('./routes/portfolios').recalculatePortfolio(pid));
+    if (healedIds.length > 0) {
+      console.log(`[Pension Auto-Heal] Riconciliati ${healedIds.length} portafogli pensione con cambi comparto/rinomine: ${healedIds.join(', ')}`);
+    }
+  } catch (healErr) {
+    console.warn('[Pension Auto-Heal] Avviso riconciliazione avvio:', healErr.message);
+  }
 } catch (err) {
   console.error('[Database Fatal Error] Failed to initialize SQLite database:', err);
   process.exit(1);

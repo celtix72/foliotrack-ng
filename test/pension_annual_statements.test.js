@@ -615,6 +615,81 @@ TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
     assert.equal(closedDinamico.isTotal, true);
   });
 
+  test('Known compartment rename (YELLOW -> DINAMICO) bridges 2024->2025 without orphan YELLOW position, and healOutdatedPensionSwitchPortfolios auto-repairs legacy DB state', async () => {
+    const {
+      syncPensionAnnualTransactions,
+      healOutdatedPensionSwitchPortfolios
+    } = require('../src/utils/pensionStatement');
+
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Fondo Telemaco Rename Switch',
+        type: 'Pensione',
+        currency: 'EUR',
+        initialCash: 0,
+        taxRate: 15
+      })
+    });
+    const pId = (await pRes.json()).portfolio.id;
+
+    // 1. Initial position as of 2020-12-31 (1.229,643 @ 23,055) + redundant 2020 op (must be skipped by <= initDate guard)
+    await fetch(`${baseUrl}/api/portfolios/${pId}/pension-initial`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        positions: [{ positionDate: '2020-12-31', compartment: 'YELLOW', units: 1229.643, unitValue: 23.055, positionValue: 28349.41 }]
+      })
+    });
+
+    // Save ops across 2020 (should be skipped since <= 2020-12-31), 2021-2024 in YELLOW totaling +374.869 -> 1604.512,
+    // then 2025 in DINAMICO (+87.350) -> SO DINAMICO (-1691.859) -> SIA+ PRUDENTE (+2014.720) -> CU PRUDENTE (+133.988)
+    const opsPayload = [
+      // Redundant 2020 op covered by 2020-12-31 initial position
+      { opType: 'CT', opDate: '2020-10-19', valDate: '2020-10-30', year: 2020, compartment: 'YELLOW', contrLav: 106.89, contrDatLav: 32, tfr: 29.47, altro: 0, uscite: 0, spese: 0, investedAmount: 168.36, unitValue: 21.866, units: 7.7, actionType: 'BUY' },
+      // 2021-2024 YELLOW net additions = 374.869 -> brings YELLOW to 1604.512 at end of 2024
+      { opType: 'CT', opDate: '2024-10-16', valDate: '2024-10-31', year: 2024, compartment: 'YELLOW', contrLav: 6000, contrDatLav: 2000, tfr: 1594.77, altro: 0, uscite: 0, spese: 0, investedAmount: 9594.77, unitValue: 25.595, units: 374.869, actionType: 'BUY' },
+      // 2025 DINAMICO contributions + RSDA = 87.350
+      { opType: 'CT', opDate: '2025-10-16', valDate: '2025-10-31', year: 2025, compartment: 'DINAMICO', contrLav: 1479.99, contrDatLav: 517.99, tfr: 407.01, altro: 0, uscite: 0, spese: 20.00, investedAmount: 2384.99, unitValue: 27.467, units: 86.823, actionType: 'BUY' },
+      { opType: 'RSDA', opDate: '2025-06-30', valDate: '2025-06-30', year: 2025, compartment: 'DINAMICO', contrLav: 0, contrDatLav: 0, tfr: 0, altro: 0, uscite: 0, spese: -14.53, investedAmount: 14.53, unitValue: 27.582, units: 0.527, actionType: 'BUY' },
+      // Switch out all DINAMICO (1691.859) -> Switch in PRUDENTE (2014.720) -> CU PRUDENTE (133.988)
+      { opType: 'SO', opDate: '2025-11-28', valDate: '2025-11-28', year: 2025, compartment: 'DINAMICO', contrLav: 0, contrDatLav: 0, tfr: 0, altro: 0, uscite: 49620.54, spese: 0, investedAmount: 49620.54, unitValue: 29.329, units: 1691.859, actionType: 'SELL' },
+      { opType: 'SIA+', opDate: '2025-11-28', valDate: '2025-11-28', year: 2025, compartment: 'PRUDENTE', contrLav: 0, contrDatLav: 0, tfr: 0, altro: 49620.54, uscite: 0, spese: 0, investedAmount: 49620.54, unitValue: 24.629, units: 2014.720, actionType: 'BUY' },
+      { opType: 'CU', opDate: '2025-12-15', valDate: '2025-12-31', year: 2025, compartment: 'PRUDENTE', contrLav: 3300, contrDatLav: 0, tfr: 0, altro: 0, uscite: 0, spese: 0, investedAmount: 3300, unitValue: 24.629, units: 133.988, actionType: 'BUY' }
+    ];
+
+    const saveRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-operations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ operations: opsPayload, replaceExistingForYears: true })
+    });
+    assert.equal(saveRes.status, 200);
+    const saved = await saveRes.json();
+
+    // Only PRUDENTE must remain open (2148.708 units = 52920.54 EUR); YELLOW and DINAMICO must both be completely closed!
+    assert.equal(saved.portfolio.currentCash, 0);
+    assert.equal(saved.portfolio.metrics.holdings.length, 1);
+    assert.equal(saved.portfolio.metrics.holdings[0].name, 'Fondo Telemaco Rename Switch - PRUDENTE');
+    assert.equal(saved.portfolio.metrics.holdings[0].quantity, 2148.708);
+    assert.ok(Math.abs(saved.portfolio.totalValue - 52920.54) < 0.05);
+
+    // Real out-of-pocket contributions: 2020-12-31 init (28349.41) + 2024 (9594.77) + 2025 CT (2404.99) + 2025 CU (3300) = 43649.17
+    // (must NOT include 2020 double-count 168.36, 49620.54 switch, or 14.53 RSDA!)
+    assert.ok(Math.abs(saved.portfolio.investedCapital - 43649.17) < 0.1, `Expected 43649.17, got ${saved.portfolio.investedCapital}`);
+
+    // Simulate broken pre-fix SELL row (87.35 units * 29.329 != 49620.54) and verify healOutdatedPensionSwitchPortfolios fixes it
+    const db = getDb();
+    db.prepare(`UPDATE transactions SET quantity = 87.35 WHERE portfolioId = ? AND type = 'SELL' AND notes LIKE '[FP_OP_2025] SO%'`).run(pId);
+    const healed = healOutdatedPensionSwitchPortfolios(db);
+    assert.ok(healed.includes(pId));
+    const fixedSell = db.prepare(`SELECT quantity FROM transactions WHERE portfolioId = ? AND type = 'SELL' AND notes LIKE '[FP_OP_2025] SO%'`).get(pId);
+    assert.ok(Math.abs(fixedSell.quantity - 1691.862) < 0.01);
+    // Re-running heal when already clean should do nothing
+    assert.equal(healOutdatedPensionSwitchPortfolios(db).includes(pId), false);
+    assert.ok(typeof syncPensionAnnualTransactions === 'function');
+  });
+
   test('Frontend pension_annual_modal.js and portfolio detail views integrate cleanly', () => {
     const modalJs = fs.readFileSync(path.join(__dirname, '../public/pension_annual_modal.js'), 'utf8');
     const detailDesktop = fs.readFileSync(path.join(__dirname, '../private_views/portfolio_detail.html'), 'utf8');
