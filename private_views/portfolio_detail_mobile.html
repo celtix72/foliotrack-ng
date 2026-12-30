@@ -31,6 +31,9 @@
       <span id="mPortfolioBadge" class="text-[10px] font-mono text-gray-400">-</span>
     </div>
     <div class="flex items-center space-x-1">
+      <button id="mPensionAnnualBtn" class="hidden p-2 text-teal-600 dark:text-teal-400" title="Dati Annuali Fondo Pensione">
+        🛡️
+      </button>
       <button id="mBulkImportBtn" class="p-2 text-blue-600 dark:text-blue-400">
         <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
@@ -159,6 +162,7 @@
   <script src="/header_indices.js"></script>
   <script src="/transaction_modal.js?v=20261230_02"></script>
   <script src="/bulk_import.js"></script>
+  <script src="/pension_annual_modal.js?v=20261230_01"></script>
   <script src="/asset_drawer.js?v=20261221_03"></script>
 
   <script>
@@ -256,6 +260,7 @@
         const p1d = portfolioData.performance1D || 0;
 
         if (portfolioData.type === 'Pensione') {
+          document.getElementById('mPensionAnnualBtn')?.classList.remove('hidden');
           const pTaxRate = portfolioData.taxRate !== null && portfolioData.taxRate !== undefined && !isNaN(Number(portfolioData.taxRate)) ? Number(portfolioData.taxRate) : 15.0;
           const netVal = portfolioData.netValue !== undefined ? Number(portfolioData.netValue) : (portfolioData.metrics?.netValue !== undefined ? Number(portfolioData.metrics.netValue) : (nav * (1 - pTaxRate / 100)));
           const lbl = document.getElementById('mStatNavLabel');
@@ -265,6 +270,7 @@
             <div class="text-sm font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">Netto: ${fmtEur(netVal)}</div>
           `;
         } else {
+          document.getElementById('mPensionAnnualBtn')?.classList.add('hidden');
           const lbl = document.getElementById('mStatNavLabel');
           if (lbl) lbl.textContent = 'Patrimonio Totale';
           document.getElementById('mStatNav').textContent = fmtEur(nav);
@@ -502,9 +508,20 @@
       if (window.BulkImportModal) window.BulkImportModal.open({ portfolioId });
     });
 
+    document.getElementById('mPensionAnnualBtn')?.addEventListener('click', () => {
+      if (window.PensionAnnualModal) {
+        window.PensionAnnualModal.open({ portfolioId, portfolioName: portfolioData?.name });
+      }
+    });
+
     document.addEventListener('transactionSaved', loadPortfolioDetail);
     document.addEventListener('transactionsImported', loadPortfolioDetail);
-    document.addEventListener('DOMContentLoaded', loadPortfolioDetail);
+    document.addEventListener('DOMContentLoaded', async () => {
+      await loadPortfolioDetail();
+      if (new URLSearchParams(window.location.search).get('openPensionAnnual') === '1' && window.PensionAnnualModal && portfolioData?.type === 'Pensione') {
+        window.PensionAnnualModal.open({ portfolioId, portfolioName: portfolioData?.name });
+      }
+    });
   </script>
 </body>
 </html>

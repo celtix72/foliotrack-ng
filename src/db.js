@@ -521,6 +521,23 @@ function createSchema(database) {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS pension_annual_snapshots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      portfolio_id INTEGER NOT NULL,
+      year INTEGER NOT NULL,
+      compartment TEXT NOT NULL,
+      ticker TEXT NOT NULL,
+      quota_pct REAL DEFAULT 100.0,
+      units REAL NOT NULL DEFAULT 0,
+      unit_value REAL NOT NULL DEFAULT 0,
+      position_value REAL NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(portfolio_id, year, compartment),
+      FOREIGN KEY (portfolio_id) REFERENCES portfolios(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pension_annual_port_year ON pension_annual_snapshots(portfolio_id, year);
+
     CREATE INDEX IF NOT EXISTS idx_or_tx_user_created ON openrouter_transactions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_or_tx_report ON openrouter_transactions(report_id);
     CREATE INDEX IF NOT EXISTS idx_or_tx_ticker ON openrouter_transactions(user_id, ticker);

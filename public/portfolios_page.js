@@ -453,6 +453,11 @@ function renderDesktopPortfolios(portfolios) {
             <a href="/history?portfolioId=${p.id}" class="btn-pill px-2 py-1.5 border border-gray-300 dark:border-white/10 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 font-mono text-[11px]" title="Flussi & Fisco">
               📈 Flussi
             </a>
+            ${isPension ? `
+              <a href="/portfolios/${p.id}?openPensionAnnual=1" class="btn-pill px-2 py-1.5 border border-teal-500/30 bg-teal-500/10 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20 font-mono text-[11px]" title="Inserisci dati annuali del fondo pensione">
+                🛡️ Annuale
+              </a>
+            ` : ''}
           </div>
 
           <div class="flex items-center space-x-1.5">

@@ -5,6 +5,12 @@ const { calculateHoldingsAndMetrics, calculateROI, calculateXIRR } = require('..
 const { calculatePortfolioUnrealizedTax } = require('../utils/taxEngine');
 const { PORTFOLIO_TYPES, CURRENCIES } = require('../utils/constants');
 const { exportWealthfolioCsv } = require('../utils/exportFormats');
+const {
+  parsePensionAnnualText,
+  getPensionAnnualSnapshots,
+  upsertAndSyncPensionAnnualSnapshots,
+  deletePensionAnnualYear
+} = require('../utils/pensionStatement');
 
 const router = express.Router();
 
@@ -787,6 +793,7 @@ router.delete('/:id', (req, res) => {
     db.prepare('DELETE FROM dividend_projections WHERE portfolioId = ?').run(portfolioId);
     db.prepare('DELETE FROM portfolio_history WHERE portfolioId = ?').run(portfolioId);
     db.prepare('DELETE FROM portfolio_losses WHERE portfolioId = ?').run(portfolioId);
+    db.prepare('DELETE FROM pension_annual_snapshots WHERE portfolio_id = ?').run(portfolioId);
     db.prepare('DELETE FROM portfolio_users WHERE portfolio_id = ?').run(portfolioId);
     const result = db.prepare('DELETE FROM portfolios WHERE id = ?').run(portfolioId);
     return result.changes > 0;
@@ -801,6 +808,170 @@ router.delete('/:id', (req, res) => {
     success: true,
     message: 'Portafoglio eliminato con successo.'
   });
+});
+
+// =============================================================================
+// PENSION FUND ANNUAL STATEMENTS (Dati Annuali Fondo Pensione)
+// =============================================================================
+
+function summarizePensionSnapshotsByYear(snapshots = []) {
+  const byYear = {};
+  for (const s of snapshots) {
+    if (!byYear[s.year]) {
+      byYear[s.year] = { year: s.year, totalValue: 0, compartments: [] };
+    }
+    byYear[s.year].totalValue = Number((byYear[s.year].totalValue + (Number(s.positionValue) || 0)).toFixed(2));
+    byYear[s.year].compartments.push(s);
+  }
+  return Object.values(byYear).sort((a, b) => a.year - b.year);
+}
+
+function rebuildPensionPortfolioAndHistory(portfolioId, snapshots = []) {
+  const updatedPortfolio = recalculatePortfolio(portfolioId);
+  try {
+    const years = snapshots.map(s => Number(s.year)).filter(y => Number.isInteger(y) && y >= 1990);
+    const minYear = years.length > 0 ? Math.min(...years) : (new Date().getFullYear() - 5);
+    const startMs = new Date(`${minYear}-01-01T00:00:00Z`).getTime();
+    const daysBack = Math.max(1825, Math.ceil((Date.now() - startMs) / 86400000) + 30);
+    const { reconstructPortfolioHistoryFromQuotes } = require('../services/marketService');
+    const { recordDailySnapshot } = require('./history');
+    reconstructPortfolioHistoryFromQuotes(portfolioId, daysBack);
+    recordDailySnapshot(portfolioId);
+  } catch (err) {
+    console.warn(`[Pension Annual] History rebuild warning for portfolio ${portfolioId}:`, err.message);
+  }
+  return updatedPortfolio;
+}
+
+/**
+ * GET /api/portfolios/:id/pension-annual
+ * Lists all saved annual snapshots for a pension fund portfolio.
+ */
+router.get('/:id/pension-annual', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.hasAccess) {
+    return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio.' });
+  }
+  const portfolio = db.prepare('SELECT id, name, type, currency FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!portfolio) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+  const snapshots = getPensionAnnualSnapshots(db, portfolioId);
+  return res.json({
+    success: true,
+    portfolio,
+    snapshots,
+    yearsSummary: summarizePensionSnapshotsByYear(snapshots)
+  });
+});
+
+/**
+ * POST /api/portfolios/:id/pension-annual/parse
+ * Parses pasted annual statement text into editable structured entries without persisting yet.
+ */
+router.post('/:id/pension-annual/parse', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.hasAccess) {
+    return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio.' });
+  }
+  const parsed = parsePensionAnnualText(req.body?.rawText || '');
+  if (!parsed.success) {
+    return res.status(400).json(parsed);
+  }
+  return res.json({ success: true, parsed });
+});
+
+/**
+ * POST /api/portfolios/:id/pension-annual
+ * Saves annual snapshots, reconciles assets/asset_quotes/[FP_ANNUAL_YYYY] transactions, and rebuilds portfolio/history.
+ */
+router.post('/:id/pension-annual', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.isOwner && access.role !== 'editor') {
+    return res.status(403).json({ success: false, error: 'Permessi insufficienti per modificare i dati del portafoglio.' });
+  }
+  const portfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!portfolio) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+  if (portfolio.is_archived) {
+    return res.status(400).json({ success: false, error: 'Portafoglio archiviato: impossibile inserire o aggiornare dati annuali.' });
+  }
+
+  try {
+    let entries = Array.isArray(req.body?.entries) ? req.body.entries : null;
+    if ((!entries || entries.length === 0) && req.body?.rawText) {
+      const parsed = parsePensionAnnualText(req.body.rawText);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: parsed.error || 'Impossibile interpretare il prospetto.' });
+      }
+      entries = parsed.entries;
+    }
+
+    const snapshots = upsertAndSyncPensionAnnualSnapshots({
+      dbInstance: db,
+      portfolioId,
+      entries: entries || [],
+      replaceYears: Array.isArray(req.body?.replaceYears) ? req.body.replaceYears : []
+    });
+
+    const updatedPortfolio = rebuildPensionPortfolioAndHistory(portfolioId, snapshots);
+    return res.json({
+      success: true,
+      message: `Salvati ${snapshots.length} record annuali e sincronizzato il portafoglio "${portfolio.name}".`,
+      snapshots,
+      yearsSummary: summarizePensionSnapshotsByYear(snapshots),
+      portfolio: updatedPortfolio
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * DELETE /api/portfolios/:id/pension-annual/:year
+ * Deletes an annual snapshot year and rebuilds annual pension transactions cleanly.
+ */
+router.delete('/:id/pension-annual/:year', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  const year = parseInt(req.params.year, 10);
+  if (isNaN(portfolioId) || isNaN(year)) {
+    return res.status(400).json({ success: false, error: 'Parametri non validi.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.isOwner && access.role !== 'editor') {
+    return res.status(403).json({ success: false, error: 'Permessi insufficienti per modificare i dati del portafoglio.' });
+  }
+  const portfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!portfolio) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+
+  try {
+    const snapshots = deletePensionAnnualYear(db, portfolioId, year);
+    const updatedPortfolio = rebuildPensionPortfolioAndHistory(portfolioId, snapshots);
+    return res.json({
+      success: true,
+      message: `Anno ${year} rimosso e portafoglio ricalcolato.`,
+      snapshots,
+      yearsSummary: summarizePensionSnapshotsByYear(snapshots),
+      portfolio: updatedPortfolio
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
 });
 
 module.exports = {
