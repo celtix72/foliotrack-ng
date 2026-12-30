@@ -1179,7 +1179,8 @@ function buildOpenRouterRequestOptions({
   reasoningEffort = 'medium',
   serviceTier = null,
   isAsyncSchedule = false,
-  maxTokens = DEFAULT_OPENROUTER_MAX_TOKENS
+  maxTokens = DEFAULT_OPENROUTER_MAX_TOKENS,
+  maxTokensCap = 12000
 } = {}) {
   let cleanModel = String(model || 'deepseek/deepseek-chat').trim();
   let effectiveTier = serviceTier ? String(serviceTier).trim().toLowerCase() : (isAsyncSchedule ? 'flex' : null);
@@ -1189,8 +1190,9 @@ function buildOpenRouterRequestOptions({
   }
   const effort = reasoningEffort ? String(reasoningEffort).trim().toLowerCase() : 'medium';
   const rawMax = Number(maxTokens);
+  const safeCap = (isFinite(Number(maxTokensCap)) && Number(maxTokensCap) >= 1024) ? Math.round(Number(maxTokensCap)) : 12000;
   const clampedMaxTokens = (isFinite(rawMax) && rawMax > 0)
-    ? Math.min(12000, Math.max(1024, Math.round(rawMax)))
+    ? Math.min(safeCap, Math.max(1024, Math.round(rawMax)))
     : DEFAULT_OPENROUTER_MAX_TOKENS;
   return {
     model: cleanModel,
@@ -1202,7 +1204,7 @@ function buildOpenRouterRequestOptions({
 
 /**
  * Shared OpenAI-compatible / OpenRouter chat completions client with safe fallback
- * when upstream endpoints reject optional tuning flags (`service_tier`, `reasoning`, `response_format`)
+ * when upstream endpoints reject optional tuning flags (`service_tier`, `reasoning`, `response_format`, `plugins`)
  * or return HTTP 402 due to overly high `max_tokens` credit pre-authorization.
  */
 async function callOpenAiCompatibleChat({
@@ -1217,7 +1219,9 @@ async function callOpenAiCompatibleChat({
   reasoningEffort = 'medium',
   serviceTier = null,
   isAsyncSchedule = false,
-  maxTokens = DEFAULT_OPENROUTER_MAX_TOKENS
+  maxTokens = DEFAULT_OPENROUTER_MAX_TOKENS,
+  maxTokensCap = 12000,
+  plugins = null
 }) {
   const cleanProvider = String(provider || 'openai').trim().toLowerCase();
   const headers = {
@@ -1230,7 +1234,7 @@ async function callOpenAiCompatibleChat({
   }
 
   const orOpts = cleanProvider === 'openrouter'
-    ? buildOpenRouterRequestOptions({ model, reasoningEffort, serviceTier, isAsyncSchedule, maxTokens })
+    ? buildOpenRouterRequestOptions({ model, reasoningEffort, serviceTier, isAsyncSchedule, maxTokens, maxTokensCap })
     : { model, reasoning: null, serviceTier: null, maxTokens: null };
 
   const payload = {
@@ -1242,6 +1246,7 @@ async function callOpenAiCompatibleChat({
   if (responseFormat) payload.response_format = responseFormat;
   if (orOpts.reasoning) payload.reasoning = orOpts.reasoning;
   if (orOpts.serviceTier) payload.service_tier = orOpts.serviceTier;
+  if (cleanProvider === 'openrouter' && Array.isArray(plugins) && plugins.length > 0) payload.plugins = plugins;
   if (cleanProvider === 'openrouter') payload.usage = { include: true };
 
   const sendReq = (bodyObj) => fetch(`${baseUrl}/chat/completions`, {
@@ -1280,6 +1285,10 @@ async function callOpenAiCompatibleChat({
     }
     if (!res.ok && payload.reasoning && (res.status === 400 || res.status === 422)) {
       delete payload.reasoning;
+      res = await sendReq(payload);
+    }
+    if (!res.ok && payload.plugins && (res.status === 400 || res.status === 404 || res.status === 422)) {
+      delete payload.plugins;
       res = await sendReq(payload);
     }
     if (!res.ok && payload.response_format && res.status === 400) {
@@ -1537,6 +1546,127 @@ Esegui un'analisi fondamentale e valutativa bilanciata in lingua ITALIANA basand
   }
 }
 
+/**
+ * Executes a free-form custom prompt test against the selected LLM provider (without saving to ai_reports).
+ */
+async function runCustomStockPromptTest({
+  prompt,
+  systemPrompt = '',
+  provider = 'auto',
+  model = null,
+  apiKey = null,
+  customBaseUrl = null,
+  maxTokens = 12000,
+  temperature = 0.3,
+  enableWebSearch = false,
+  reasoningEffort = 'medium'
+}) {
+  const cleanPrompt = String(prompt || '').trim();
+  if (!cleanPrompt) {
+    throw new Error('Il testo del prompt di test è obbligatorio.');
+  }
+
+  let selectedProvider = String(provider || 'auto').trim().toLowerCase();
+  let activeKey = apiKey ? String(apiKey).trim() : null;
+
+  if (selectedProvider === 'auto') {
+    if (activeKey) selectedProvider = 'gemini';
+    else if (process.env.GEMINI_API_KEY) { selectedProvider = 'gemini'; activeKey = process.env.GEMINI_API_KEY.trim(); }
+    else if (process.env.OPENROUTER_API_KEY) { selectedProvider = 'openrouter'; activeKey = process.env.OPENROUTER_API_KEY.trim(); }
+    else if (process.env.NVIDIA_API_KEY) { selectedProvider = 'nvidia'; activeKey = process.env.NVIDIA_API_KEY.trim(); }
+    else if (process.env.OPENAI_API_KEY) { selectedProvider = 'openai'; activeKey = process.env.OPENAI_API_KEY.trim(); }
+    else throw new Error('Nessuna chiave API LLM configurata per eseguire il test del prompt.');
+  } else if (selectedProvider === 'gemini' && !activeKey && process.env.GEMINI_API_KEY) {
+    activeKey = process.env.GEMINI_API_KEY.trim();
+  } else if (selectedProvider === 'nvidia' && !activeKey && process.env.NVIDIA_API_KEY) {
+    activeKey = process.env.NVIDIA_API_KEY.trim();
+  } else if (selectedProvider === 'openai' && !activeKey && process.env.OPENAI_API_KEY) {
+    activeKey = process.env.OPENAI_API_KEY.trim();
+  } else if (selectedProvider === 'openrouter' && !activeKey && process.env.OPENROUTER_API_KEY) {
+    activeKey = process.env.OPENROUTER_API_KEY.trim();
+  }
+
+  if (selectedProvider === 'heuristic') {
+    throw new Error('Seleziona un modello LLM esterno reale (OpenRouter, Gemini, OpenAI o NVIDIA) per testare prompt personalizzati.');
+  }
+  if (!activeKey) {
+    throw new Error(`Chiave API ${selectedProvider.toUpperCase()} mancante per eseguire il test con ${model || 'il modello scelto'}.`);
+  }
+
+  const safeTemp = (isFinite(Number(temperature)) && Number(temperature) >= 0 && Number(temperature) <= 1.5)
+    ? Number(temperature)
+    : 0.3;
+  const safeMax = (isFinite(Number(maxTokens)) && Number(maxTokens) >= 1024)
+    ? Math.min(16000, Math.round(Number(maxTokens)))
+    : 12000;
+  const systemText = String(systemPrompt || '').trim()
+    || 'Sei FolioTrack AI Prompt Lab, analista finanziario senior indipendente. Esegui esattamente le istruzioni del prompt utente.';
+
+  const startedAt = Date.now();
+  if (selectedProvider === 'gemini') {
+    const targetModel = model || DEFAULT_STOCK_ANALYSIS_MODEL;
+    const res = await callGeminiGenerate({
+      apiKey: activeKey,
+      model: targetModel,
+      systemText,
+      contents: [{ role: 'user', parts: [{ text: cleanPrompt }] }],
+      temperature: safeTemp,
+      maxOutputTokens: safeMax,
+      tools: enableWebSearch ? [{ googleSearch: {} }] : null
+    });
+    return {
+      provider: 'gemini',
+      model: res.model || targetModel,
+      requestedModel: targetModel,
+      text: res.text,
+      latencyMs: Date.now() - startedAt,
+      telemetry: null
+    };
+  }
+
+  let defaultModel = 'gpt-4o-mini';
+  let defaultBaseUrl = 'https://api.openai.com/v1';
+  if (selectedProvider === 'nvidia') {
+    defaultModel = 'nvidia/nemotron-3-ultra-550b-a55b';
+    defaultBaseUrl = 'https://integrate.api.nvidia.com/v1';
+  } else if (selectedProvider === 'openrouter') {
+    defaultModel = 'deepseek/deepseek-chat';
+    defaultBaseUrl = 'https://openrouter.ai/api/v1';
+  }
+
+  const usedModel = (selectedProvider === 'nvidia' ? normalizeNvidiaModel(model) : model) || defaultModel;
+  const baseUrl = customBaseUrl || defaultBaseUrl;
+  const openrouterPlugins = (selectedProvider === 'openrouter' && enableWebSearch)
+    ? [{ id: 'web', max_results: 5 }]
+    : null;
+
+  const chatRes = await callOpenAiCompatibleChat({
+    provider: selectedProvider,
+    baseUrl,
+    apiKey: activeKey,
+    model: usedModel,
+    messages: [
+      { role: 'system', content: systemText },
+      { role: 'user', content: cleanPrompt }
+    ],
+    temperature: safeTemp,
+    timeoutMs: 120000,
+    reasoningEffort,
+    maxTokens: safeMax,
+    maxTokensCap: 16000,
+    plugins: openrouterPlugins
+  });
+
+  return {
+    provider: selectedProvider,
+    model: chatRes.model || usedModel,
+    requestedModel: usedModel,
+    text: chatRes.text,
+    latencyMs: chatRes.latencyMs || (Date.now() - startedAt),
+    telemetry: selectedProvider === 'openrouter' ? chatRes : null
+  };
+}
+
 module.exports = {
   DEFAULT_STOCK_ANALYSIS_MODEL,
   fetchTavilyNews,
@@ -1548,6 +1678,7 @@ module.exports = {
   generatePortfolioAiAssessment,
   chatWithPortfolioAi,
   analyzeWatchlistStockWithAi,
+  runCustomStockPromptTest,
   buildOpenRouterRequestOptions,
   callOpenAiCompatibleChat,
   callGeminiGenerate,

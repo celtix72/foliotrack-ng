@@ -192,6 +192,10 @@ app.get(['/tools', '/strumenti'], requireViewAuth, (req, res) => {
   serveWithSidebar(req, res, 'tools');
 });
 
+app.get(['/tools/prompt-test', '/strumenti/prompt-test'], requireViewAuth, (req, res) => {
+  serveWithSidebar(req, res, 'prompt_test');
+});
+
 app.get(['/reports', '/report'], requireViewAuth, (req, res) => {
   serveWithSidebar(req, res, 'reports');
 });

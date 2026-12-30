@@ -12,8 +12,15 @@ const {
   generatePortfolioAiAssessment,
   chatWithPortfolioAi,
   analyzeWatchlistStockWithAi,
+  runCustomStockPromptTest,
   buildWeeklyReportPrompt
 } = require('../services/aiService');
+const {
+  PROMPT_TEST_PRESETS,
+  detectAndExtractPromptOutput,
+  formatSnapshotContextForPromptTest,
+  buildPromptTestExecutionPayload
+} = require('../utils/promptTestPresets');
 const {
   STOCK_ANALYSIS_MODEL,
   createOrQueueStockSchedules,
@@ -1431,6 +1438,299 @@ router.post('/openrouter/verify-pending', async (req, res) => {
   } catch (err) {
     return res.status(err.statusCode || 500).json({ success: false, error: err.message });
   }
+});
+
+// =============================================================================
+// PROMPT TEST LAB (Strumenti -> Test Prompt IA Titoli)
+// =============================================================================
+
+function getSavedPromptTests(userId) {
+  try {
+    const raw = getSetting(userId, 'prompt_test_saved_prompts', false);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePromptTestsList(userId, list) {
+  const safeList = Array.isArray(list) ? list.slice(0, 30) : [];
+  setSetting(userId, 'prompt_test_saved_prompts', JSON.stringify(safeList), false);
+  return safeList;
+}
+
+function resolvePromptTestLlm(userId, requestedProvider = null, requestedModel = null) {
+  const reqModel = requestedModel ? String(requestedModel).trim() : '';
+  let reqProv = requestedProvider ? String(requestedProvider).trim().toLowerCase() : '';
+  if (!reqProv || reqProv === 'auto') {
+    if (reqModel) {
+      reqProv = inferProviderForModel(reqModel) || '';
+    }
+  }
+  if (!reqModel && (!reqProv || reqProv === 'auto')) {
+    const configured = getConfiguredStockAnalysisLlms(db, userId);
+    const first = configured[0];
+    if (first) return { provider: first.provider, model: first.model };
+    return { provider: 'auto', model: STOCK_ANALYSIS_MODEL || DEFAULT_STOCK_ANALYSIS_MODEL };
+  }
+  return {
+    provider: reqProv || 'auto',
+    model: reqModel || STOCK_ANALYSIS_MODEL || DEFAULT_STOCK_ANALYSIS_MODEL
+  };
+}
+
+/**
+ * GET /api/ai/prompt-test/presets
+ * Returns built-in example prompts and the user's saved custom test prompts.
+ */
+router.get('/prompt-test/presets', (req, res) => {
+  try {
+    const savedPrompts = getSavedPromptTests(req.user.id);
+    return res.json({
+      success: true,
+      presets: PROMPT_TEST_PRESETS,
+      savedPrompts
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/prompt-test/saved
+ * Saves or updates a user-authored prompt in SQLite settings.
+ */
+router.post('/prompt-test/saved', (req, res) => {
+  const { id, name, description = '', systemPrompt = '', prompt = '', defaultHorizon = '5 Years' } = req.body || {};
+  const cleanName = String(name || '').trim();
+  const cleanPrompt = String(prompt || '').trim();
+  if (!cleanName) {
+    return res.status(400).json({ success: false, error: 'Inserisci un nome per salvare il prompt.' });
+  }
+  if (!cleanPrompt) {
+    return res.status(400).json({ success: false, error: 'Il contenuto del prompt non può essere vuoto.' });
+  }
+
+  try {
+    const list = getSavedPromptTests(req.user.id);
+    const cleanId = id && String(id).trim() ? String(id).trim() : `pt_${Date.now()}`;
+    const entry = {
+      id: cleanId,
+      name: cleanName.slice(0, 120),
+      description: String(description || '').trim().slice(0, 300),
+      systemPrompt: String(systemPrompt || '').trim(),
+      prompt: cleanPrompt,
+      defaultHorizon: String(defaultHorizon || '5 Years').trim().slice(0, 40),
+      updatedAt: new Date().toISOString()
+    };
+    const existingIdx = list.findIndex(item => item.id === cleanId);
+    if (existingIdx >= 0) {
+      list[existingIdx] = entry;
+    } else {
+      list.unshift(entry);
+    }
+    const savedPrompts = savePromptTestsList(req.user.id, list);
+    return res.json({ success: true, savedPrompt: entry, savedPrompts });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * DELETE /api/ai/prompt-test/saved/:id
+ */
+router.delete('/prompt-test/saved/:id', (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  try {
+    const list = getSavedPromptTests(req.user.id).filter(item => item.id !== targetId);
+    const savedPrompts = savePromptTestsList(req.user.id, list);
+    return res.json({ success: true, savedPrompts });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/prompt-test/compile-context
+ * Fetches/compiles the verified FolioTrack snapshot (Yahoo Finance + SEC EDGAR) and built-in style prompt for a ticker.
+ */
+router.post('/prompt-test/compile-context', async (req, res) => {
+  const cleanTicker = String(req.body?.ticker || '').trim().toUpperCase();
+  const skipLive = Boolean(req.body?.skipLive);
+  if (!cleanTicker) {
+    return res.status(400).json({ success: false, error: 'Seleziona o inserisci un ticker azionario.' });
+  }
+
+  try {
+    const stockContext = await buildWatchlistStockContext({
+      dbInstance: db,
+      ticker: cleanTicker,
+      yahooFinance,
+      marketService,
+      userId: req.user?.id || null,
+      skipLive
+    });
+    const built = buildWatchlistStockAnalysisPrompt(stockContext, { dbInstance: db });
+    const snapshotText = formatSnapshotContextForPromptTest(stockContext, built);
+    return res.json({
+      success: true,
+      ticker: cleanTicker,
+      name: stockContext.name,
+      exchange: stockContext.exchange,
+      currency: stockContext.currency,
+      equityCategory: built.equityCategory,
+      promptVersion: built.promptVersion,
+      dataSourcesSummary: built.dataSourcesSummary,
+      snapshotText,
+      folioStylePrompt: built.prompt,
+      priceContext: stockContext.priceContext
+    });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/ai/prompt-test/run
+ * Executes any custom or preset stock analysis prompt against the selected LLM without altering ai_reports.
+ */
+router.post('/prompt-test/run', async (req, res) => {
+  const {
+    ticker = '',
+    horizon = '5 Years',
+    prompt = '',
+    systemPrompt = '',
+    provider = null,
+    model = null,
+    apiKey = null,
+    customBaseUrl = null,
+    autoAnswerStep1 = true,
+    injectFolioContext = true,
+    skipLive = false,
+    maxTokens = 12000,
+    temperature = 0.3,
+    enableWebSearch = false,
+    reasoningEffort = 'medium'
+  } = req.body || {};
+
+  const cleanPrompt = String(prompt || '').trim();
+  if (!cleanPrompt) {
+    return res.status(400).json({ success: false, error: 'Il testo del prompt non può essere vuoto.' });
+  }
+
+  const cleanTicker = String(ticker || '').trim().toUpperCase();
+  const needContext = Boolean(cleanTicker && (injectFolioContext || cleanPrompt === '{{LOAD_FOLIOTRACK_STYLE_PROMPT}}' || autoAnswerStep1));
+
+  let stockContext = null;
+  let builtFolioPrompt = null;
+  let contextWarning = null;
+
+  if (needContext && (injectFolioContext || cleanPrompt === '{{LOAD_FOLIOTRACK_STYLE_PROMPT}}')) {
+    try {
+      stockContext = await buildWatchlistStockContext({
+        dbInstance: db,
+        ticker: cleanTicker,
+        yahooFinance,
+        marketService,
+        userId: req.user?.id || null,
+        skipLive: Boolean(skipLive)
+      });
+      builtFolioPrompt = buildWatchlistStockAnalysisPrompt(stockContext, { dbInstance: db });
+    } catch (ctxErr) {
+      contextWarning = ctxErr.message;
+      if (cleanPrompt === '{{LOAD_FOLIOTRACK_STYLE_PROMPT}}') {
+        return res.status(ctxErr.statusCode || 400).json({ success: false, error: ctxErr.message });
+      }
+    }
+  }
+
+  const compiled = buildPromptTestExecutionPayload({
+    prompt: cleanPrompt,
+    systemPrompt,
+    ticker: cleanTicker,
+    horizon,
+    autoAnswerStep1: Boolean(autoAnswerStep1),
+    injectFolioContext: Boolean(injectFolioContext),
+    stockContext,
+    builtFolioPrompt
+  });
+
+  const chosen = resolvePromptTestLlm(req.user.id, provider, model);
+  const effectiveKey = resolveApiKey(chosen.provider, apiKey, req.user.id);
+
+  let aiResult;
+  try {
+    aiResult = await runCustomStockPromptTest({
+      prompt: compiled.compiledUserPrompt,
+      systemPrompt: compiled.systemPromptUsed,
+      provider: chosen.provider,
+      model: chosen.model,
+      apiKey: effectiveKey,
+      customBaseUrl,
+      maxTokens,
+      temperature,
+      enableWebSearch: Boolean(enableWebSearch),
+      reasoningEffort
+    });
+  } catch (aiErr) {
+    if (chosen.provider === 'openrouter') {
+      try {
+        recordOpenRouterTransaction({
+          dbInstance: db,
+          userId: req.user.id,
+          ticker: cleanTicker || null,
+          operationType: 'PROMPT_TEST',
+          requestedModel: chosen.model,
+          telemetry: aiErr.openrouterTelemetry || {},
+          status: 'FAILED',
+          errorMessage: aiErr.message
+        });
+      } catch {}
+    }
+    return res.status(502).json({ success: false, error: aiErr.message });
+  }
+
+  let openrouterTxRow = null;
+  if (aiResult.provider === 'openrouter') {
+    try {
+      const recorded = recordOpenRouterTransaction({
+        dbInstance: db,
+        userId: req.user.id,
+        ticker: cleanTicker || null,
+        operationType: 'PROMPT_TEST',
+        requestedModel: aiResult.requestedModel || chosen.model,
+        telemetry: aiResult.telemetry || {},
+        status: 'COMPLETED'
+      });
+      if (recorded && recorded.transaction) {
+        openrouterTxRow = formatTransactionRowForClient(recorded.transaction);
+      }
+    } catch {}
+  }
+
+  const parsedOut = detectAndExtractPromptOutput(aiResult.text);
+
+  return res.json({
+    success: true,
+    ticker: cleanTicker || null,
+    horizon: compiled.horizon,
+    provider: aiResult.provider,
+    model: aiResult.model,
+    requestedModel: aiResult.requestedModel,
+    latencyMs: aiResult.latencyMs,
+    output: aiResult.text,
+    detectedFormat: parsedOut.detectedFormat,
+    cleanHtml: parsedOut.cleanHtml,
+    compiledUserPrompt: compiled.compiledUserPrompt,
+    systemPromptUsed: compiled.systemPromptUsed,
+    dataSourcesSummary: builtFolioPrompt?.dataSourcesSummary || null,
+    contextInjected: Boolean(stockContext && injectFolioContext),
+    contextWarning,
+    usage: aiResult.telemetry?.usage || null,
+    openrouterTransaction: openrouterTxRow
+  });
 });
 
 module.exports = router;
