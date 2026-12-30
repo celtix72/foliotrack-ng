@@ -531,13 +531,10 @@ function resolveValuationDateIso(rawValDate, opDateIso) {
   return `${valYear}-${String(valMonth).padStart(2, '0')}-${String(valDay).padStart(2, '0')}`;
 }
 
-function classifyOperationAction(opType, uscite, investedAmount) {
+function classifyOperationAction(opType, uscite, investedAmount, units = 0) {
   const cleanType = String(opType || '').trim().toUpperCase();
-  if (Number(uscite) > 0 || Number(investedAmount) < 0) return 'SELL';
-  if (['SU', 'SO', 'SWU', 'DS', 'RS', 'RI', 'AD', 'LIQ', 'ANT'].includes(cleanType) && Number(uscite) >= 0 && Number(investedAmount) > 0) {
-    // Only treat as SELL if explicitly flagged outflow or known exit code without inflows
-    if (['SU', 'SO', 'SWU', 'LIQ', 'ANT'].includes(cleanType)) return 'SELL';
-  }
+  if (Number(uscite) !== 0 || Number(investedAmount) < 0 || Number(units) < 0) return 'SELL';
+  if (['SU', 'SO', 'SWU', 'SWO', 'LIQ', 'ANT', 'USC'].includes(cleanType)) return 'SELL';
   return 'BUY';
 }
 
@@ -559,7 +556,7 @@ function parsePensionOperationsText(rawText) {
 
   // Merge wrapped lines (e.g. when PDF copy wraps numbers after an operation or TOTALE line)
   const logicalRows = [];
-  const opStartRe = /^[A-Z0-9]{1,8}\s+(?:\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
+  const opStartRe = /^[A-Z0-9+/_-]{1,12}\s+(?:\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\b/i;
   const totalStartRe = /^TOTALE\b/i;
   for (const line of rawLines) {
     if (opStartRe.test(line) || totalStartRe.test(line)) {
@@ -580,16 +577,18 @@ function parsePensionOperationsText(rawText) {
       const compName = firstNum > 0 ? normalizeCompartmentName(rest.slice(0, firstNum)) : 'TOTALE';
       const numTokens = (firstNum >= 0 ? rest.slice(firstNum) : rest).trim().split(/\s+/).map(parseItalianOrDecimalNumber).filter(n => n !== null);
       if (numTokens.length >= 2) {
+        // Grand TOTALE row across compartments has 7 columns (ends with Ammon. investito/disinvestito, no N. quota)
+        const isGrandTotalNoUnits = (compName || 'TOTALE') === 'TOTALE' && numTokens.length === 7;
         totalsByCompartment[compName || 'TOTALE'] = {
           rawNumbers: numTokens,
-          units: numTokens[numTokens.length - 1],
-          investedAmount: numTokens[numTokens.length - 2]
+          units: isGrandTotalNoUnits ? null : numTokens[numTokens.length - 1],
+          investedAmount: isGrandTotalNoUnits ? numTokens[numTokens.length - 1] : numTokens[numTokens.length - 2]
         };
       }
       continue;
     }
 
-    const opMatch = row.match(/^([A-Z0-9]{1,8})\s+(\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\s+(.+)$/i);
+    const opMatch = row.match(/^([A-Z0-9+/_-]{1,12})\s+(\d{1,2}\/\d{1,2}\/\d{2,4}|\d{4}-\d{2}-\d{2})\s+(.+)$/i);
     if (!opMatch) continue;
 
     const opType = opMatch[1].toUpperCase().trim();
@@ -634,7 +633,7 @@ function parsePensionOperationsText(rawText) {
       }
     }
 
-    if (unitValue === null || units === null || unitValue <= 0 || units <= 0) {
+    if (unitValue === null || units === null || unitValue <= 0 || units === 0) {
       continue;
     }
 
@@ -649,7 +648,7 @@ function parsePensionOperationsText(rawText) {
     const altro = prefix[3] ?? 0;
 
     const year = parseInt(valDateIso.slice(0, 4), 10) || parseInt(opDateIso.slice(0, 4), 10);
-    const actionType = classifyOperationAction(opType, uscite, investedAmount);
+    const actionType = classifyOperationAction(opType, uscite, investedAmount, units);
 
     operations.push({
       opType,
@@ -661,7 +660,7 @@ function parsePensionOperationsText(rawText) {
       contrDatLav: Number(contrDatLav.toFixed(2)),
       tfr: Number(tfr.toFixed(2)),
       altro: Number(altro.toFixed(2)),
-      uscite: Number(uscite.toFixed(2)),
+      uscite: Number(Math.abs(uscite).toFixed(2)),
       spese: Number(spese.toFixed(2)),
       investedAmount: Number(Math.abs(investedAmount).toFixed(2)),
       unitValue: Number(unitValue.toFixed(6)),
@@ -680,16 +679,16 @@ function parsePensionOperationsText(rawText) {
     };
   }
 
-  // Verify against any TOTALE rows parsed
+  // Verify against any TOTALE rows parsed (using signed inflows/outflows)
   for (const [comp, tot] of Object.entries(totalsByCompartment)) {
     const matching = comp === 'TOTALE' ? operations : operations.filter(o => o.compartment === comp);
     if (matching.length > 0) {
-      const sumInv = matching.reduce((s, o) => s + o.investedAmount, 0);
-      const sumUnits = matching.reduce((s, o) => s + o.units, 0);
-      if (tot.investedAmount && Math.abs(sumInv - tot.investedAmount) > 0.5) {
+      const sumInv = matching.reduce((s, o) => s + (o.actionType === 'SELL' ? -o.investedAmount : o.investedAmount), 0);
+      const sumUnits = matching.reduce((s, o) => s + (o.actionType === 'SELL' ? -o.units : o.units), 0);
+      if (tot.investedAmount !== null && tot.investedAmount !== undefined && Math.abs(sumInv - tot.investedAmount) > 0.5) {
         warnings.push(`${comp}: somma investito (€ ${sumInv.toFixed(2)}) diversa da TOTALE (€ ${tot.investedAmount.toFixed(2)}).`);
       }
-      if (tot.units && Math.abs(sumUnits - tot.units) > 0.05) {
+      if (tot.units !== null && tot.units !== undefined && Math.abs(sumUnits - tot.units) > 0.05) {
         warnings.push(`${comp}: somma quote (${sumUnits.toFixed(3)}) diversa da TOTALE (${tot.units.toFixed(3)}).`);
       }
     }
@@ -913,8 +912,19 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       const opsForYear = byOpsYear.get(yr);
 
       if (opsForYear && opsForYear.length > 0) {
+        // Sort by valuation date ascending, and execute SELL before BUY on the same date (e.g. SO -> SIA+ switch)
+        const orderedOps = [...opsForYear].sort((a, b) => {
+          const da = a.valDate || a.opDate || '';
+          const db = b.valDate || b.opDate || '';
+          if (da !== db) return da.localeCompare(db);
+          const sa = a.actionType === 'SELL' ? 0 : 1;
+          const sb = b.actionType === 'SELL' ? 0 : 1;
+          if (sa !== sb) return sa - sb;
+          return (a.id || 0) - (b.id || 0);
+        });
+
         // Year has detailed monthly/periodic operations -> replay exact operations on valuation dates
-        for (const op of opsForYear) {
+        for (const op of orderedOps) {
           const txDate = op.valDate || op.opDate;
           const uv = Number(op.unitValue) || 0;
           const qty = Number(op.units) || 0;
@@ -923,44 +933,109 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
           if (uv > 0) lastUnitValueByTicker[op.ticker] = uv;
 
           if (op.actionType === 'SELL') {
-            const grossProceeds = inv > 0 ? inv : Number((qty * uv).toFixed(2));
-            const netProceeds = Math.max(0, Number((grossProceeds - spese).toFixed(2)));
+            const curQty = Number(currentUnitsByTicker[op.ticker] || 0);
+            // Clamp tiny statement rounding residual dust (<= 0.02 units) when exiting a compartment completely
+            let sellQty = qty;
+            if (curQty > 0 && (Math.abs(curQty - qty) <= 0.02 || qty > curQty)) {
+              sellQty = Number(curQty.toFixed(6));
+            }
+            const grossProceeds = inv > 0 ? inv : Number((sellQty * uv).toFixed(2));
+            const outCommission = Math.max(0, spese);
+            const netProceeds = Math.max(0, Number((grossProceeds - outCommission).toFixed(2)));
             insertTxStmt.run(
               portfolioId,
               'SELL',
               op.ticker,
               txDate,
-              Number(qty.toFixed(6)),
+              Number(sellQty.toFixed(6)),
               Number(uv.toFixed(6)),
-              spese,
+              outCommission,
               netProceeds,
               `[FP_OP_${yr}] ${op.opType} ${op.compartment} (Ope ${op.opDate})`
             );
             simCash += netProceeds;
-            currentUnitsByTicker[op.ticker] = Math.max(0, (currentUnitsByTicker[op.ticker] || 0) - qty);
+            currentUnitsByTicker[op.ticker] = Math.max(0, Number((curQty - sellQty).toFixed(6)));
           } else {
-            const grossInflow = (Number(op.contrLav) || 0) + (Number(op.contrDatLav) || 0) + (Number(op.tfr) || 0) + (Number(op.altro) || 0);
-            const totalBuyCost = Number(((inv > 0 ? inv : qty * uv) + spese).toFixed(2));
+            const contrLav = Number(op.contrLav) || 0;
+            const contrDatLav = Number(op.contrDatLav) || 0;
+            const tfr = Number(op.tfr) || 0;
+            const altro = Number(op.altro) || 0;
+            const grossInflow = contrLav + contrDatLav + tfr + altro;
+            const investedGross = inv > 0 ? inv : Number((qty * uv).toFixed(2));
+            const posCommission = Math.max(0, spese);
+            const totalBuyCost = Number((investedGross + posCommission).toFixed(2));
 
-            if (grossInflow > 0) {
-              const depositAmt = totalBuyCost;
-              const breakdownParts = [];
-              if (op.contrLav > 0) breakdownParts.push(`Lav ${op.contrLav}`);
-              if (op.contrDatLav > 0) breakdownParts.push(`Dat ${op.contrDatLav}`);
-              if (op.tfr > 0) breakdownParts.push(`TFR ${op.tfr}`);
-              if (op.altro > 0) breakdownParts.push(`Altro ${op.altro}`);
+            // Negative spese (e.g. RSDA administrative surplus distribution) rebates/credits units without user cash deposit
+            const isFeeRebateCredit = spese < 0 && grossInflow === 0;
+            const isSwitchInOp = /^(?:SIA\+?|SI|SWI|SC|SWITCH)/i.test(String(op.opType || '').trim())
+              || (altro > 0 && contrLav === 0 && contrDatLav === 0 && tfr === 0 && simCash >= Math.max(1, totalBuyCost - 1.0));
+
+            if (isFeeRebateCredit) {
+              const creditAmt = totalBuyCost;
               insertTxStmt.run(
                 portfolioId,
-                'DEPOSIT',
-                null,
+                'INTEREST',
+                op.ticker,
                 txDate,
                 0,
                 0,
                 0,
-                depositAmt,
-                `[FP_OP_${yr}] Vers. ${op.opType} ${op.compartment}${breakdownParts.length ? ' (' + breakdownParts.join(', ') + ')' : ''}`
+                creditAmt,
+                `[FP_OP_${yr}] Avanzo/Rimborso ${op.opType} ${op.compartment} (Ope ${op.opDate})`
               );
-              simCash += depositAmt;
+              simCash += creditAmt;
+            } else if (grossInflow > 0 && !isSwitchInOp) {
+              if (spese < 0) {
+                const rebateAmt = Number(Math.abs(spese).toFixed(2));
+                const depositAmt = Math.max(0, Number((totalBuyCost - rebateAmt).toFixed(2)));
+                if (depositAmt > 0) {
+                  insertTxStmt.run(
+                    portfolioId,
+                    'DEPOSIT',
+                    null,
+                    txDate,
+                    0,
+                    0,
+                    0,
+                    depositAmt,
+                    `[FP_OP_${yr}] Vers. ${op.opType} ${op.compartment}`
+                  );
+                  simCash += depositAmt;
+                }
+                if (rebateAmt > 0) {
+                  insertTxStmt.run(
+                    portfolioId,
+                    'INTEREST',
+                    op.ticker,
+                    txDate,
+                    0,
+                    0,
+                    0,
+                    rebateAmt,
+                    `[FP_OP_${yr}] Rimborso spese ${op.opType} ${op.compartment}`
+                  );
+                  simCash += rebateAmt;
+                }
+              } else {
+                const depositAmt = totalBuyCost;
+                const breakdownParts = [];
+                if (contrLav > 0) breakdownParts.push(`Lav ${contrLav}`);
+                if (contrDatLav > 0) breakdownParts.push(`Dat ${contrDatLav}`);
+                if (tfr > 0) breakdownParts.push(`TFR ${tfr}`);
+                if (altro > 0) breakdownParts.push(`Altro ${altro}`);
+                insertTxStmt.run(
+                  portfolioId,
+                  'DEPOSIT',
+                  null,
+                  txDate,
+                  0,
+                  0,
+                  0,
+                  depositAmt,
+                  `[FP_OP_${yr}] Vers. ${op.opType} ${op.compartment}${breakdownParts.length ? ' (' + breakdownParts.join(', ') + ')' : ''}`
+                );
+                simCash += depositAmt;
+              }
             } else if (simCash < totalBuyCost - 0.009) {
               const shortfall = Number((totalBuyCost - simCash).toFixed(2));
               insertTxStmt.run(
@@ -984,7 +1059,7 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
               txDate,
               Number(qty.toFixed(6)),
               Number(uv.toFixed(6)),
-              spese,
+              posCommission,
               totalBuyCost,
               `[FP_OP_${yr}] ${op.opType} ${op.compartment} (Ope ${op.opDate})`
             );
@@ -1225,7 +1300,9 @@ function upsertAndSyncPensionOperations({ dbInstance, portfolioId, operations = 
     let investedAmount = (raw.investedAmount !== undefined && raw.investedAmount !== null && isFinite(Number(raw.investedAmount)))
       ? Number(raw.investedAmount)
       : Number((units * unitValue).toFixed(2));
-    const actionType = String(raw.actionType || classifyOperationAction(opType, uscite, investedAmount)).toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+    const actionType = (String(raw.actionType || '').toUpperCase() === 'SELL' || classifyOperationAction(opType, uscite, investedAmount, units) === 'SELL')
+      ? 'SELL'
+      : 'BUY';
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(opDate) || !/^\d{4}-\d{2}-\d{2}$/.test(valDate)) {
       throw new Error(`Data operazione/valuta non valida per ${compartment}.`);
@@ -1236,7 +1313,7 @@ function upsertAndSyncPensionOperations({ dbInstance, portfolioId, operations = 
     if (!compartment) {
       throw new Error(`Comparto mancante nell'operazione del ${opDate}.`);
     }
-    if (!isFinite(units) || units <= 0) {
+    if (!isFinite(units) || units === 0) {
       throw new Error(`Numero quote non valido per ${compartment} del ${opDate}.`);
     }
     if (!isFinite(unitValue) || unitValue <= 0) {
@@ -1255,7 +1332,7 @@ function upsertAndSyncPensionOperations({ dbInstance, portfolioId, operations = 
       tfr: Number(tfr.toFixed(2)),
       altro: Number(altro.toFixed(2)),
       uscite: Number(Math.abs(uscite).toFixed(2)),
-      spese: Number(Math.max(0, spese).toFixed(2)),
+      spese: Number(spese.toFixed(2)),
       investedAmount: Number(Math.abs(investedAmount).toFixed(2)),
       unitValue: Number(unitValue.toFixed(6)),
       units: Number(Math.abs(units).toFixed(6)),

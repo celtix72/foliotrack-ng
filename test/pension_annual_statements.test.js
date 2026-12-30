@@ -493,6 +493,128 @@ describe('Pension Fund Annual Statements (Prospetti Annuali Fondo Pensione)', ()
     assert.equal(delInitData.initialPositions.length, 0);
   });
 
+  test('Compartment switch (SO -> SIA+), RSDA administrative surplus rebate, and one-off CU reconcile cleanly to 0 cash and exact netDeposits', async () => {
+    const EXAMPLE_OPS_2025_SWITCH_TEXT = `▪ Dettaglio delle operazioni effettuate nell’anno
+Tipo
+Ope* Data Ope Comparto** Entrate Uscite
+Spese
+dirett.
+a carico
+Ammon.
+investito/
+disinvestito
+Data val.
+quota
+Val.
+quota
+N. quota
+
+Contr.
+lav.
+Contr.
+dat. lav. TFR Altro
+
+CT 16/01/25 DINAMICO 139,47 48,81 38,35 0,00 0,00 20,00 206,63 31/01 26,214 7,882
+CT 16/01/25 DINAMICO 111,88 39,16 30,77 0,00 0,00 0,00 181,81 31/01 26,214 6,936
+CT 16/01/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 31/01 26,214 7,589
+CT 16/04/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 30/04 26,642 7,468
+CT 16/04/25 DINAMICO 126,77 44,37 34,86 0,00 0,00 0,00 206,00 30/04 26,642 7,732
+CT 16/04/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 30/04 26,642 7,468
+RSDA 30/06/25 DINAMICO 0,00 0,00 0,00 0,00 0,00 -14,53 14,53 30/06 27,582 0,527
+CT 16/07/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 31/07 27,948 7,119
+CT 16/07/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 31/07 27,948 7,119
+CT 16/07/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 31/07 27,948 7,119
+CT 16/10/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 31/10 29,272 6,797
+CT 16/10/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 31/10 29,272 6,797
+CT 16/10/25 DINAMICO 122,43 42,85 33,67 0,00 0,00 0,00 198,95 31/10 29,272 6,797
+SO 28/11/25 DINAMICO 0,00 0,00 0,00 0,00 -49.620,54 0,00 -49.620,54 28/11 29,329 -1.691,859
+SIA+ 28/11/25 PRUDENTE 0,00 0,00 0,00 49.620,54 0,00 0,00 49.620,54 28/11 24,629 2.014,720
+CU 15/12/25 PRUDENTE 3.300,00 0,00 0,00 0,00 0,00 0,00 3.300,00 31/12 24,629 133,988
+TOTALE DINAMICO 1.479,99 517,99 407,01 0,00 -49.620,54 5,47 -47.221,02 -1.604,512
+TOTALE PRUDENTE 3.300,00 0,00 0,00 49.620,54 0,00 0,00 52.920,54 2.148,708
+TOTALE 4.779,99 517,99 407,01 49.620,54 -49.620,54 5,47 5.699,52`;
+
+    // 1. Parse text & verify signed compartment + grand TOTALE rows without warnings
+    const parsed = parsePensionOperationsText(EXAMPLE_OPS_2025_SWITCH_TEXT);
+    assert.equal(parsed.success, true);
+    assert.equal(parsed.operations.length, 16);
+    assert.equal(parsed.warnings.length, 0, `Unexpected warnings: ${parsed.warnings.join('; ')}`);
+    assert.equal(parsed.totalsByCompartment.DINAMICO.investedAmount, -47221.02);
+    assert.equal(parsed.totalsByCompartment.DINAMICO.units, -1604.512);
+    assert.equal(parsed.totalsByCompartment.PRUDENTE.investedAmount, 52920.54);
+    assert.equal(parsed.totalsByCompartment.PRUDENTE.units, 2148.708);
+    assert.equal(parsed.totalsByCompartment.TOTALE.investedAmount, 5699.52);
+    assert.equal(parsed.totalsByCompartment.TOTALE.units, null);
+
+    const rsdaOp = parsed.operations.find(o => o.opType === 'RSDA');
+    assert.ok(rsdaOp);
+    assert.equal(rsdaOp.spese, -14.53);
+    assert.equal(rsdaOp.investedAmount, 14.53);
+    assert.equal(rsdaOp.actionType, 'BUY');
+
+    const soOp = parsed.operations.find(o => o.opType === 'SO');
+    assert.ok(soOp);
+    assert.equal(soOp.actionType, 'SELL');
+    assert.equal(soOp.units, 1691.859);
+    assert.equal(soOp.uscite, 49620.54);
+
+    const siaOp = parsed.operations.find(o => o.opType === 'SIA+');
+    assert.ok(siaOp);
+    assert.equal(siaOp.actionType, 'BUY');
+    assert.equal(siaOp.compartment, 'PRUDENTE');
+    assert.equal(siaOp.altro, 49620.54);
+    assert.equal(siaOp.units, 2014.72);
+
+    // 2. Stack 2024 DINAMICO baseline + 2025 switch statement in a live portfolio
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Cometa Switch Comparto',
+        type: 'Pensione',
+        currency: 'EUR',
+        initialCash: 0,
+        taxRate: 15
+      })
+    });
+    const pId = (await pRes.json()).portfolio.id;
+
+    // 2024 closing DINAMICO position: 1.604,512 units @ 25,843 = 41.465,41 EUR
+    const ann2024Res = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-annual`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        entries: [{ year: 2024, compartment: 'DINAMICO', quotaPct: 100, units: 1604.512, unitValue: 25.843, positionValue: 41465.41 }],
+        replaceYears: [2024]
+      })
+    });
+    assert.equal(ann2024Res.status, 200);
+
+    // Save 2025 operations -> SO exits DINAMICO (including 0.003 dust clamp), SIA+ enters PRUDENTE with internal proceeds
+    const opsSaveRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-operations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ operations: parsed.operations, replaceExistingForYears: true })
+    });
+    assert.equal(opsSaveRes.status, 200);
+    const opsSaved = await opsSaveRes.json();
+
+    assert.equal(opsSaved.portfolio.currentCash, 0);
+    assert.equal(opsSaved.portfolio.metrics.holdings.length, 1);
+    assert.equal(opsSaved.portfolio.metrics.holdings[0].name, 'Cometa Switch Comparto - PRUDENTE');
+    assert.equal(opsSaved.portfolio.metrics.holdings[0].quantity, 2148.708);
+    assert.ok(Math.abs(opsSaved.portfolio.totalValue - 52920.54) < 0.05);
+
+    // Real out-of-pocket contributions: 2024 (41465.41) + 2025 CT (2404.99) + 2025 CU (3300.00) = 47170.40
+    // Must NOT double-count 49620.54 switch-in or 14.53 RSDA rebate as user deposits!
+    assert.ok(Math.abs(opsSaved.portfolio.investedCapital - 47170.40) < 0.1, `Expected investedCapital ~47170.40, got ${opsSaved.portfolio.investedCapital}`);
+    assert.ok(opsSaved.portfolio.metrics.totalDividends >= 14.52);
+
+    const closedDinamico = (opsSaved.portfolio.metrics.closedPositions || []).find(c => c.name === 'Cometa Switch Comparto - DINAMICO');
+    assert.ok(closedDinamico, 'DINAMICO should appear as closed position after SO switch out');
+    assert.equal(closedDinamico.isTotal, true);
+  });
+
   test('Frontend pension_annual_modal.js and portfolio detail views integrate cleanly', () => {
     const modalJs = fs.readFileSync(path.join(__dirname, '../public/pension_annual_modal.js'), 'utf8');
     const detailDesktop = fs.readFileSync(path.join(__dirname, '../private_views/portfolio_detail.html'), 'utf8');

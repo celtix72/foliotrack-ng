@@ -426,9 +426,9 @@
     }
     const inflows = draftOperations.reduce((s, o) => s + (Number(o.contrLav) || 0) + (Number(o.contrDatLav) || 0) + (Number(o.tfr) || 0) + (Number(o.altro) || 0), 0);
     const spese = draftOperations.reduce((s, o) => s + (Number(o.spese) || 0), 0);
-    const inv = draftOperations.reduce((s, o) => s + (Number(o.investedAmount) || 0), 0);
+    const inv = draftOperations.reduce((s, o) => s + ((o.actionType === 'SELL' ? -1 : 1) * (Number(o.investedAmount) || 0)), 0);
     const units = draftOperations.reduce((s, o) => s + ((o.actionType === 'SELL' ? -1 : 1) * (Number(o.units) || 0)), 0);
-    hintEl.textContent = `Entrate: ${fmtEur(inflows)} • Spese: ${fmtEur(spese)} • Investito: ${fmtEur(inv)} • Quote: ${units.toLocaleString('it-IT', { maximumFractionDigits: 3 })}`;
+    hintEl.textContent = `Entrate: ${fmtEur(inflows)} • Spese: ${fmtEur(spese)} • Saldo Inv.: ${fmtEur(inv)} • Quote: ${units.toLocaleString('it-IT', { maximumFractionDigits: 3 })}`;
   }
 
   function renderOpsDraftTable() {
@@ -450,9 +450,15 @@
       return;
     }
 
-    tbody.innerHTML = draftOperations.map((op, idx) => `
-      <tr class="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]">
-        <td class="px-1.5 py-1"><input type="text" data-ops-field="opType" data-idx="${idx}" value="${escapeHtml(op.opType)}" class="w-12 px-1.5 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 uppercase" /></td>
+    tbody.innerHTML = draftOperations.map((op, idx) => {
+      const isSell = op.actionType === 'SELL';
+      const isSwitchIn = /^(?:SIA\+?|SI|SWI|SC|SWITCH)/i.test(String(op.opType || ''));
+      const rowCls = isSell
+        ? 'bg-rose-50/50 dark:bg-rose-950/10 hover:bg-rose-50 dark:hover:bg-rose-950/20'
+        : (isSwitchIn ? 'bg-blue-50/50 dark:bg-blue-950/10 hover:bg-blue-50 dark:hover:bg-blue-950/20' : 'hover:bg-gray-50/70 dark:hover:bg-white/[0.02]');
+      return `
+      <tr class="${rowCls}">
+        <td class="px-1.5 py-1"><input type="text" data-ops-field="opType" data-idx="${idx}" value="${escapeHtml(op.opType)}" title="${isSell ? 'Disinvestimento / Switch Out' : (isSwitchIn ? 'Switch In' : 'Versamento / Acquisto')}" class="w-14 px-1.5 py-1 rounded border ${isSell ? 'border-rose-300 text-rose-700 dark:text-rose-300' : (isSwitchIn ? 'border-blue-300 text-blue-700 dark:text-blue-300' : 'border-gray-200 dark:border-white/10')} bg-white dark:bg-white/5 uppercase font-semibold" /></td>
         <td class="px-1.5 py-1"><input type="date" data-ops-field="opDate" data-idx="${idx}" value="${escapeHtml(op.opDate)}" class="px-1.5 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5" /></td>
         <td class="px-1.5 py-1"><input type="date" data-ops-field="valDate" data-idx="${idx}" value="${escapeHtml(op.valDate)}" class="px-1.5 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5" /></td>
         <td class="px-1.5 py-1"><input type="text" data-ops-field="compartment" data-idx="${idx}" value="${escapeHtml(op.compartment)}" class="w-24 px-1.5 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 uppercase" /></td>
@@ -460,14 +466,14 @@
         <td class="px-1 py-1"><input type="number" step="0.01" data-ops-field="contrDatLav" data-idx="${idx}" value="${escapeHtml(op.contrDatLav)}" class="w-16 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right" /></td>
         <td class="px-1 py-1"><input type="number" step="0.01" data-ops-field="tfr" data-idx="${idx}" value="${escapeHtml(op.tfr)}" class="w-16 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right" /></td>
         <td class="px-1 py-1"><input type="number" step="0.01" data-ops-field="altro" data-idx="${idx}" value="${escapeHtml(op.altro)}" class="w-14 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right" /></td>
-        <td class="px-1 py-1"><input type="number" step="0.01" data-ops-field="uscite" data-idx="${idx}" value="${escapeHtml(op.uscite)}" class="w-14 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right" /></td>
+        <td class="px-1 py-1"><input type="number" step="0.01" data-ops-field="uscite" data-idx="${idx}" value="${escapeHtml(op.uscite)}" class="w-14 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right ${isSell ? 'text-rose-600 font-semibold' : ''}" /></td>
         <td class="px-1 py-1"><input type="number" step="0.01" data-ops-field="spese" data-idx="${idx}" value="${escapeHtml(op.spese)}" class="w-14 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right" /></td>
-        <td class="px-1 py-1"><input type="number" step="0.01" data-ops-field="investedAmount" data-idx="${idx}" value="${escapeHtml(op.investedAmount)}" class="w-20 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right font-bold" /></td>
+        <td class="px-1 py-1"><input type="number" step="0.01" data-ops-field="investedAmount" data-idx="${idx}" value="${escapeHtml(op.investedAmount)}" class="w-20 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right font-bold ${isSell ? 'text-rose-600' : ''}" /></td>
         <td class="px-1 py-1"><input type="number" step="0.0001" data-ops-field="unitValue" data-idx="${idx}" value="${escapeHtml(op.unitValue)}" class="w-20 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right" /></td>
-        <td class="px-1 py-1"><input type="number" step="0.0001" data-ops-field="units" data-idx="${idx}" value="${escapeHtml(op.units)}" class="w-20 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right font-semibold" /></td>
+        <td class="px-1 py-1"><input type="number" step="0.0001" data-ops-field="units" data-idx="${idx}" value="${escapeHtml(op.units)}" class="w-20 px-1 py-1 rounded border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-right font-semibold ${isSell ? 'text-rose-600' : ''}" /></td>
         <td class="px-1 py-1 text-center"><button type="button" data-ops-remove="${idx}" class="p-1 text-rose-500 hover:bg-rose-500/10 rounded">✕</button></td>
-      </tr>
-    `).join('');
+      </tr>`;
+    }).join('');
   }
 
   function renderSavedOpsSummary() {
@@ -959,6 +965,11 @@
       const val = e.target.value;
       if (field === 'opType' || field === 'compartment') {
         op[field] = String(val || '').toUpperCase();
+        if (field === 'opType') {
+          op.actionType = (Number(op.uscite) !== 0 || Number(op.investedAmount) < 0 || Number(op.units) < 0 || ['SU', 'SO', 'SWU', 'SWO', 'LIQ', 'ANT', 'USC'].includes(op.opType.trim()))
+            ? 'SELL'
+            : 'BUY';
+        }
       } else if (field === 'opDate' || field === 'valDate') {
         op[field] = val;
         if (field === 'valDate' && val.length >= 4) {
@@ -968,11 +979,13 @@
       } else {
         op[field] = isFinite(Number(val)) ? Number(val) : 0;
         if (field === 'units' || field === 'unitValue') {
-          op.investedAmount = Number(((Number(op.units) || 0) * (Number(op.unitValue) || 0)).toFixed(2));
+          op.investedAmount = Number((Math.abs(Number(op.units) || 0) * (Number(op.unitValue) || 0)).toFixed(2));
           const invInp = document.querySelector(`input[data-ops-field="investedAmount"][data-idx="${idx}"]`);
           if (invInp) invInp.value = op.investedAmount;
         }
-        op.actionType = Number(op.uscite) > 0 ? 'SELL' : 'BUY';
+        op.actionType = (Number(op.uscite) !== 0 || Number(op.investedAmount) < 0 || Number(op.units) < 0 || ['SU', 'SO', 'SWU', 'SWO', 'LIQ', 'ANT', 'USC'].includes(String(op.opType || '').trim()))
+          ? 'SELL'
+          : 'BUY';
       }
       updateOpsTotalsHint();
     });
