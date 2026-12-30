@@ -10,10 +10,13 @@ const {
   parsePensionOperationsText,
   getPensionAnnualSnapshots,
   getPensionOperations,
+  getPensionInitialPositions,
   upsertAndSyncPensionAnnualSnapshots,
   deletePensionAnnualYear,
   upsertAndSyncPensionOperations,
-  deletePensionOperationsYear
+  deletePensionOperationsYear,
+  upsertAndSyncPensionInitialPositions,
+  deletePensionInitialPosition
 } = require('../utils/pensionStatement');
 
 const router = express.Router();
@@ -799,6 +802,7 @@ router.delete('/:id', (req, res) => {
     db.prepare('DELETE FROM portfolio_losses WHERE portfolioId = ?').run(portfolioId);
     db.prepare('DELETE FROM pension_annual_snapshots WHERE portfolio_id = ?').run(portfolioId);
     db.prepare('DELETE FROM pension_operations WHERE portfolio_id = ?').run(portfolioId);
+    db.prepare('DELETE FROM pension_initial_positions WHERE portfolio_id = ?').run(portfolioId);
     db.prepare('DELETE FROM portfolio_users WHERE portfolio_id = ?').run(portfolioId);
     const result = db.prepare('DELETE FROM portfolios WHERE id = ?').run(portfolioId);
     return result.changes > 0;
@@ -863,10 +867,12 @@ function summarizePensionOperationsByYear(operations = []) {
   return Object.values(byYear).sort((a, b) => a.year - b.year);
 }
 
-function rebuildPensionPortfolioAndHistory(portfolioId, snapshots = [], operations = []) {
+function rebuildPensionPortfolioAndHistory(portfolioId, snapshots = [], operations = [], initialPositions = null) {
   const updatedPortfolio = recalculatePortfolio(portfolioId);
   try {
+    const initList = initialPositions !== null ? initialPositions : getPensionInitialPositions(db, portfolioId);
     const years = [
+      ...initList.map(i => parseInt(String(i.positionDate || '').slice(0, 4), 10)),
       ...snapshots.map(s => Number(s.year)),
       ...operations.map(o => Number(o.year))
     ].filter(y => Number.isInteger(y) && y >= 1990);
@@ -885,7 +891,7 @@ function rebuildPensionPortfolioAndHistory(portfolioId, snapshots = [], operatio
 
 /**
  * GET /api/portfolios/:id/pension-annual
- * Lists all saved annual snapshots and detailed periodic operations for a pension fund portfolio.
+ * Lists all saved initial positions, annual snapshots, and detailed periodic operations.
  */
 router.get('/:id/pension-annual', (req, res) => {
   const portfolioId = parseInt(req.params.id, 10);
@@ -900,11 +906,13 @@ router.get('/:id/pension-annual', (req, res) => {
   if (!portfolio) {
     return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
   }
+  const initialPositions = getPensionInitialPositions(db, portfolioId);
   const snapshots = getPensionAnnualSnapshots(db, portfolioId);
   const operations = getPensionOperations(db, portfolioId);
   return res.json({
     success: true,
     portfolio,
+    initialPositions,
     snapshots,
     yearsSummary: summarizePensionSnapshotsByYear(snapshots),
     operations,
@@ -925,7 +933,9 @@ router.post('/:id/pension-annual/parse', (req, res) => {
   if (!access.hasAccess) {
     return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio.' });
   }
-  const parsed = parsePensionAnnualText(req.body?.rawText || '');
+  const parsed = parsePensionAnnualText(req.body?.rawText || '', {
+    fallbackYears: req.body?.fallbackYears
+  });
   if (!parsed.success) {
     return res.status(400).json(parsed);
   }
@@ -956,7 +966,7 @@ router.post('/:id/pension-annual', (req, res) => {
   try {
     let entries = Array.isArray(req.body?.entries) ? req.body.entries : null;
     if ((!entries || entries.length === 0) && req.body?.rawText) {
-      const parsed = parsePensionAnnualText(req.body.rawText);
+      const parsed = parsePensionAnnualText(req.body.rawText, { fallbackYears: req.body?.fallbackYears });
       if (!parsed.success) {
         return res.status(400).json({ success: false, error: parsed.error || 'Impossibile interpretare il prospetto.' });
       }
@@ -1127,6 +1137,142 @@ router.delete('/:id/pension-operations/:year', (req, res) => {
       operationsSummary: summarizePensionOperationsByYear(savedOps),
       snapshots,
       yearsSummary: summarizePensionSnapshotsByYear(snapshots),
+      portfolio: updatedPortfolio
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /api/portfolios/:id/pension-initial/parse
+ * Parses pasted prior-period table without headers/years into cumulative initial positions.
+ */
+router.post('/:id/pension-initial/parse', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.hasAccess) {
+    return res.status(403).json({ success: false, error: 'Accesso negato al portafoglio.' });
+  }
+
+  const rawText = req.body?.rawText || '';
+  const defaultDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.body?.positionDate || '').trim())
+    ? String(req.body.positionDate).trim()
+    : `${new Date().getFullYear() - 1}-12-31`;
+  const defaultYear = parseInt(defaultDate.slice(0, 4), 10);
+  const parsed = parsePensionAnnualText(rawText, {
+    fallbackYears: req.body?.fallbackYears || [defaultYear - 1, defaultYear]
+  });
+  if (!parsed.success) {
+    return res.status(400).json(parsed);
+  }
+
+  // Extract either all parsed years (when multi-year history is desired) or the target column (default: last column as closing prior balance)
+  const targetYear = parsed.years[parsed.years.length - 1];
+  const initialPositions = parsed.entries
+    .filter(e => e.year === targetYear)
+    .map(e => ({
+      positionDate: req.body?.positionDate ? defaultDate : `${targetYear}-12-31`,
+      compartment: e.compartment,
+      units: e.units,
+      unitValue: e.unitValue,
+      positionValue: e.positionValue,
+      costBasis: null
+    }));
+
+  return res.json({
+    success: true,
+    parsed: {
+      ...parsed,
+      selectedYear: targetYear,
+      initialPositions
+    }
+  });
+});
+
+/**
+ * POST /api/portfolios/:id/pension-initial
+ * Saves cumulative initial position(s) for prior periods without detailed breakdown and rebuilds portfolio & history.
+ */
+router.post('/:id/pension-initial', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.isOwner && access.role !== 'editor') {
+    return res.status(403).json({ success: false, error: 'Permessi insufficienti per modificare i dati del portafoglio.' });
+  }
+  const portfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!portfolio) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+  if (portfolio.is_archived) {
+    return res.status(400).json({ success: false, error: 'Portafoglio archiviato.' });
+  }
+
+  try {
+    const positions = Array.isArray(req.body?.positions) ? req.body.positions : [];
+    const initialPositions = upsertAndSyncPensionInitialPositions({
+      dbInstance: db,
+      portfolioId,
+      positions,
+      replaceAll: req.body?.replaceAll !== false
+    });
+    const snapshots = getPensionAnnualSnapshots(db, portfolioId);
+    const operations = getPensionOperations(db, portfolioId);
+    const updatedPortfolio = rebuildPensionPortfolioAndHistory(portfolioId, snapshots, operations, initialPositions);
+
+    return res.json({
+      success: true,
+      message: `Posizione iniziale cumulata salvata (${initialPositions.length} comparti) e portafoglio sincronizzato.`,
+      initialPositions,
+      snapshots,
+      yearsSummary: summarizePensionSnapshotsByYear(snapshots),
+      operations,
+      operationsSummary: summarizePensionOperationsByYear(operations),
+      portfolio: updatedPortfolio
+    });
+  } catch (err) {
+    return res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * DELETE /api/portfolios/:id/pension-initial/:posId
+ * Deletes initial position record (or 'all') and rebuilds portfolio & history.
+ */
+router.delete('/:id/pension-initial/:posId', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.isOwner && access.role !== 'editor') {
+    return res.status(403).json({ success: false, error: 'Permessi insufficienti per modificare i dati del portafoglio.' });
+  }
+  const portfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!portfolio) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+
+  try {
+    const initialPositions = deletePensionInitialPosition(db, portfolioId, req.params.posId);
+    const snapshots = getPensionAnnualSnapshots(db, portfolioId);
+    const operations = getPensionOperations(db, portfolioId);
+    const updatedPortfolio = rebuildPensionPortfolioAndHistory(portfolioId, snapshots, operations, initialPositions);
+
+    return res.json({
+      success: true,
+      message: 'Posizione iniziale rimossa e portafoglio ricalcolato.',
+      initialPositions,
+      snapshots,
+      yearsSummary: summarizePensionSnapshotsByYear(snapshots),
+      operations,
+      operationsSummary: summarizePensionOperationsByYear(operations),
       portfolio: updatedPortfolio
     });
   } catch (err) {

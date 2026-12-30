@@ -81,7 +81,7 @@ function extractYearsFromText(rawText) {
   return years;
 }
 
-const HEADER_LINE_RE = /^(?:\(valori\s+in\s+euro\)|posizione\s+individuale|comparto|quota|%|n\.|quote|valore|posizione|individuale|a\s+fine)$/i;
+const HEADER_LINE_RE = /^(?:\(valori\s+in\s+euro\)|posizione\s+individuale|comparto(?:\s+quota)?|quota|%|n\.|quote|valore|posizione|individuale|a\s+fine)$/i;
 
 /**
  * Splits multi-line PDF paste into logical row strings anchored by compartment labels
@@ -98,8 +98,9 @@ function preprocessStatementLines(rawText) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const isPercentRow = /\d+(?:[.,]\d+)?%/.test(line);
+    const isMultiNumRow = /^[A-Za-zÀ-ÿ].*\d+(?:[.,]\d+)?\s+\d+(?:[.,]\d+)?/.test(line) && !/posizione\s+individuale/i.test(line);
     const isTotalRow = /^TOTALE\b/i.test(line);
-    if (isPercentRow || isTotalRow) {
+    if (isPercentRow || isMultiNumRow || isTotalRow) {
       startIdx = i;
       break;
     }
@@ -136,7 +137,8 @@ function preprocessStatementLines(rawText) {
 
 /**
  * Parses numeric tokens after a compartment label into blocks of
- * [quotaPct, units, unitValue, positionValue] (or partial 3-number blocks without quotaPct).
+ * [quotaPct, units, unitValue, positionValue] (supporting both "100,00%" and "100,00" without %),
+ * or 3-number blocks [units, unitValue, positionValue] when percentage is omitted.
  */
 function parseCompartmentBlocks(tokens) {
   const blocks = [];
@@ -155,7 +157,6 @@ function parseCompartmentBlocks(tokens) {
         i += 4;
         continue;
       }
-      // Fallback: 2-field total style (pct, value)
       if (pct !== null && units !== null && tokens[i + 2] === undefined) {
         blocks.push({ quotaPct: pct, units: null, unitValue: null, positionValue: units });
         i += 2;
@@ -163,10 +164,23 @@ function parseCompartmentBlocks(tokens) {
       }
     }
 
-    // Case B: 3 numeric tokens without % (units, unitValue, positionValue)
     const n0 = parseItalianOrDecimalNumber(tokens[i]);
     const n1 = parseItalianOrDecimalNumber(tokens[i + 1]);
     const n2 = parseItalianOrDecimalNumber(tokens[i + 2]);
+    const n3 = parseItalianOrDecimalNumber(tokens[i + 3]);
+
+    // Case B: 4-number block without % (quotaPct <= 100.01, units, unitValue, positionValue where units * unitValue ≈ positionValue)
+    if (n0 !== null && n1 !== null && n2 !== null && n3 !== null && n0 >= 0 && n0 <= 100.01 && n1 > 0 && n2 > 0 && n3 > 0) {
+      const expectedPos = n1 * n2;
+      const tol = Math.max(1.0, expectedPos * 0.02);
+      if (Math.abs(expectedPos - n3) <= tol) {
+        blocks.push({ quotaPct: n0, units: n1, unitValue: n2, positionValue: n3 });
+        i += 4;
+        continue;
+      }
+    }
+
+    // Case C: 3 numeric tokens without quotaPct (units, unitValue, positionValue)
     if (n0 !== null && n1 !== null && n2 !== null) {
       blocks.push({ quotaPct: 100.0, units: n0, unitValue: n1, positionValue: n2 });
       i += 3;
@@ -180,29 +194,48 @@ function parseCompartmentBlocks(tokens) {
 }
 
 /**
- * Parses TOTALE row tokens into ordered year totals.
+ * Parses TOTALE row tokens into ordered year totals (handles both "100,00% 24.993,04" and "100,00 24.993,04").
  */
 function parseTotalRowValues(tokens) {
-  const totals = [];
-  let i = 0;
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (tok.includes('%')) {
-      const val = parseItalianOrDecimalNumber(tokens[i + 1]);
-      if (val !== null) {
-        totals.push(val);
-        i += 2;
-        continue;
+  const hasExplicitPct = tokens.some(t => String(t).includes('%'));
+  if (hasExplicitPct) {
+    const totals = [];
+    let i = 0;
+    while (i < tokens.length) {
+      const tok = tokens[i];
+      if (tok.includes('%')) {
+        const val = parseItalianOrDecimalNumber(tokens[i + 1]);
+        if (val !== null) {
+          totals.push(val);
+          i += 2;
+          continue;
+        }
+      } else {
+        const val = parseItalianOrDecimalNumber(tok);
+        if (val !== null) totals.push(val);
       }
-    } else {
-      const val = parseItalianOrDecimalNumber(tok);
-      if (val !== null) {
-        totals.push(val);
+      i++;
+    }
+    return totals;
+  }
+
+  const nums = tokens.map(parseItalianOrDecimalNumber).filter(n => n !== null);
+  // Check paired format: [pct1 (<= 100.01), total1, pct2 (<= 100.01), total2, ...]
+  if (nums.length >= 2 && nums.length % 2 === 0) {
+    let allOddArePct = true;
+    for (let k = 0; k < nums.length; k += 2) {
+      if (nums[k] < 0 || nums[k] > 100.01) {
+        allOddArePct = false;
+        break;
       }
     }
-    i++;
+    if (allOddArePct) {
+      const paired = [];
+      for (let k = 1; k < nums.length; k += 2) paired.push(nums[k]);
+      return paired;
+    }
   }
-  return totals;
+  return nums;
 }
 
 /**
@@ -265,25 +298,13 @@ function assignSingleBlockRowsToYears(ambiguousRows, years, yearTotals, alreadyA
 }
 
 /**
- * Parses raw copied text from an Italian pension fund annual statement table.
- * Supports single-year or multi-year tables (e.g. 2021 vs 2022, 2024 vs 2025 with switches).
+ * Parses raw copied text from an Italian pension fund annual or initial position statement table.
+ * Supports single-year or multi-year tables (with or without explicit YYYY in header via fallbackYears).
  */
-function parsePensionAnnualText(rawText) {
+function parsePensionAnnualText(rawText, options = {}) {
   const cleanText = String(rawText || '').trim();
   if (!cleanText) {
-    return { success: false, error: 'Incolla i dati del prospetto annuale del fondo pensione.', years: [], entries: [], totalsByYear: {}, warnings: [] };
-  }
-
-  const years = extractYearsFromText(cleanText);
-  if (years.length === 0) {
-    return {
-      success: false,
-      error: 'Nessun anno rilevato nell\'intestazione (es. "Posizione individuale a fine 2021" o "2024").',
-      years: [],
-      entries: [],
-      totalsByYear: {},
-      warnings: []
-    };
+    return { success: false, error: 'Incolla i dati del prospetto del fondo pensione.', years: [], entries: [], totalsByYear: {}, warnings: [] };
   }
 
   const logicalRows = preprocessStatementLines(cleanText);
@@ -314,7 +335,35 @@ function parsePensionAnnualText(rawText) {
     return {
       success: false,
       error: 'Nessuna riga comparto valida trovata nel testo incollato.',
-      years,
+      years: [],
+      entries: [],
+      totalsByYear: {},
+      warnings: []
+    };
+  }
+
+  const maxBlocks = Math.max(...parsedCompartments.map(c => c.blocks.length), rawTotalValues.length, 1);
+
+  let years = extractYearsFromText(cleanText);
+  if (years.length === 0 && options && options.fallbackYears) {
+    const rawFb = Array.isArray(options.fallbackYears)
+      ? options.fallbackYears
+      : String(options.fallbackYears).split(/[\s,;]+/).filter(Boolean);
+    const parsedFb = rawFb
+      .map(y => parseInt(y, 10))
+      .filter(y => Number.isInteger(y) && y >= 1990 && y <= 2100);
+    if (parsedFb.length > 0) {
+      years = parsedFb.slice(0, maxBlocks);
+    }
+  }
+
+  if (years.length === 0) {
+    return {
+      success: false,
+      needsYears: true,
+      detectedColumnsCount: maxBlocks,
+      error: `Tabella riconosciuta (${maxBlocks} ${maxBlocks === 1 ? 'colonna' : 'colonne'}), ma gli anni mancano dall'intestazione: specifica ${maxBlocks === 1 ? "l'anno" : 'gli anni'} di riferimento (es. ${maxBlocks === 2 ? '2019, 2020' : '2020'}).`,
+      years: [],
       entries: [],
       totalsByYear: {},
       warnings: []
@@ -429,6 +478,17 @@ function getPensionOperations(dbInstance, portfolioId) {
     FROM pension_operations
     WHERE portfolio_id = ?
     ORDER BY val_date ASC, op_date ASC, id ASC
+  `).all(portfolioId);
+}
+
+function getPensionInitialPositions(dbInstance, portfolioId) {
+  return dbInstance.prepare(`
+    SELECT id, portfolio_id as portfolioId, position_date as positionDate,
+           compartment, ticker, units, unit_value as unitValue,
+           position_value as positionValue, cost_basis as costBasis, updated_at as updatedAt
+    FROM pension_initial_positions
+    WHERE portfolio_id = ?
+    ORDER BY position_date ASC, compartment ASC
   `).all(portfolioId);
 }
 
@@ -655,6 +715,7 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
   if (!portfolio) throw new Error('Portafoglio non trovato.');
   const currency = (portfolio.currency || 'EUR').toUpperCase();
 
+  const initialPositions = getPensionInitialPositions(dbInstance, portfolioId);
   const snapshots = getPensionAnnualSnapshots(dbInstance, portfolioId);
   const operations = getPensionOperations(dbInstance, portfolioId);
 
@@ -662,7 +723,7 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
   const existingTxs = dbInstance.prepare(`
     SELECT * FROM transactions
     WHERE portfolioId = ?
-      AND (notes IS NULL OR (notes NOT LIKE '[FP_ANNUAL_%' AND notes NOT LIKE '[FP_OP_%'))
+      AND (notes IS NULL OR (notes NOT LIKE '[FP_INIT_%' AND notes NOT LIKE '[FP_ANNUAL_%' AND notes NOT LIKE '[FP_OP_%'))
     ORDER BY date ASC, id ASC
   `).all(portfolioId);
 
@@ -696,12 +757,12 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
     // 1. Remove previously synthesized pension transactions
     dbInstance.prepare(`
       DELETE FROM transactions
-      WHERE portfolioId = ? AND (notes LIKE '[FP_ANNUAL_%' OR notes LIKE '[FP_OP_%')
+      WHERE portfolioId = ? AND (notes LIKE '[FP_INIT_%' OR notes LIKE '[FP_ANNUAL_%' OR notes LIKE '[FP_OP_%')
     `).run(portfolioId);
 
-    if (snapshots.length === 0 && operations.length === 0) return;
+    if (initialPositions.length === 0 && snapshots.length === 0 && operations.length === 0) return;
 
-    // 2. Determine chronologically latest valuation date & unitValue per ticker across both sources
+    // 2. Determine chronologically latest valuation date & unitValue per ticker across all three sources
     const latestByTicker = {};
     const considerQuote = (ticker, compartment, qDate, unitValue) => {
       const uv = Number(unitValue) || 0;
@@ -712,6 +773,9 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       }
     };
 
+    for (const init of initialPositions) {
+      considerQuote(init.ticker, init.compartment, init.positionDate, init.unitValue);
+    }
     for (const s of snapshots) {
       considerQuote(s.ticker, s.compartment, `${s.year}-12-31`, s.unitValue);
     }
@@ -757,6 +821,10 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       );
     }
 
+    for (const init of initialPositions) {
+      const uv = Number(init.unitValue) || 0;
+      if (uv > 0 && init.positionDate) upsertQuoteStmt.run(init.ticker, init.positionDate, uv);
+    }
     for (const s of snapshots) {
       const uv = Number(s.unitValue) || 0;
       if (uv > 0) upsertQuoteStmt.run(s.ticker, `${s.year}-12-31`, uv);
@@ -765,6 +833,62 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       const uv = Number(o.unitValue) || 0;
       const qDate = o.valDate || o.opDate;
       if (uv > 0 && qDate) upsertQuoteStmt.run(o.ticker, qDate, uv);
+    }
+
+    const insertTxStmt = dbInstance.prepare(`
+      INSERT INTO transactions (
+        portfolioId, type, assetTicker, date, quantity, price,
+        commission, tax, exchangeRate, amount, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 1.0, ?, ?)
+    `);
+
+    const currentUnitsByTicker = { ...manualUnitsByTicker };
+    const lastUnitValueByTicker = {};
+    let simCash = baselineCash;
+
+    // 2b. Apply initial cumulative positions (for all prior periods without detailed breakdown)
+    for (const init of initialPositions) {
+      const qty = Number(init.units) || 0;
+      const uv = Number(init.unitValue) || 0;
+      const posVal = (Number(init.positionValue) || 0) > 0
+        ? Number(init.positionValue)
+        : Number((qty * uv).toFixed(2));
+      if (qty <= 0 || uv <= 0) continue;
+
+      const costTotal = (init.costBasis !== null && init.costBasis !== undefined && isFinite(Number(init.costBasis)) && Number(init.costBasis) > 0)
+        ? Number(Number(init.costBasis).toFixed(2))
+        : Number(posVal.toFixed(2));
+
+      const depositShortfall = Math.max(0, Number((costTotal - simCash).toFixed(2)));
+      if (depositShortfall > 0.009) {
+        insertTxStmt.run(
+          portfolioId,
+          'DEPOSIT',
+          null,
+          init.positionDate,
+          0,
+          0,
+          0,
+          depositShortfall,
+          `[FP_INIT_${init.positionDate}] Capitale iniziale ${init.compartment}`
+        );
+        simCash += depositShortfall;
+      }
+
+      insertTxStmt.run(
+        portfolioId,
+        'BUY',
+        init.ticker,
+        init.positionDate,
+        Number(qty.toFixed(6)),
+        Number(uv.toFixed(6)),
+        0,
+        costTotal,
+        `[FP_INIT_${init.positionDate}] Posizione iniziale cumulata ${init.compartment}`
+      );
+      simCash -= costTotal;
+      currentUnitsByTicker[init.ticker] = (currentUnitsByTicker[init.ticker] || 0) + qty;
+      lastUnitValueByTicker[init.ticker] = uv;
     }
 
     // 3. Reconstruct chronological transactions year by year
@@ -784,17 +908,6 @@ function syncPensionAnnualTransactions(dbInstance, portfolioId) {
       ...byAnnualYear.keys(),
       ...byOpsYear.keys()
     ])].sort((a, b) => a - b);
-
-    const insertTxStmt = dbInstance.prepare(`
-      INSERT INTO transactions (
-        portfolioId, type, assetTicker, date, quantity, price,
-        commission, tax, exchangeRate, amount, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 1.0, ?, ?)
-    `);
-
-    const currentUnitsByTicker = { ...manualUnitsByTicker };
-    const lastUnitValueByTicker = {};
-    let simCash = baselineCash;
 
     for (const yr of allYears) {
       const opsForYear = byOpsYear.get(yr);
@@ -1203,6 +1316,96 @@ function deletePensionOperationsYear(dbInstance, portfolioId, year) {
   return getPensionOperations(dbInstance, portfolioId);
 }
 
+function upsertAndSyncPensionInitialPositions({ dbInstance, portfolioId, positions = [], replaceAll = true }) {
+  if (!Array.isArray(positions) || positions.length === 0) {
+    throw new Error('Inserisci almeno una posizione iniziale valida.');
+  }
+
+  const normalized = positions.map(raw => {
+    const positionDate = normalizeItalianDateToIso(raw.positionDate) || String(raw.positionDate || '').trim();
+    const compartment = normalizeCompartmentName(raw.compartment || 'UNICO');
+    const units = Number(raw.units);
+    const unitValue = Number(raw.unitValue);
+    let positionValue = (raw.positionValue !== undefined && raw.positionValue !== null && isFinite(Number(raw.positionValue)))
+      ? Number(raw.positionValue)
+      : Number((units * unitValue).toFixed(2));
+    const hasCostBasis = raw.costBasis !== undefined && raw.costBasis !== null && raw.costBasis !== '' && isFinite(Number(raw.costBasis)) && Number(raw.costBasis) > 0;
+    const costBasis = hasCostBasis ? Number(Number(raw.costBasis).toFixed(2)) : null;
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(positionDate)) {
+      throw new Error(`Data posizione iniziale non valida: "${raw.positionDate}" (atteso YYYY-MM-DD).`);
+    }
+    if (!compartment) {
+      throw new Error('Nome comparto obbligatorio per la posizione iniziale.');
+    }
+    if (!isFinite(units) || units <= 0) {
+      throw new Error(`Numero quote non valido per ${compartment}.`);
+    }
+    if (!isFinite(unitValue) || unitValue <= 0) {
+      throw new Error(`Valore quota non valido per ${compartment}.`);
+    }
+    if (!isFinite(positionValue) || positionValue <= 0) {
+      positionValue = Number((units * unitValue).toFixed(2));
+    }
+
+    return {
+      positionDate,
+      compartment,
+      ticker: buildPensionCompartmentTicker(portfolioId, compartment),
+      units: Number(units.toFixed(6)),
+      unitValue: Number(unitValue.toFixed(6)),
+      positionValue: Number(positionValue.toFixed(2)),
+      costBasis
+    };
+  });
+
+  dbInstance.transaction(() => {
+    if (replaceAll) {
+      dbInstance.prepare('DELETE FROM pension_initial_positions WHERE portfolio_id = ?').run(portfolioId);
+    }
+    const upsertStmt = dbInstance.prepare(`
+      INSERT INTO pension_initial_positions (
+        portfolio_id, position_date, compartment, ticker, units, unit_value, position_value, cost_basis, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(portfolio_id, compartment) DO UPDATE SET
+        position_date = excluded.position_date,
+        ticker = excluded.ticker,
+        units = excluded.units,
+        unit_value = excluded.unit_value,
+        position_value = excluded.position_value,
+        cost_basis = excluded.cost_basis,
+        updated_at = datetime('now')
+    `);
+    for (const p of normalized) {
+      upsertStmt.run(
+        portfolioId,
+        p.positionDate,
+        p.compartment,
+        p.ticker,
+        p.units,
+        p.unitValue,
+        p.positionValue,
+        p.costBasis
+      );
+    }
+  })();
+
+  syncPensionAnnualTransactions(dbInstance, portfolioId);
+  return getPensionInitialPositions(dbInstance, portfolioId);
+}
+
+function deletePensionInitialPosition(dbInstance, portfolioId, posIdOrAll) {
+  if (String(posIdOrAll).toLowerCase() === 'all') {
+    dbInstance.prepare('DELETE FROM pension_initial_positions WHERE portfolio_id = ?').run(portfolioId);
+  } else {
+    const id = parseInt(posIdOrAll, 10);
+    if (!Number.isInteger(id)) throw new Error('ID posizione iniziale non valido.');
+    dbInstance.prepare('DELETE FROM pension_initial_positions WHERE portfolio_id = ? AND id = ?').run(portfolioId, id);
+  }
+  syncPensionAnnualTransactions(dbInstance, portfolioId);
+  return getPensionInitialPositions(dbInstance, portfolioId);
+}
+
 module.exports = {
   parseItalianOrDecimalNumber,
   normalizeCompartmentName,
@@ -1212,9 +1415,12 @@ module.exports = {
   parsePensionOperationsText,
   getPensionAnnualSnapshots,
   getPensionOperations,
+  getPensionInitialPositions,
   syncPensionAnnualTransactions,
   upsertAndSyncPensionAnnualSnapshots,
   deletePensionAnnualYear,
   upsertAndSyncPensionOperations,
-  deletePensionOperationsYear
+  deletePensionOperationsYear,
+  upsertAndSyncPensionInitialPositions,
+  deletePensionInitialPosition
 };

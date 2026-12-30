@@ -563,6 +563,23 @@ function createSchema(database) {
 
     CREATE INDEX IF NOT EXISTS idx_pension_ops_port_year ON pension_operations(portfolio_id, year, val_date);
 
+    CREATE TABLE IF NOT EXISTS pension_initial_positions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      portfolio_id INTEGER NOT NULL,
+      position_date TEXT NOT NULL,
+      compartment TEXT NOT NULL,
+      ticker TEXT NOT NULL,
+      units REAL NOT NULL DEFAULT 0,
+      unit_value REAL NOT NULL DEFAULT 0,
+      position_value REAL NOT NULL DEFAULT 0,
+      cost_basis REAL DEFAULT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(portfolio_id, compartment),
+      FOREIGN KEY (portfolio_id) REFERENCES portfolios(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pension_init_port ON pension_initial_positions(portfolio_id, position_date);
+
     CREATE INDEX IF NOT EXISTS idx_or_tx_user_created ON openrouter_transactions(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_or_tx_report ON openrouter_transactions(report_id);
     CREATE INDEX IF NOT EXISTS idx_or_tx_ticker ON openrouter_transactions(user_id, ticker);

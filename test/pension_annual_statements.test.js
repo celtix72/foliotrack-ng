@@ -15,6 +15,31 @@ const {
   parsePensionOperationsText
 } = require('../src/utils/pensionStatement');
 
+const EXAMPLE_NO_PCT_NO_YEARS_TEXT = `Comparto Quota
+%
+N.
+quote
+
+Valore
+quota
+
+Valore
+posizione
+individuale
+
+Quota
+%
+N.
+quote
+Valore
+quota
+
+Valore
+posizione
+individuale
+YELLOW 100,00 1.137,339 21,975 24.993,04 100,00 1.229,643 23,055 28.349,41
+TOTALE 100,00 24.993,04 100,00 28.349,41`;
+
 const EXAMPLE_OPS_2022_TEXT = `Tipo
 Ope* Data Ope Comparto* Entrate Uscite
 Spese
@@ -382,6 +407,90 @@ describe('Pension Fund Annual Statements (Prospetti Annuali Fondo Pensione)', ()
     assert.equal(delData.operations.length, 0);
     assert.equal(delData.portfolio.metrics.holdings[0].quantity, 1314.819);
     assert.ok(Math.abs(delData.portfolio.totalValue - 32539.15) < 0.05);
+  });
+
+  test('Initial cumulative position: parses table without % or year headers, tracks optional costBasis, and stacks subsequent years', async () => {
+    // 1. Without fallbackYears -> detects 2 columns and returns needsYears hint
+    const noYr = parsePensionAnnualText(EXAMPLE_NO_PCT_NO_YEARS_TEXT);
+    assert.equal(noYr.success, false);
+    assert.equal(noYr.needsYears, true);
+    assert.equal(noYr.detectedColumnsCount, 2);
+
+    // 2. With fallbackYears [2019, 2020] -> parses both columns cleanly without % signs
+    const withYr = parsePensionAnnualText(EXAMPLE_NO_PCT_NO_YEARS_TEXT, { fallbackYears: '2019, 2020' });
+    assert.equal(withYr.success, true);
+    assert.deepEqual(withYr.years, [2019, 2020]);
+    assert.equal(withYr.entries[0].units, 1137.339);
+    assert.equal(withYr.entries[0].unitValue, 21.975);
+    assert.equal(withYr.entries[0].positionValue, 24993.04);
+    assert.equal(withYr.entries[1].units, 1229.643);
+    assert.equal(withYr.entries[1].unitValue, 23.055);
+    assert.equal(withYr.entries[1].positionValue, 28349.41);
+
+    // Create fresh portfolio for cumulative initial position + 2021 + 2022 stacking
+    const pRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Cometa Storico Cumulato',
+        type: 'Pensione',
+        currency: 'EUR',
+        initialCash: 0,
+        taxRate: 15
+      })
+    });
+    const pId = (await pRes.json()).portfolio.id;
+
+    // Parse initial position snippet -> extracts closing 2020 column (1229.643 @ 23.055 = 28349.41)
+    const initParseRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-initial/parse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ rawText: EXAMPLE_NO_PCT_NO_YEARS_TEXT, positionDate: '2020-12-31' })
+    });
+    assert.equal(initParseRes.status, 200);
+    const initParsed = await initParseRes.json();
+    assert.equal(initParsed.parsed.initialPositions.length, 1);
+    assert.equal(initParsed.parsed.initialPositions[0].units, 1229.643);
+    assert.equal(initParsed.parsed.initialPositions[0].unitValue, 23.055);
+    assert.equal(initParsed.parsed.initialPositions[0].positionValue, 28349.41);
+
+    // Save initial position with custom historical costBasis = 24000 EUR
+    const posPayload = { ...initParsed.parsed.initialPositions[0], costBasis: 24000 };
+    const initSaveRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-initial`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ positions: [posPayload] })
+    });
+    assert.equal(initSaveRes.status, 200);
+    const initSaved = await initSaveRes.json();
+    assert.equal(initSaved.portfolio.currentCash, 0);
+    assert.equal(initSaved.portfolio.investedCapital, 24000);
+    assert.ok(Math.abs(initSaved.portfolio.totalValue - 28349.41) < 0.05);
+    assert.ok(Math.abs(initSaved.portfolio.unrealizedPnl - 4349.41) < 0.1);
+
+    // Stack 2021 annual snapshot (1314.819 units) on top of 2020 initial (1229.643 units) -> should buy only delta +85.176 units!
+    const annRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-annual`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        entries: [{ year: 2021, compartment: 'YELLOW', quotaPct: 100, units: 1314.819, unitValue: 24.748, positionValue: 32539.15 }],
+        replaceYears: [2021]
+      })
+    });
+    assert.equal(annRes.status, 200);
+    const annData = await annRes.json();
+    assert.equal(annData.portfolio.currentCash, 0);
+    assert.equal(annData.portfolio.metrics.holdings[0].quantity, 1314.819);
+    assert.ok(Math.abs(annData.portfolio.totalValue - 32539.15) < 0.05);
+
+    // Delete initial position cleanly
+    const delInitRes = await fetch(`${baseUrl}/api/portfolios/${pId}/pension-initial/all`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(delInitRes.status, 200);
+    const delInitData = await delInitRes.json();
+    assert.equal(delInitData.initialPositions.length, 0);
   });
 
   test('Frontend pension_annual_modal.js and portfolio detail views integrate cleanly', () => {

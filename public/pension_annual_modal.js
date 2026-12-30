@@ -1,14 +1,18 @@
 /**
  * FolioTrack Pension Fund Statements Modal (Desktop & Mobile)
- * Supports BOTH:
- * 1. Detailed periodic operations (CT, Switch, etc. with Contr. lav / dat. lav / TFR / Spese / Val. quota / N. quota)
- * 2. Annual year-end position statements ("Posizione individuale a fine YYYY", including compartment switches)
+ * Supports:
+ * 1. Initial cumulative position (for all prior periods without detailed breakdown)
+ * 2. Detailed periodic operations (CT, Switch, etc. with Contr. lav / dat. lav / TFR / Spese / Val. quota / N. quota)
+ * 3. Annual year-end position statements ("Posizione individuale a fine YYYY", including compartment switches)
  */
 (function () {
   let modalEl = null;
   let activePortfolioId = null;
   let activePortfolioName = '';
-  let activeTab = 'operations'; // 'operations' | 'annual'
+  let activeTab = 'operations'; // 'initial' | 'operations' | 'annual'
+
+  let draftInitial = [];
+  let savedInitial = [];
 
   let draftEntries = [];
   let savedSnapshots = [];
@@ -48,6 +52,7 @@
   }
 
   function createModalHtml() {
+    const defaultInitDate = `${new Date().getFullYear() - 1}-12-31`;
     const div = document.createElement('div');
     div.id = 'pension-annual-modal-backdrop';
     div.className = 'fixed inset-0 z-50 hidden flex items-center justify-center p-3 sm:p-5 bg-black/60 backdrop-blur-sm overflow-y-auto';
@@ -62,11 +67,12 @@
               <span id="paPortfolioBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20"></span>
             </div>
             <p class="text-[11px] font-mono text-gray-500 dark:text-gray-400 mt-0.5">
-              Importa versamenti dettagliati mese per mese (CT / TFR / Spese) oppure prospetti sintetici di fine anno
+              Posizione iniziale cumulata, movimenti dettagliati mensili/trimestrali e prospetti di fine anno
             </p>
           </div>
           <div class="flex items-center space-x-2">
-            <div class="inline-flex rounded-full bg-gray-100 dark:bg-white/5 p-0.5 border border-gray-200/80 dark:border-white/10 text-xs">
+            <div class="inline-flex flex-wrap rounded-full bg-gray-100 dark:bg-white/5 p-0.5 border border-gray-200/80 dark:border-white/10 text-xs">
+              <button type="button" data-pa-tab="initial" class="px-3 py-1 rounded-full font-medium text-gray-600 dark:text-gray-300 transition cursor-pointer">🏁 Posizione Iniziale</button>
               <button type="button" data-pa-tab="operations" class="px-3 py-1 rounded-full font-semibold bg-emerald-600 text-white transition cursor-pointer">📅 Movimenti Dettagliati</button>
               <button type="button" data-pa-tab="annual" class="px-3 py-1 rounded-full font-medium text-gray-600 dark:text-gray-300 transition cursor-pointer">📊 Fine Anno</button>
             </div>
@@ -77,6 +83,87 @@
         <!-- Scrollable Body -->
         <div class="p-5 overflow-y-auto space-y-5 flex-1">
           <div id="paModalAlert" class="hidden"></div>
+
+          <!-- ==================== TAB 0: INITIAL CUMULATIVE POSITION ==================== -->
+          <div id="paTabInitial" class="hidden space-y-5">
+            <div class="space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label for="paInitRawInput" class="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200">
+                    1. Posizione Iniziale Cumulata (tutti i periodi precedenti senza dettaglio)
+                  </label>
+                  <p class="text-[11px] font-mono text-gray-400">
+                    Incolla la tabella riepilogativa (anche senza % o anni) oppure inserisci manualmente quote, valore quota e eventuale versato cumulato
+                  </p>
+                </div>
+                <div class="flex items-center space-x-2">
+                  <button type="button" id="paInitParseBtn" class="btn-pill px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition shadow-sm cursor-pointer">
+                    🔎 Analizza Posizione Iniziale
+                  </button>
+                  <button type="button" id="paInitAddRowBtn" class="btn-pill px-3 py-1.5 border border-gray-300 dark:border-white/10 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 text-xs font-mono transition cursor-pointer">
+                    + Riga Manuale
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="paInitDateInput" class="block text-[10px] font-mono uppercase text-gray-400 mb-1">Data Posizione Iniziale</label>
+                  <input type="date" id="paInitDateInput" value="${defaultInitDate}" class="w-full px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono" />
+                </div>
+                <div>
+                  <label for="paInitYearsInput" class="block text-[10px] font-mono uppercase text-gray-400 mb-1">Anni colonne incollate (opz. se tabella a 2 colonne, es: 2019, 2020)</label>
+                  <input type="text" id="paInitYearsInput" placeholder="es. 2019, 2020 (usa l'ultimo come posizione di partenza)" class="w-full px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono" />
+                </div>
+              </div>
+
+              <textarea id="paInitRawInput" rows="4" placeholder="Comparto Quota % N. quote Valore quota Valore posizione individuale ...&#10;YELLOW 100,00 1.137,339 21,975 24.993,04 100,00 1.229,643 23,055 28.349,41&#10;TOTALE 100,00 24.993,04 100,00 28.349,41"
+                class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50/70 dark:bg-black/30 text-[11px] font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/40"></textarea>
+            </div>
+
+            <div class="space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200">
+                  2. Anteprima Modificabile Posizione Iniziale (<span id="paInitDraftCount">0</span>)
+                </span>
+                <span id="paInitDraftTotalHint" class="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 font-semibold"></span>
+              </div>
+              <div class="overflow-x-auto rounded-xl border border-gray-200 dark:border-white/10">
+                <table class="min-w-full divide-y divide-gray-200 dark:divide-white/5 text-xs font-mono">
+                  <thead class="bg-gray-50 dark:bg-white/5 text-gray-500 text-[10px] uppercase">
+                    <tr>
+                      <th class="px-2.5 py-2 text-left">Data Riferimento</th>
+                      <th class="px-2.5 py-2 text-left">Comparto</th>
+                      <th class="px-2.5 py-2 text-right">N. Quote</th>
+                      <th class="px-2.5 py-2 text-right">Valore Quota (€)</th>
+                      <th class="px-2.5 py-2 text-right">Valore Posizione (€)</th>
+                      <th class="px-2.5 py-2 text-right" title="Lascia vuoto se non conosci il versato storico cumulato">Versato Storico Opz. (€)</th>
+                      <th class="px-2 py-2 text-center">✕</th>
+                    </tr>
+                  </thead>
+                  <tbody id="paInitDraftTbody" class="divide-y divide-gray-100 dark:divide-white/5">
+                    <tr>
+                      <td colspan="7" class="px-3 py-6 text-center text-gray-400 text-[11px]">
+                        Incolla i dati sopra o clicca "+ Riga Manuale" per impostare la posizione iniziale precedente ai movimenti dettagliati.
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="space-y-2 pt-2 border-t border-gray-100 dark:border-white/5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-gray-200">
+                  3. Posizione Iniziale Già Registrata
+                </span>
+                <span id="paInitSavedCount" class="text-[11px] font-mono text-gray-400">0 comparti</span>
+              </div>
+              <div id="paInitSavedContainer" class="space-y-2 text-xs font-mono text-gray-500">
+                Nessuna posizione iniziale salvata.
+              </div>
+            </div>
+          </div>
 
           <!-- ==================== TAB 1: DETAILED OPERATIONS ==================== -->
           <div id="paTabOperations" class="space-y-5">
@@ -169,6 +256,10 @@
                   </button>
                 </div>
               </div>
+              <div>
+                <input type="text" id="paAnnualFallbackYearsInput" placeholder="Anni colonne opzionali (se mancanti nell'intestazione, es. 2019, 2020)"
+                  class="w-full px-3 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono mb-1.5" />
+              </div>
               <textarea id="paRawTextInput" rows="5" placeholder="(valori in euro) Posizione individuale a fine 2024 Posizione individuale a fine 2025&#10;DINAMICO 100,00% 1.604,512 25,843 41.465,41&#10;PRUDENTE 100,00% 2.148,708 24,629 52.920,54&#10;TOTALE 100,00% 41.465,41 100,00% 52.920,54"
                 class="w-full px-3 py-2 rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50/70 dark:bg-black/30 text-[11px] font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/40"></textarea>
             </div>
@@ -232,6 +323,7 @@
   }
 
   function updateTabView() {
+    document.getElementById('paTabInitial')?.classList.toggle('hidden', activeTab !== 'initial');
     document.getElementById('paTabOperations')?.classList.toggle('hidden', activeTab !== 'operations');
     document.getElementById('paTabAnnual')?.classList.toggle('hidden', activeTab !== 'annual');
     document.querySelectorAll('[data-pa-tab]').forEach(btn => {
@@ -242,10 +334,85 @@
     });
     const saveBtn = document.getElementById('paSaveBtn');
     if (saveBtn) {
-      saveBtn.textContent = activeTab === 'operations'
-        ? '💾 Salva & Sincronizza Movimenti'
-        : '💾 Salva & Aggiorna Posizioni Annuali';
+      if (activeTab === 'initial') saveBtn.textContent = '💾 Salva Posizione Iniziale';
+      else if (activeTab === 'operations') saveBtn.textContent = '💾 Salva & Sincronizza Movimenti';
+      else saveBtn.textContent = '💾 Salva & Aggiorna Posizioni Annuali';
     }
+  }
+
+  // ==================== INITIAL POSITION RENDERING ====================
+
+  function updateInitTotalsHint() {
+    const hint = document.getElementById('paInitDraftTotalHint');
+    if (!hint) return;
+    if (!draftInitial.length) {
+      hint.textContent = '';
+      return;
+    }
+    const totPos = draftInitial.reduce((s, r) => s + (Number(r.positionValue) || 0), 0);
+    const totUnits = draftInitial.reduce((s, r) => s + (Number(r.units) || 0), 0);
+    hint.textContent = `Totale: ${fmtEur(totPos)} • ${totUnits.toLocaleString('it-IT', { maximumFractionDigits: 3 })} quote`;
+  }
+
+  function renderInitDraftTable() {
+    const tbody = document.getElementById('paInitDraftTbody');
+    const countEl = document.getElementById('paInitDraftCount');
+    if (!tbody) return;
+    if (countEl) countEl.textContent = String(draftInitial.length);
+    updateInitTotalsHint();
+
+    if (draftInitial.length === 0) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="7" class="px-3 py-6 text-center text-gray-400 text-[11px]">
+            Incolla i dati sopra o clicca "+ Riga Manuale" per impostare la posizione iniziale precedente ai movimenti dettagliati.
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    tbody.innerHTML = draftInitial.map((row, idx) => `
+      <tr class="hover:bg-gray-50/70 dark:hover:bg-white/[0.02]">
+        <td class="px-2 py-1.5"><input type="date" data-init-field="positionDate" data-idx="${idx}" value="${escapeHtml(row.positionDate)}" class="px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono" /></td>
+        <td class="px-2 py-1.5"><input type="text" data-init-field="compartment" data-idx="${idx}" value="${escapeHtml(row.compartment)}" class="w-32 px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono uppercase" /></td>
+        <td class="px-2 py-1.5 text-right"><input type="number" step="0.0001" data-init-field="units" data-idx="${idx}" value="${escapeHtml(row.units)}" class="w-28 px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono text-right" /></td>
+        <td class="px-2 py-1.5 text-right"><input type="number" step="0.0001" data-init-field="unitValue" data-idx="${idx}" value="${escapeHtml(row.unitValue)}" class="w-24 px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono text-right" /></td>
+        <td class="px-2 py-1.5 text-right"><input type="number" step="0.01" data-init-field="positionValue" data-idx="${idx}" value="${escapeHtml(row.positionValue)}" class="w-28 px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono text-right font-bold" /></td>
+        <td class="px-2 py-1.5 text-right"><input type="number" step="0.01" data-init-field="costBasis" data-idx="${idx}" value="${row.costBasis !== null && row.costBasis !== undefined ? escapeHtml(row.costBasis) : ''}" placeholder="= Valore" class="w-28 px-2 py-1 rounded-lg border border-gray-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs font-mono text-right" /></td>
+        <td class="px-2 py-1.5 text-center"><button type="button" data-init-remove="${idx}" class="p-1 text-rose-500 hover:bg-rose-500/10 rounded">✕</button></td>
+      </tr>
+    `).join('');
+  }
+
+  function renderSavedInitialPositions() {
+    const container = document.getElementById('paInitSavedContainer');
+    const countEl = document.getElementById('paInitSavedCount');
+    if (!container) return;
+    if (countEl) countEl.textContent = `${savedInitial.length} comparti`;
+
+    if (!savedInitial || savedInitial.length === 0) {
+      container.innerHTML = '<div class="p-3 rounded-xl bg-gray-50 dark:bg-white/[0.02] text-gray-400 text-[11px]">Nessuna posizione iniziale salvata finora.</div>';
+      return;
+    }
+
+    container.innerHTML = savedInitial.map(p => `
+      <div class="p-3 rounded-xl border border-gray-200/80 dark:border-white/10 bg-gray-50/70 dark:bg-white/[0.02] flex flex-wrap items-center justify-between gap-2">
+        <div class="space-y-0.5 text-xs">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-bold text-gray-900 dark:text-white">${escapeHtml(p.compartment)}</span>
+            <span class="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px]">al ${escapeHtml(p.positionDate)}</span>
+            <span class="font-bold text-emerald-600 dark:text-emerald-400">${fmtEur(p.positionValue)}</span>
+            <span class="text-gray-500">(${Number(p.units).toLocaleString('it-IT', { maximumFractionDigits: 3 })} q. × € ${Number(p.unitValue).toLocaleString('it-IT', { maximumFractionDigits: 4 })})</span>
+          </div>
+          ${p.costBasis ? `<div class="text-[10px] text-gray-400">Versato cumulato storico indicato: ${fmtEur(p.costBasis)}</div>` : ''}
+        </div>
+        <div class="flex items-center space-x-1.5">
+          <button type="button" data-init-edit="${p.id}" class="px-2.5 py-1 rounded-lg border border-gray-300 dark:border-white/10 text-[10px] hover:bg-gray-100 dark:hover:bg-white/5 transition cursor-pointer">✏️ Modifica</button>
+          <button type="button" data-init-del="${p.id}" class="px-2.5 py-1 rounded-lg border border-rose-500/30 text-rose-600 text-[10px] hover:bg-rose-500/10 transition cursor-pointer">🗑️ Elimina</button>
+        </div>
+      </div>
+    `).join('');
   }
 
   // ==================== OPERATIONS RENDERING ====================
@@ -438,26 +605,64 @@
 
   // ==================== API INTERACTIONS ====================
 
+  function applyServerState(data) {
+    savedInitial = data.initialPositions || [];
+    savedSnapshots = data.snapshots || [];
+    savedYearsSummary = data.yearsSummary || [];
+    savedOperations = data.operations || [];
+    savedOpsSummary = data.operationsSummary || [];
+    renderSavedInitialPositions();
+    renderSavedYears();
+    renderSavedOpsSummary();
+  }
+
   async function loadSavedAnnualData() {
     if (!activePortfolioId) return;
     try {
       const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-annual`);
       const data = await res.json();
       if (data.success) {
-        savedSnapshots = data.snapshots || [];
-        savedYearsSummary = data.yearsSummary || [];
-        savedOperations = data.operations || [];
-        savedOpsSummary = data.operationsSummary || [];
         if (data.portfolio?.name) {
           activePortfolioName = data.portfolio.name;
           const b = document.getElementById('paPortfolioBadge');
           if (b) b.textContent = activePortfolioName;
         }
-        renderSavedYears();
-        renderSavedOpsSummary();
+        applyServerState(data);
       }
     } catch (err) {
       console.warn('Error loading pension data:', err);
+    }
+  }
+
+  async function handleParseInitial() {
+    hideAlert();
+    const rawText = String(document.getElementById('paInitRawInput')?.value || '').trim();
+    if (!rawText) {
+      showAlert('Incolla prima la tabella riepilogativa o clicca "+ Riga Manuale".', true);
+      return;
+    }
+
+    const positionDate = document.getElementById('paInitDateInput')?.value || '';
+    const fallbackYears = document.getElementById('paInitYearsInput')?.value || '';
+
+    try {
+      const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-initial/parse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rawText, positionDate, fallbackYears })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Impossibile interpretare la posizione iniziale.');
+
+      draftInitial = (data.parsed?.initialPositions || []).map(p => ({ ...p }));
+      renderInitDraftTable();
+      const yrsCount = (data.parsed?.years || []).length;
+      const msgExtra = yrsCount > 1
+        ? ` Estratta l'ultima colonna come posizione cumulata al ${draftInitial[0]?.positionDate || positionDate} (oppure usa la tab "Fine Anno" con anni ${data.parsed.years.join(', ')} se vuoi tracciare entrambi gli anni).`
+        : '';
+      showAlert(`Posizione iniziale pronta (${draftInitial.length} comparti).${msgExtra}`);
+    } catch (err) {
+      showAlert(err.message, true);
     }
   }
 
@@ -498,12 +703,13 @@
       showAlert('Incolla prima i dati del prospetto di fine anno.', true);
       return;
     }
+    const fallbackYears = document.getElementById('paAnnualFallbackYearsInput')?.value || '';
 
     try {
       const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-annual/parse`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rawText })
+        body: JSON.stringify({ rawText, fallbackYears })
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Impossibile interpretare il prospetto.');
@@ -527,7 +733,24 @@
     if (btn) btn.disabled = true;
 
     try {
-      if (activeTab === 'operations') {
+      if (activeTab === 'initial') {
+        if (!draftInitial.length) {
+          throw new Error('Nessuna posizione iniziale da salvare. Analizza i dati o aggiungi una riga.');
+        }
+        const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-initial`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ positions: draftInitial, replaceAll: true })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.error || 'Errore durante il salvataggio.');
+
+        draftInitial = [];
+        renderInitDraftTable();
+        applyServerState(data);
+        showAlert(data.message || 'Posizione iniziale salvata.');
+        document.dispatchEvent(new CustomEvent('transactionsImported', { detail: data }));
+      } else if (activeTab === 'operations') {
         if (!draftOperations.length) {
           throw new Error('Nessun movimento da salvare. Analizza il testo o aggiungi almeno una riga.');
         }
@@ -540,14 +763,9 @@
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.error || 'Errore durante il salvataggio.');
 
-        savedOperations = data.operations || [];
-        savedOpsSummary = data.operationsSummary || [];
-        savedSnapshots = data.snapshots || [];
-        savedYearsSummary = data.yearsSummary || [];
         draftOperations = [];
         renderOpsDraftTable();
-        renderSavedOpsSummary();
-        renderSavedYears();
+        applyServerState(data);
         showAlert(data.message || 'Movimenti dettagliati salvati e portafoglio aggiornato.');
         document.dispatchEvent(new CustomEvent('transactionsImported', { detail: data }));
       } else {
@@ -565,14 +783,9 @@
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.error || 'Errore durante il salvataggio.');
 
-        savedSnapshots = data.snapshots || [];
-        savedYearsSummary = data.yearsSummary || [];
-        savedOperations = data.operations || [];
-        savedOpsSummary = data.operationsSummary || [];
         draftEntries = [];
         renderDraftTable();
-        renderSavedYears();
-        renderSavedOpsSummary();
+        applyServerState(data);
         showAlert(data.message || 'Dati annuali salvati e portafoglio aggiornato.');
         document.dispatchEvent(new CustomEvent('transactionsImported', { detail: data }));
       }
@@ -587,6 +800,22 @@
     }
   }
 
+  async function handleDeleteInitial(posId) {
+    if (!confirm('Eliminare questa posizione iniziale?')) return;
+    hideAlert();
+    try {
+      const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-initial/${posId}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'Errore eliminazione.');
+      applyServerState(data);
+      showAlert(data.message || 'Posizione iniziale eliminata.');
+      document.dispatchEvent(new CustomEvent('transactionsImported', { detail: data }));
+      if (typeof window.loadPortfolioDetail === 'function') await window.loadPortfolioDetail();
+    } catch (err) {
+      showAlert(err.message, true);
+    }
+  }
+
   async function handleDeleteAnnualYear(year) {
     if (!confirm(`Eliminare i dati di fine anno ${year}?`)) return;
     hideAlert();
@@ -594,9 +823,7 @@
       const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-annual/${year}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Errore eliminazione.');
-      savedSnapshots = data.snapshots || [];
-      savedYearsSummary = data.yearsSummary || [];
-      renderSavedYears();
+      applyServerState(data);
       showAlert(data.message || `Anno ${year} eliminato.`);
       document.dispatchEvent(new CustomEvent('transactionsImported', { detail: data }));
       if (typeof window.loadPortfolioDetail === 'function') await window.loadPortfolioDetail();
@@ -612,9 +839,7 @@
       const res = await fetch(`/api/portfolios/${activePortfolioId}/pension-operations/${year}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'Errore eliminazione.');
-      savedOperations = data.operations || [];
-      savedOpsSummary = data.operationsSummary || [];
-      renderSavedOpsSummary();
+      applyServerState(data);
       showAlert(data.message || `Movimenti ${year} eliminati.`);
       document.dispatchEvent(new CustomEvent('transactionsImported', { detail: data }));
       if (typeof window.loadPortfolioDetail === 'function') await window.loadPortfolioDetail();
@@ -634,6 +859,72 @@
         hideAlert();
         updateTabView();
       });
+    });
+
+    // Initial position events
+    document.getElementById('paInitParseBtn')?.addEventListener('click', handleParseInitial);
+    document.getElementById('paInitAddRowBtn')?.addEventListener('click', () => {
+      const posDate = document.getElementById('paInitDateInput')?.value || `${new Date().getFullYear() - 1}-12-31`;
+      draftInitial.push({
+        positionDate: posDate,
+        compartment: 'YELLOW',
+        units: 0,
+        unitValue: 1,
+        positionValue: 0,
+        costBasis: null
+      });
+      renderInitDraftTable();
+    });
+
+    document.getElementById('paInitDraftTbody')?.addEventListener('input', (e) => {
+      const field = e.target.getAttribute('data-init-field');
+      const idx = parseInt(e.target.getAttribute('data-idx'), 10);
+      if (!field || isNaN(idx) || !draftInitial[idx]) return;
+      const row = draftInitial[idx];
+      const val = e.target.value;
+      if (field === 'compartment') {
+        row.compartment = String(val || '').toUpperCase();
+      } else if (field === 'positionDate') {
+        row.positionDate = val;
+      } else if (field === 'costBasis') {
+        row.costBasis = val === '' ? null : (isFinite(Number(val)) ? Number(val) : null);
+      } else {
+        row[field] = isFinite(Number(val)) ? Number(val) : 0;
+        if (field === 'units' || field === 'unitValue') {
+          row.positionValue = Number(((Number(row.units) || 0) * (Number(row.unitValue) || 0)).toFixed(2));
+          const posInp = document.querySelector(`input[data-init-field="positionValue"][data-idx="${idx}"]`);
+          if (posInp) posInp.value = row.positionValue;
+        }
+      }
+      updateInitTotalsHint();
+    });
+
+    document.getElementById('paInitDraftTbody')?.addEventListener('click', (e) => {
+      const rm = e.target.closest('[data-init-remove]');
+      if (!rm) return;
+      const idx = parseInt(rm.getAttribute('data-init-remove'), 10);
+      if (!isNaN(idx)) {
+        draftInitial.splice(idx, 1);
+        renderInitDraftTable();
+      }
+    });
+
+    document.getElementById('paInitSavedContainer')?.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-init-del]');
+      if (del) {
+        handleDeleteInitial(del.getAttribute('data-init-del'));
+        return;
+      }
+      const ed = e.target.closest('[data-init-edit]');
+      if (ed) {
+        const id = parseInt(ed.getAttribute('data-init-edit'), 10);
+        const found = savedInitial.find(p => p.id === id);
+        if (found) {
+          draftInitial = [{ ...found }];
+          renderInitDraftTable();
+          showAlert(`Caricata posizione iniziale "${found.compartment}" nell'editor.`);
+        }
+      }
     });
 
     // Operations events
@@ -782,7 +1073,7 @@
   async function open(options = {}) {
     activePortfolioId = parseInt(options.portfolioId, 10);
     activePortfolioName = options.portfolioName || `Portafoglio #${activePortfolioId}`;
-    activeTab = options.tab === 'annual' ? 'annual' : 'operations';
+    activeTab = (options.tab === 'annual' || options.tab === 'initial') ? options.tab : 'operations';
 
     if (!modalEl) {
       modalEl = createModalHtml();
@@ -792,8 +1083,10 @@
     hideAlert();
     const badge = document.getElementById('paPortfolioBadge');
     if (badge) badge.textContent = activePortfolioName;
+    draftInitial = [];
     draftEntries = [];
     draftOperations = [];
+    renderInitDraftTable();
     renderDraftTable();
     renderOpsDraftTable();
     updateTabView();
