@@ -972,7 +972,7 @@
         dayPnlPercent: aggDayPct
       },
       activeHoldings: aggHoldings,
-      closedPositions: getAggregatedClosedPositions(allPortfolios),
+      closedPositions: Array.isArray(raw.totals?.closedPositions) ? raw.totals.closedPositions : getAggregatedClosedPositions(allPortfolios),
       performanceMetrics: currentPerformanceMetrics
     };
   }

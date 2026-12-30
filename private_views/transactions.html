@@ -288,13 +288,13 @@
 
     async function loadPortfolios() {
       try {
-        const res = await fetch('/api/portfolios');
+        const res = await fetch('/api/portfolios?includeArchived=1');
         const data = await res.json();
         if (data.success && data.portfolios) {
           userPortfolios = data.portfolios;
           const select = document.getElementById('filterPortfolio');
           select.innerHTML = '<option value="">Tutti i portafogli</option>' + userPortfolios.map(p => `
-            <option value="${p.id}">${p.name} (${p.currency})</option>
+            <option value="${p.id}">${p.name} (${p.currency})${p.is_archived ? ' [Archiviato]' : ''}</option>
           `).join('');
 
           // URL param or LocalStorage pre-selection
@@ -421,7 +421,7 @@
           return `
             <tr class="hover:bg-gray-50/70 dark:hover:bg-white/5 transition group">
               <td class="px-2.5 py-1 whitespace-nowrap text-xs text-gray-600 dark:text-gray-400 font-mono">${t.date}</td>
-              <td class="px-2.5 py-1 whitespace-nowrap font-medium text-xs text-gray-800 dark:text-gray-200">${t.portfolioName || 'P #' + t.portfolioId}</td>
+              <td class="px-2.5 py-1 whitespace-nowrap font-medium text-xs text-gray-800 dark:text-gray-200">${t.portfolioName || 'P #' + t.portfolioId}${t.portfolioArchived ? ' <span class="text-[9px] font-mono px-1 py-0.2 rounded bg-gray-200 dark:bg-white/10 text-gray-500">Arch.</span>' : ''}</td>
               <td class="px-2 py-1 whitespace-nowrap"><span class="${badgeClass}">${t.type}</span></td>
               <td class="px-2 py-1 whitespace-nowrap">${instBadge}</td>
               <td class="px-2.5 py-1 whitespace-nowrap">

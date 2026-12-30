@@ -267,12 +267,13 @@ function getUserTopAndBottomMovers(userId, isTest = false, options = {}) {
   try {
     const user = db.prepare('SELECT role FROM users WHERE id = ?').get(userId);
     if (user && user.role === 'admin') {
-      portfolios = db.prepare('SELECT id FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL)').all();
+      portfolios = db.prepare('SELECT id FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL) AND (is_archived = 0 OR is_archived IS NULL)').all();
     } else {
       portfolios = db.prepare(`
         SELECT p.id FROM portfolios p
         INNER JOIN portfolio_users pu ON pu.portfolio_id = p.id
         WHERE pu.user_id = ? AND (p.include_in_totals = 1 OR p.include_in_totals IS NULL)
+          AND (p.is_archived = 0 OR p.is_archived IS NULL)
       `).all(userId);
     }
   } catch {
@@ -734,12 +735,13 @@ function getUserPortfolioTotals(userId) {
   try {
     const user = db.prepare('SELECT role FROM users WHERE id = ?').get(userId);
     if (user && user.role === 'admin') {
-      portfolios = db.prepare('SELECT * FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL)').all();
+      portfolios = db.prepare('SELECT * FROM portfolios WHERE (include_in_totals = 1 OR include_in_totals IS NULL) AND (is_archived = 0 OR is_archived IS NULL)').all();
     } else {
       portfolios = db.prepare(`
         SELECT p.* FROM portfolios p
         INNER JOIN portfolio_users pu ON pu.portfolio_id = p.id
         WHERE pu.user_id = ? AND (p.include_in_totals = 1 OR p.include_in_totals IS NULL)
+          AND (p.is_archived = 0 OR p.is_archived IS NULL)
       `).all(userId);
     }
   } catch {

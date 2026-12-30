@@ -4,6 +4,8 @@
  */
 
 let allPortfolios = [];
+let globalTotals = null;
+let archivedPortfoliosCount = 0;
 
 document.addEventListener('DOMContentLoaded', () => {
   loadPortfolios();
@@ -89,16 +91,24 @@ function escapeHtml(str) {
 }
 
 function renderMobilePortfolios(portfolios) {
-  const totValue = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.totalValue) || 0) : sum, 0);
-  const totCash = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.currentCash) || 0) : sum, 0);
-  const totGain = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.unrealizedPnl ?? p.metrics?.unrealizedPnl) || 0) : sum, 0);
-  const totRealized = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.realizedPnl ?? p.metrics?.realizedPnl) || 0) : sum, 0);
+  const totValue = globalTotals?.totalValue !== undefined
+    ? Number(globalTotals.totalValue) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.totalValue) || 0) : sum, 0);
+  const totCash = globalTotals?.currentCash !== undefined
+    ? Number(globalTotals.currentCash) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.currentCash) || 0) : sum, 0);
+  const totGain = globalTotals?.unrealizedPnl !== undefined
+    ? Number(globalTotals.unrealizedPnl) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.unrealizedPnl ?? p.metrics?.unrealizedPnl) || 0) : sum, 0);
+  const totRealized = globalTotals?.realizedPnl !== undefined
+    ? Number(globalTotals.realizedPnl) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.realizedPnl ?? p.metrics?.realizedPnl) || 0) : sum, 0);
   const isTotGainPos = totGain >= 0;
   const isTotRealizedPos = totRealized >= 0;
   const activeCount = portfolios.filter(p => p.include_in_totals).length;
 
   let summaryHtml = '';
-  if (portfolios.length > 1) {
+  if (portfolios.length > 1 || (portfolios.length >= 1 && archivedPortfoliosCount > 0)) {
     summaryHtml = `
       <div class="signature-card p-2.5 px-3 bg-gradient-to-r from-emerald-500/10 via-emerald-500/5 to-transparent border border-emerald-500/20">
         <div class="flex items-center justify-between text-[10px] font-mono font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
@@ -146,6 +156,8 @@ function renderMobilePortfolios(portfolios) {
     const isPension = p.type === 'Pensione';
     const pensionTaxRate = p.taxRate !== null && p.taxRate !== undefined && !isNaN(Number(p.taxRate)) ? Number(p.taxRate) : 15.0;
     const netValue = p.netValue !== undefined ? Number(p.netValue) : (p.metrics?.netValue !== undefined ? Number(p.metrics.netValue) : (p.totalValue * (1 - pensionTaxRate / 100)));
+    const activeHoldingsCount = Array.isArray(p.metrics?.holdings) ? p.metrics.holdings.filter(h => (Number(h.quantity) || 0) > 1e-6).length : (Number(p.assetCount) || 0);
+    const canArchive = Math.abs(Number(p.currentCash) || 0) <= 0.01 && activeHoldingsCount === 0;
 
     return `
       <div class="signature-card p-2.5 px-3 flex flex-col justify-between gap-1.5 hover:bg-gray-50/50 dark:hover:bg-white/[0.02] active:scale-[0.99] transition cursor-pointer ${!isIncluded ? 'opacity-85 border-dashed border-gray-300 dark:border-white/10' : ''}" onclick="location.href='/portfolios/${p.id}'">
@@ -171,6 +183,11 @@ function renderMobilePortfolios(portfolios) {
             <button onclick="openPortfolioModal(${p.id})" class="p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 rounded transition" title="Modifica dati portafoglio">
               <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+              </svg>
+            </button>
+            <button onclick="archivePortfolio(${p.id}, '${escapeQuote(p.name)}')" class="p-1 rounded transition ${canArchive ? 'text-amber-600 dark:text-amber-400 hover:bg-amber-500/10' : 'text-gray-300 dark:text-gray-600 cursor-not-allowed'}" title="${canArchive ? 'Archivia portafoglio (storico preservato)' : 'Archiviabile solo con liquidità 0 e nessun asset presente'}">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
               </svg>
             </button>
             <button onclick="deletePortfolio(${p.id}, '${escapeQuote(p.name)}')" class="p-1 text-gray-400 hover:text-rose-500 rounded transition" title="Elimina portafoglio">
@@ -231,11 +248,21 @@ function renderMobilePortfolios(portfolios) {
 }
 
 function renderDesktopPortfolios(portfolios) {
-  const totValue = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.totalValue) || 0) : sum, 0);
-  const totCash = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.currentCash) || 0) : sum, 0);
-  const totInvested = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.investedCapital) || 0) : sum, 0);
-  const totGain = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.unrealizedPnl ?? p.metrics?.unrealizedPnl) || 0) : sum, 0);
-  const totRealized = portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.realizedPnl ?? p.metrics?.realizedPnl) || 0) : sum, 0);
+  const totValue = globalTotals?.totalValue !== undefined
+    ? Number(globalTotals.totalValue) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.totalValue) || 0) : sum, 0);
+  const totCash = globalTotals?.currentCash !== undefined
+    ? Number(globalTotals.currentCash) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.currentCash) || 0) : sum, 0);
+  const totInvested = globalTotals?.investedCapital !== undefined
+    ? Number(globalTotals.investedCapital) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.investedCapital) || 0) : sum, 0);
+  const totGain = globalTotals?.unrealizedPnl !== undefined
+    ? Number(globalTotals.unrealizedPnl) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.unrealizedPnl ?? p.metrics?.unrealizedPnl) || 0) : sum, 0);
+  const totRealized = globalTotals?.realizedPnl !== undefined
+    ? Number(globalTotals.realizedPnl) || 0
+    : portfolios.reduce((sum, p) => p.include_in_totals ? sum + (Number(p.realizedPnl ?? p.metrics?.realizedPnl) || 0) : sum, 0);
   const totCostBasis = totValue - totGain - totCash;
   const totGainPct = totCostBasis > 0 ? (totGain / totCostBasis) * 100 : 0;
   const isTotGainPos = totGain >= 0;
@@ -243,7 +270,8 @@ function renderDesktopPortfolios(portfolios) {
   const activeCount = portfolios.filter(p => p.include_in_totals).length;
 
   let summaryHtml = '';
-  if (portfolios.length > 1) {
+  if (portfolios.length > 1 || (portfolios.length >= 1 && archivedPortfoliosCount > 0)) {
+    const archivedNote = archivedPortfoliosCount > 0 ? ` • ${archivedPortfoliosCount} archiviato/i (storico incluso)` : '';
     summaryHtml = `
       <div class="col-span-full signature-card p-4 px-6 bg-gradient-to-r from-emerald-500/10 via-emerald-500/5 to-transparent border border-emerald-500/20 flex flex-wrap items-center justify-between gap-4">
         <div class="flex items-center space-x-3">
@@ -251,7 +279,7 @@ function renderDesktopPortfolios(portfolios) {
           <div>
             <div class="text-xs font-mono font-bold text-gray-900 dark:text-white uppercase tracking-wider">Patrimonio Globale Aggregato</div>
             <div class="text-[11px] font-mono text-gray-500 dark:text-gray-400 mt-0.5">
-              ${activeCount} su ${portfolios.length} portafogli inclusi nei calcoli e nelle performance
+              ${activeCount} su ${portfolios.length} portafogli attivi inclusi nei calcoli e nelle performance${archivedNote}
             </div>
           </div>
         </div>
@@ -297,6 +325,8 @@ function renderDesktopPortfolios(portfolios) {
     const pensionTaxRate = p.taxRate !== null && p.taxRate !== undefined && !isNaN(Number(p.taxRate)) ? Number(p.taxRate) : 15.0;
     const netValue = p.netValue !== undefined ? Number(p.netValue) : (p.metrics?.netValue !== undefined ? Number(p.metrics.netValue) : (p.totalValue * (1 - pensionTaxRate / 100)));
     const estimatedTax = p.estimatedTax !== undefined ? Number(p.estimatedTax) : (p.metrics?.estimatedTax !== undefined ? Number(p.metrics.estimatedTax) : (p.totalValue * (pensionTaxRate / 100)));
+    const activeHoldingsCount = Array.isArray(p.metrics?.holdings) ? p.metrics.holdings.filter(h => (Number(h.quantity) || 0) > 1e-6).length : (Number(p.assetCount) || 0);
+    const canArchive = Math.abs(Number(p.currentCash) || 0) <= 0.01 && activeHoldingsCount === 0;
 
     return `
       <div class="signature-card p-6 flex flex-col justify-between relative group hover:shadow-lg transition-all duration-200 ${!isIncluded ? 'opacity-85 border-dashed border-gray-300 dark:border-white/10' : ''}">
@@ -429,6 +459,9 @@ function renderDesktopPortfolios(portfolios) {
             <button onclick="openPortfolioModal(${p.id})" class="btn-pill px-2.5 py-1.5 border border-gray-300 dark:border-white/10 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5 inline-flex items-center space-x-1" title="Modifica dati portafoglio">
               <span>✏️</span>
             </button>
+            <button onclick="archivePortfolio(${p.id}, '${escapeQuote(p.name)}')" class="btn-pill px-2.5 py-1.5 border inline-flex items-center space-x-1 ${canArchive ? 'border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10' : 'border-gray-200 dark:border-white/5 text-gray-300 dark:text-gray-600 cursor-not-allowed'}" title="${canArchive ? 'Archivia portafoglio (solo con liquidità 0 e 0 asset • storico mantenuto)' : 'Archiviabile solo con liquidità 0 e nessun asset presente'}">
+              <span>📦</span>
+            </button>
             <button onclick="deletePortfolio(${p.id}, '${escapeQuote(p.name)}')" class="btn-pill px-2.5 py-1.5 border border-rose-500/30 text-rose-600 hover:bg-rose-500/10 inline-flex items-center space-x-1" title="Elimina portafoglio e tutti i movimenti">
               <span>🗑️</span>
             </button>
@@ -481,6 +514,8 @@ async function loadPortfolios() {
     }
 
     allPortfolios = data.portfolios || [];
+    globalTotals = data.totals || null;
+    archivedPortfoliosCount = Number(data.archivedCount) || 0;
     renderPortfolios(allPortfolios);
   } catch (err) {
     container.innerHTML = `<div class="col-span-full text-center py-12 text-xs font-mono text-rose-500">Errore di rete: ${err.message}</div>`;
@@ -633,6 +668,43 @@ async function deletePortfolio(id, name) {
     }
 
     showToast(`✓ Portafoglio "${name}" e tutti i movimenti associati eliminati con successo`);
+    loadPortfolios();
+  } catch (err) {
+    showToast('Errore di connessione: ' + err.message, true);
+  }
+}
+
+/**
+ * Archives a portfolio when cash is 0 and no active assets remain,
+ * removing it from the portfolios list while preserving historical transactions and gains.
+ */
+async function archivePortfolio(id, name) {
+  const p = allPortfolios.find(x => x.id === id);
+  if (p) {
+    const cash = Number(p.currentCash) || 0;
+    const activeHoldingsCount = Array.isArray(p.metrics?.holdings) ? p.metrics.holdings.filter(h => (Number(h.quantity) || 0) > 1e-6).length : (Number(p.assetCount) || 0);
+    if (Math.abs(cash) > 0.01 || activeHoldingsCount > 0) {
+      showToast(`Impossibile archiviare "${name}": richiede liquidità 0 e nessun asset presente (Attuale: ${fmtEur(cash)}, ${activeHoldingsCount} asset).`, true);
+      return;
+    }
+  }
+
+  const confirmation = confirm(
+    `Archiviare il portafoglio "${name}"?\n\nIl conto non comparirà più nella lista dei portafogli, ma lo storico completo delle transazioni, i gain realizzati e le metriche storiche verranno mantenuti.`
+  );
+  if (!confirmation) return;
+
+  try {
+    const res = await fetch(`/api/portfolios/${id}/archive`, {
+      method: 'POST'
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || 'Errore durante l\'archiviazione del portafoglio', true);
+      return;
+    }
+
+    showToast(`✓ ${data.message || `Portafoglio "${name}" archiviato`}`);
     loadPortfolios();
   } catch (err) {
     showToast('Errore di connessione: ' + err.message, true);

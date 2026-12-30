@@ -476,6 +476,7 @@ router.get('/', (req, res) => {
     SELECT t.*,
            p.name AS portfolioName,
            p.currency AS portfolioCurrency,
+           COALESCE(p.is_archived, 0) AS portfolioArchived,
            lt.portfolioId AS linkedPortfolioId,
            lp.name AS linkedPortfolioName,
            lp.currency AS linkedPortfolioCurrency,
@@ -634,12 +635,12 @@ router.post('/import-csv', upload.single('file'), async (req, res) => {
 
     if (!defaultPort) {
       if (req.user.role === 'admin') {
-        defaultPort = db.prepare('SELECT * FROM portfolios ORDER BY id ASC LIMIT 1').get();
+        defaultPort = db.prepare('SELECT * FROM portfolios WHERE (is_archived = 0 OR is_archived IS NULL) ORDER BY id ASC LIMIT 1').get();
       } else {
         defaultPort = db.prepare(`
           SELECT p.* FROM portfolios p
           JOIN portfolio_users pu ON pu.portfolio_id = p.id
-          WHERE pu.user_id = ?
+          WHERE pu.user_id = ? AND (p.is_archived = 0 OR p.is_archived IS NULL)
           ORDER BY p.id ASC
           LIMIT 1
         `).get(req.user.id);
@@ -665,6 +666,9 @@ router.post('/import-csv', upload.single('file'), async (req, res) => {
   const portfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(pId);
   if (!portfolio) {
     return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+  if (portfolio.is_archived) {
+    return res.status(400).json({ success: false, error: `Il portafoglio "${portfolio.name}" è archiviato e non può ricevere nuovi movimenti.` });
   }
 
   // Extract CSV text from file buffer or body
@@ -970,6 +974,9 @@ router.post('/', (req, res) => {
   if (!portfolio) {
     return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
   }
+  if (portfolio.is_archived) {
+    return res.status(400).json({ success: false, error: `Il portafoglio "${portfolio.name}" è archiviato: ripristinalo prima di aggiungere nuovi movimenti.` });
+  }
 
   const cleanType = (type || '').toUpperCase().trim();
   if (!TRANSACTION_TYPES.includes(cleanType)) {
@@ -1005,6 +1012,9 @@ router.post('/', (req, res) => {
     const targetPortfolio = db.prepare('SELECT * FROM portfolios WHERE id = ?').get(targetPId);
     if (!targetPortfolio) {
       return res.status(404).json({ success: false, error: 'Portafoglio di destinazione non trovato.' });
+    }
+    if (targetPortfolio.is_archived) {
+      return res.status(400).json({ success: false, error: `Il portafoglio di destinazione "${targetPortfolio.name}" è archiviato e non può ricevere trasferimenti.` });
     }
 
     const transferMagnitude = Number(amount) > 0

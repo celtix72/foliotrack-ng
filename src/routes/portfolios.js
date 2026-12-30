@@ -298,6 +298,7 @@ router.get('/', (req, res) => {
 
   const assetsMap = getAssetsMap();
   const enriched = [];
+  const includeArchived = req.query.includeArchived === '1' || req.query.includeArchived === 'true';
 
   let grandTotalValue = 0.0;
   let grandNetValue = 0.0;
@@ -311,13 +312,14 @@ router.get('/', (req, res) => {
   const aggregatedAssetClass = {};
   const aggregatedSector = {};
   const aggregatedRegion = {};
+  const aggregatedClosedPositions = [];
 
   for (const p of portfolios) {
     const full = recalculatePortfolio(p.id, assetsMap);
     if (!full) continue;
     enriched.push(full);
 
-    // Aggregate totals if included in totals
+    // Aggregate totals if included in totals (preserving archived portfolios' historical realized gains & flows)
     if (full.include_in_totals !== 0 && full.include_in_totals !== false) {
       grandTotalValue += full.metrics.totalValue;
       grandNetValue += (full.metrics.netValue !== undefined ? full.metrics.netValue : full.metrics.totalValue);
@@ -328,6 +330,10 @@ router.get('/', (req, res) => {
       grandUnrealizedPnl += full.metrics.unrealizedPnl;
       grandTotalDividends += full.metrics.totalDividends;
       grandDayPnl += (full.metrics.dayPnl || 0.0);
+
+      if (Array.isArray(full.metrics.closedPositions) && full.metrics.closedPositions.length > 0) {
+        aggregatedClosedPositions.push(...full.metrics.closedPositions);
+      }
 
       // Merge allocations
       for (const [cls, data] of Object.entries(full.metrics.allocations.byAssetClass)) {
@@ -358,9 +364,13 @@ router.get('/', (req, res) => {
   const grandPrevValue = grandTotalValue - grandDayPnl;
   const grandDayPnlPercent = grandPrevValue > 0 ? (grandDayPnl / grandPrevValue) * 100.0 : 0.0;
 
+  const archivedCount = enriched.filter(p => Boolean(p.is_archived)).length;
+  const visiblePortfolios = includeArchived ? enriched : enriched.filter(p => !p.is_archived);
+
   return res.json({
     success: true,
-    portfolios: enriched,
+    portfolios: visiblePortfolios,
+    archivedCount,
     totals: {
       totalValue: grandTotalValue,
       netValue: grandNetValue,
@@ -376,6 +386,7 @@ router.get('/', (req, res) => {
       dayPnl: grandDayPnl,
       dayPnlPercent: grandDayPnlPercent,
       roi: grandRoi,
+      closedPositions: aggregatedClosedPositions,
       allocations: {
         byAssetClass: aggregatedAssetClass,
         bySector: aggregatedSector,
@@ -659,6 +670,101 @@ router.get('/:id/export/wealthfolio', (req, res) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   return res.status(200).send(csvData);
+});
+
+/**
+ * POST /api/portfolios/:id/archive
+ * Archives a portfolio ONLY if cash is 0 and no active assets remain,
+ * hiding it from the active portfolios list while preserving all historical transactions & gains.
+ */
+router.post('/:id/archive', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.isOwner) {
+    return res.status(403).json({ success: false, error: 'Solo il proprietario o un amministratore può archiviare il portafoglio.' });
+  }
+
+  const full = recalculatePortfolio(portfolioId);
+  if (!full) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+
+  if (full.is_archived) {
+    return res.json({
+      success: true,
+      message: `Il portafoglio "${full.name}" è già archiviato.`,
+      portfolio: full
+    });
+  }
+
+  const currentCash = Number(full.metrics?.currentCash ?? full.currentCash ?? 0);
+  const activeHoldings = Array.isArray(full.metrics?.holdings)
+    ? full.metrics.holdings.filter(h => (Number(h.quantity) || 0) > 1e-6)
+    : [];
+
+  if (Math.abs(currentCash) > 0.01 || activeHoldings.length > 0) {
+    const curr = full.currency || 'EUR';
+    const cashFmt = `${curr} ${currentCash.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    return res.status(400).json({
+      success: false,
+      error: `Impossibile archiviare il portafoglio "${full.name}": deve avere liquidità pari a 0 e nessun asset presente (Liquidità attuale: ${cashFmt}, Asset attivi: ${activeHoldings.length}).`
+    });
+  }
+
+  db.prepare(`
+    UPDATE portfolios
+    SET is_archived = 1,
+        archivedAt = COALESCE(archivedAt, datetime('now')),
+        updatedAt = datetime('now')
+    WHERE id = ?
+  `).run(portfolioId);
+
+  const updated = recalculatePortfolio(portfolioId);
+  return res.json({
+    success: true,
+    message: `Portafoglio "${full.name}" archiviato con successo. Lo storico di transazioni e gain è stato mantenuto.`,
+    portfolio: updated
+  });
+});
+
+/**
+ * POST /api/portfolios/:id/unarchive
+ * Restores an archived portfolio to the active portfolios list.
+ */
+router.post('/:id/unarchive', (req, res) => {
+  const portfolioId = parseInt(req.params.id, 10);
+  if (isNaN(portfolioId)) {
+    return res.status(400).json({ success: false, error: 'ID portafoglio non valido.' });
+  }
+
+  const access = checkPortfolioAccess(portfolioId, req.user.id, req.user.role);
+  if (!access.isOwner) {
+    return res.status(403).json({ success: false, error: 'Solo il proprietario o un amministratore può ripristinare il portafoglio.' });
+  }
+
+  const existing = db.prepare('SELECT id, name FROM portfolios WHERE id = ?').get(portfolioId);
+  if (!existing) {
+    return res.status(404).json({ success: false, error: 'Portafoglio non trovato.' });
+  }
+
+  db.prepare(`
+    UPDATE portfolios
+    SET is_archived = 0,
+        archivedAt = NULL,
+        updatedAt = datetime('now')
+    WHERE id = ?
+  `).run(portfolioId);
+
+  const updated = recalculatePortfolio(portfolioId);
+  return res.json({
+    success: true,
+    message: `Portafoglio "${existing.name}" ripristinato tra i portafogli attivi.`,
+    portfolio: updated
+  });
 });
 
 /**

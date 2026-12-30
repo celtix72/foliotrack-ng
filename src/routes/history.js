@@ -283,7 +283,7 @@ router.get('/performance', async (req, res) => {
   if (isEquityOnly) {
     conditions.push('(equityValue > 0 OR ABS(equityNetDeposits) > 0.001)');
   } else {
-    conditions.push('(totalValue > 0 OR netDeposits > 0 OR cashValue != 0 OR assetValue > 0)');
+    conditions.push('(totalValue > 0 OR ABS(netDeposits) > 0.001 OR cashValue != 0 OR assetValue > 0)');
   }
 
   let portfolioScopeSql = '';
@@ -725,7 +725,7 @@ router.get('/metrics', (req, res) => {
              SUM(netDeposits) as netDeposits
       FROM portfolio_history
       WHERE portfolioId IN (${placeholders})
-        AND (totalValue > 0 OR netDeposits > 0 OR cashValue != 0 OR assetValue > 0)
+        AND (totalValue > 0 OR ABS(netDeposits) > 0.001 OR cashValue != 0 OR assetValue > 0)
       GROUP BY date
       ORDER BY date ASC
     `).all(...portfolioIds);
@@ -1132,7 +1132,7 @@ async function recalculateAndReconstructHistoricalPerformance(portfolioId = null
            SUM(netDeposits) as netDeposits
     FROM portfolio_history
     WHERE portfolioId IN (${placeholders})
-      AND (totalValue > 0 OR netDeposits > 0 OR cashValue != 0 OR assetValue > 0)
+      AND (totalValue > 0 OR ABS(netDeposits) > 0.001 OR cashValue != 0 OR assetValue > 0)
     GROUP BY date
     ORDER BY date ASC
   `).all(...portfolioIds);

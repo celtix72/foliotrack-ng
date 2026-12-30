@@ -77,6 +77,7 @@ function getUserPortfolioAssets(userId) {
         JOIN transactions t ON t.assetTicker = a.ticker
         JOIN portfolios p ON p.id = t.portfolioId
         WHERE (p.include_in_totals = 1 OR p.include_in_totals IS NULL)
+          AND (p.is_archived = 0 OR p.is_archived IS NULL)
           AND (a.dataSource IS NULL OR a.dataSource != 'DELISTED')
       `).all();
     } else {
@@ -88,6 +89,7 @@ function getUserPortfolioAssets(userId) {
         INNER JOIN portfolio_users pu ON pu.portfolio_id = p.id
         WHERE pu.user_id = ?
           AND (p.include_in_totals = 1 OR p.include_in_totals IS NULL)
+          AND (p.is_archived = 0 OR p.is_archived IS NULL)
           AND (a.dataSource IS NULL OR a.dataSource != 'DELISTED')
       `).all(userId);
     }

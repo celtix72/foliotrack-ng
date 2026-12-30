@@ -491,4 +491,185 @@ describe('Portfolio Full CRUD & Multi-Portfolio Selector Verification', () => {
     assert.ok(detailDesktopHtml.includes('statNavLabel'));
     assert.ok(detailMobileHtml.includes('mStatNavLabel'));
   });
+
+  test('Portfolio archiving: requires 0 cash & 0 assets, hides account from portfolios list, blocks new txs, and preserves historical transactions & realized gains', async () => {
+    const yesterdayStr = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+    const twoDaysAgoStr = new Date(Date.now() - 2 * 86400000).toISOString().split('T')[0];
+
+    // 1. Create a portfolio with initialCash = 2000 EUR
+    const createRes = await fetch(`${baseUrl}/api/portfolios`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        name: 'Conto Da Archiviare',
+        type: 'Trading',
+        currency: 'EUR',
+        costBasisMethod: 'WAC',
+        initialCash: 2000,
+        startDate: twoDaysAgoStr,
+        include_in_totals: 1
+      })
+    });
+    assert.equal(createRes.status, 201);
+    const archId = (await createRes.json()).portfolio.id;
+
+    // Cannot archive while cash != 0
+    const rejectCashRes = await fetch(`${baseUrl}/api/portfolios/${archId}/archive`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(rejectCashRes.status, 400);
+    assert.ok((await rejectCashRes.json()).error.includes('liquidità pari a 0'));
+
+    // 2. Buy 10 shares of TEST_ARCH @ 100 EUR -> cash 1000, asset 1
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: archId,
+        type: 'BUY',
+        assetTicker: 'TEST_ARCH',
+        date: twoDaysAgoStr,
+        quantity: 10,
+        price: 100
+      })
+    });
+
+    // Sell all 10 shares @ 150 EUR -> realized gain +500 EUR, cash 2500, assets 0
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: archId,
+        type: 'SELL',
+        assetTicker: 'TEST_ARCH',
+        date: yesterdayStr,
+        quantity: 10,
+        price: 150
+      })
+    });
+
+    // Buy 1 more share and check cannot archive with active asset even if cash were 0
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: archId,
+        type: 'BUY',
+        assetTicker: 'TEST_ARCH',
+        date: yesterdayStr,
+        quantity: 1,
+        price: 2500
+      })
+    });
+    const rejectAssetRes = await fetch(`${baseUrl}/api/portfolios/${archId}/archive`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(rejectAssetRes.status, 400);
+    assert.ok((await rejectAssetRes.json()).error.includes('Asset attivi: 1'));
+
+    // Sell that 1 share @ 2500 (realized gain still +500), then withdraw all 2500 -> cash 0, assets 0
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: archId,
+        type: 'SELL',
+        assetTicker: 'TEST_ARCH',
+        date: yesterdayStr,
+        quantity: 1,
+        price: 2500
+      })
+    });
+    await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({
+        portfolioId: archId,
+        type: 'WITHDRAWAL',
+        date: yesterdayStr,
+        amount: 2500,
+        notes: 'Azzeramento conto'
+      })
+    });
+
+    // Record baseline totals before archiving
+    const beforeList = await (await fetch(`${baseUrl}/api/portfolios`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    const realizedBefore = beforeList.totals.realizedPnl;
+    const investedBefore = beforeList.totals.investedCapital;
+
+    // 3. Archive portfolio -> succeeds!
+    const archRes = await fetch(`${baseUrl}/api/portfolios/${archId}/archive`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(archRes.status, 200);
+    const archData = await archRes.json();
+    assert.equal(archData.success, true);
+    assert.equal(archData.portfolio.is_archived, 1);
+
+    // 4. Verify GET /api/portfolios hides archived account from active list, keeps historical gains & closedPositions in totals!
+    const afterList = await (await fetch(`${baseUrl}/api/portfolios`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.ok(!afterList.portfolios.some(p => p.id === archId), 'Archived portfolio must NOT appear in active portfolios list');
+    assert.ok(afterList.archivedCount >= 1);
+    assert.equal(Math.round(afterList.totals.realizedPnl), Math.round(realizedBefore), 'Historical realizedPnl must be preserved');
+    assert.equal(Math.round(afterList.totals.investedCapital), Math.round(investedBefore), 'Historical investedCapital must be preserved');
+    assert.ok(
+      Array.isArray(afterList.totals.closedPositions) && afterList.totals.closedPositions.some(cp => cp.ticker === 'TEST_ARCH'),
+      'Closed positions from archived portfolio must be preserved in totals.closedPositions'
+    );
+
+    // ?includeArchived=1 returns it for transactions filter
+    const withArchList = await (await fetch(`${baseUrl}/api/portfolios?includeArchived=1`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.ok(withArchList.portfolios.some(p => p.id === archId && p.is_archived === 1));
+
+    // 5. Historical transactions remain accessible, while adding new transactions to archived portfolio is blocked
+    const txHist = await (await fetch(`${baseUrl}/api/transactions?portfolioId=${archId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.equal(txHist.success, true);
+    assert.ok(txHist.total >= 5, 'All historical transactions must remain queryable');
+    assert.equal(txHist.transactions[0].portfolioArchived, 1);
+
+    const newTxBlocked = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+      body: JSON.stringify({ portfolioId: archId, type: 'DEPOSIT', date: yesterdayStr, amount: 100 })
+    });
+    assert.equal(newTxBlocked.status, 400);
+    assert.ok((await newTxBlocked.json()).error.includes('archiviato'));
+
+    // 6. Reports & History APIs still preserve archived account's historical gains & flows
+    const repRes = await (await fetch(`${baseUrl}/api/reports/portfolio-data?portfolioId=${archId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.equal(repRes.success, true);
+    assert.equal(repRes.portfolios[0].realizedPnl, 500);
+
+    const histPerf = await (await fetch(`${baseUrl}/api/history/performance?portfolioId=all&range=1M`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.equal(histPerf.success, true);
+    assert.ok(Array.isArray(histPerf.series) && histPerf.series.length > 0);
+
+    // 7. Unarchive restores portfolio cleanly & UI script contains archivePortfolio handler
+    const unarchRes = await fetch(`${baseUrl}/api/portfolios/${archId}/unarchive`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(unarchRes.status, 200);
+    const restoredList = await (await fetch(`${baseUrl}/api/portfolios`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    })).json();
+    assert.ok(restoredList.portfolios.some(p => p.id === archId));
+    const pageJs = fs.readFileSync(path.join(__dirname, '../public/portfolios_page.js'), 'utf8');
+    assert.ok(pageJs.includes('async function archivePortfolio('));
+  });
 });

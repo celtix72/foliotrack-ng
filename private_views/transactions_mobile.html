@@ -182,12 +182,12 @@
 
     async function loadMobilePortfolios() {
       try {
-        const res = await fetch('/api/portfolios');
+        const res = await fetch('/api/portfolios?includeArchived=1');
         const data = await res.json();
         if (data.success && data.portfolios) {
           const select = document.getElementById('mFilterPortfolio');
           select.innerHTML = '<option value="">Tutti</option>' + data.portfolios.map(p => `
-            <option value="${p.id}">${p.name}</option>
+            <option value="${p.id}">${p.name}${p.is_archived ? ' [Arch.]' : ''}</option>
           `).join('');
 
           const urlParams = new URLSearchParams(window.location.search);
@@ -317,7 +317,7 @@
               <!-- Line 2: Conto + Qty/Price/Note (Left) | Quick Actions (Right) -->
               <div class="flex items-center justify-between text-[10px] font-mono text-gray-400 min-w-0">
                 <div class="flex items-center space-x-1.5 truncate min-w-0">
-                  <span class="text-gray-500 dark:text-gray-400 font-medium truncate max-w-[90px]">${t.portfolioName || ''}</span>
+                  <span class="text-gray-500 dark:text-gray-400 font-medium truncate max-w-[90px]">${t.portfolioName || ''}${t.portfolioArchived ? ' [Arch.]' : ''}</span>
                   ${detailText ? `<span class="text-gray-400 dark:text-gray-500 truncate max-w-[160px]">• ${detailText}</span>` : ''}
                 </div>
                 <div class="flex items-center space-x-1 flex-shrink-0 ml-1">
