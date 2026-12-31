@@ -4396,6 +4396,8 @@
         mainDatasetLabel = `Rendimento ${range} (%)`;
       }
 
+      const isMetricReturn = !isMetricNav && !isMetricVol;
+
       // Build cash-flow markers (DEPOSIT, WITHDRAWAL, TRANSFER) along the line when displaying VALORE (NAV)
       const flowsByIdx = {};
       if (isMetricNav) {
@@ -4554,6 +4556,143 @@
         });
       }
 
+      // Build BUY/SELL trade activity markers along the curve when displaying RENDIMENTO (%)
+      const tradesByIdx = {};
+      if (isMetricReturn) {
+        const idxByDateT = {};
+        series.forEach((s, i) => { idxByDateT[s.date] = i; });
+        series.forEach((s, i) => {
+          if (Array.isArray(s.tradeActivities) && s.tradeActivities.length > 0) {
+            tradesByIdx[i] = s.tradeActivities.slice();
+          }
+        });
+        if (Object.keys(tradesByIdx).length === 0 && Array.isArray(data.tradeActivities)) {
+          data.tradeActivities.forEach(tr => {
+            const idx = idxByDateT[tr.date];
+            if (idx !== undefined) {
+              if (!tradesByIdx[idx]) tradesByIdx[idx] = [];
+              tradesByIdx[idx].push(tr);
+            }
+          });
+        }
+      }
+
+      const tradePointIndices = Object.keys(tradesByIdx).map(Number);
+      const hasTradeMarkers = isMetricReturn && tradePointIndices.length > 0;
+      const tradeDataPoints = [];
+      const tradePointColors = [];
+      const tradePointRadii = [];
+      const tradePointStyles = [];
+      const tradePointRotations = [];
+      if (hasTradeMarkers) {
+        const dotR = isMobileDashboard() ? 5 : 6;
+        for (let i = 0; i < series.length; i++) {
+          const list = tradesByIdx[i];
+          if (list && list.length > 0) {
+            const yVal = series[i].periodReturnPercent !== undefined ? series[i].periodReturnPercent : series[i].returnPercent;
+            tradeDataPoints.push(yVal);
+            tradePointRadii.push(dotR);
+            const hasBuy = list.some(x => x.type === 'BUY');
+            const hasSell = list.some(x => x.type === 'SELL');
+            if (hasBuy && hasSell) {
+              tradePointColors.push('#8b5cf6'); // Violet diamond: both BUY & SELL
+              tradePointStyles.push('rectRot');
+              tradePointRotations.push(0);
+            } else if (hasBuy) {
+              tradePointColors.push('#10b981'); // Emerald upward triangle: BUY
+              tradePointStyles.push('triangle');
+              tradePointRotations.push(0);
+            } else {
+              tradePointColors.push('#f43f5e'); // Rose downward triangle: SELL
+              tradePointStyles.push('triangle');
+              tradePointRotations.push(180);
+            }
+          } else {
+            tradeDataPoints.push(null);
+            tradePointRadii.push(0);
+            tradePointColors.push('transparent');
+            tradePointStyles.push('circle');
+            tradePointRotations.push(0);
+          }
+        }
+      }
+
+      const formatCompactTradeBadge = (list) => {
+        if (!list || list.length === 0) return '';
+        const buys = list.filter(x => x.type === 'BUY');
+        const sells = list.filter(x => x.type === 'SELL');
+        if (list.length === 1) {
+          const t = list[0];
+          const prefix = t.type === 'BUY' ? '▲' : '▼';
+          return `${prefix} ${t.ticker}`;
+        }
+        const tickers = [...new Set(list.map(x => x.ticker))];
+        if (buys.length > 0 && sells.length === 0) {
+          return tickers.length === 1 ? `▲ ${tickers[0]} ×${buys.length}` : `▲ ${buys.length} BUY`;
+        }
+        if (sells.length > 0 && buys.length === 0) {
+          return tickers.length === 1 ? `▼ ${tickers[0]} ×${sells.length}` : `▼ ${sells.length} SELL`;
+        }
+        return `⇅ ${buys.length}B/${sells.length}S`;
+      };
+
+      const tradeMarkersPlugin = {
+        id: 'perfTradeMarkers',
+        afterDatasetsDraw(chart) {
+          if (!hasTradeMarkers) return;
+          const dsIndex = chart.data.datasets.findIndex(d => d._isTradeOverlay);
+          if (dsIndex < 0) return;
+          const meta = chart.getDatasetMeta(dsIndex);
+          if (!meta || !meta.data) return;
+
+          const ctxChart = chart.ctx;
+          const area = chart.chartArea;
+          const isMob = isMobileDashboard();
+          const minGap = isMob ? 58 : 54;
+          let lastDrawnX = -Infinity;
+
+          ctxChart.save();
+          ctxChart.font = `bold ${isMob ? 8 : 9}px "JetBrains Mono", monospace`;
+          ctxChart.textAlign = 'center';
+          ctxChart.textBaseline = 'middle';
+
+          meta.data.forEach((element, idx) => {
+            const list = tradesByIdx[idx];
+            if (!list || list.length === 0) return;
+            const pos = element.tooltipPosition ? element.tooltipPosition() : { x: element.x, y: element.y };
+            if (!pos || isNaN(pos.x) || isNaN(pos.y)) return;
+            if (Math.abs(pos.x - lastDrawnX) < minGap) return;
+
+            const badgeText = formatCompactTradeBadge(list);
+            const textW = ctxChart.measureText(badgeText).width;
+            const pillW = textW + 8;
+            const pillH = isMob ? 13 : 15;
+            const rawX = Math.max(area.left + pillW / 2 + 2, Math.min(area.right - pillW / 2 - 2, pos.x));
+            const placeBelow = (pos.y - area.top) < 24;
+            const pillY = placeBelow ? pos.y + 15 : pos.y - 15;
+            const pillX = rawX - pillW / 2;
+
+            ctxChart.fillStyle = tradePointColors[idx] || '#10b981';
+            ctxChart.beginPath();
+            if (typeof ctxChart.roundRect === 'function') {
+              ctxChart.roundRect(pillX, pillY - pillH / 2, pillW, pillH, 4);
+            } else {
+              ctxChart.rect(pillX, pillY - pillH / 2, pillW, pillH);
+            }
+            ctxChart.fill();
+            ctxChart.strokeStyle = '#ffffff';
+            ctxChart.lineWidth = 1;
+            ctxChart.stroke();
+
+            ctxChart.fillStyle = '#ffffff';
+            ctxChart.fillText(badgeText, rawX, pillY);
+            lastDrawnX = rawX;
+          });
+
+          ctxChart.restore();
+        }
+      };
+
       let bValues = [];
       if (hasBenchmark && data.benchmark) {
         bValues = data.benchmark.series.map(b => isMetricVol ? (b.rollingVolatility !== undefined ? b.rollingVolatility : (data.benchmark.annualizedVolatility || 0)) : b.returnPercent);
@@ -4571,6 +4710,25 @@
           pointBackgroundColor: '#a855f7',
           pointBorderColor: '#ffffff',
           pointBorderWidth: 1.5
+        });
+      }
+
+      if (hasTradeMarkers) {
+        datasets.push({
+          _isTradeOverlay: true,
+          label: 'Operazioni BUY / SELL',
+          data: tradeDataPoints,
+          borderColor: 'transparent',
+          borderWidth: 0,
+          showLine: false,
+          pointRadius: tradePointRadii,
+          pointHoverRadius: 8,
+          pointBackgroundColor: tradePointColors,
+          pointBorderColor: '#ffffff',
+          pointBorderWidth: 1.5,
+          pointStyle: tradePointStyles,
+          rotation: tradePointRotations,
+          order: 1
         });
       }
 
@@ -4592,6 +4750,7 @@
 
       const activePlugins = [];
       if (hasFlowMarkers) activePlugins.push(cashFlowMarkersPlugin);
+      if (hasTradeMarkers) activePlugins.push(tradeMarkersPlugin);
       if (chartBrushPlugin) activePlugins.push(chartBrushPlugin);
 
       activeCharts['chart-performance'] = new Chart(liveCanvas, {
@@ -4617,7 +4776,11 @@
                 boxWidth: 12,
                 boxHeight: 2,
                 font: { family: 'JetBrains Mono', size: isMobileDashboard() ? 8 : 9 },
-                color: textColor
+                color: textColor,
+                filter: (legendItem, chartData) => {
+                  const ds = chartData?.datasets?.[legendItem.datasetIndex];
+                  return !ds?._isCashFlowOverlay && !ds?._isTradeOverlay;
+                }
               }
             },
             tooltip: {
@@ -4650,7 +4813,21 @@
                       return ` ${icon} ${typeLbl}: ${signStr}${portTag}${noteTag}`;
                     });
                   }
-                  if (ctx.datasetIndex > 0 && hasBenchmark && data.benchmark) {
+                  if (ctx.dataset._isTradeOverlay) {
+                    const list = tradesByIdx[idx];
+                    if (!list || list.length === 0) return null;
+                    const showPortName = !portfolioId || portfolioId === 'all';
+                    return list.map(tr => {
+                      const icon = tr.type === 'BUY' ? '🟢 BUY' : '🔴 SELL';
+                      const qtyStr = Number(tr.quantity || 0).toLocaleString('it-IT', { maximumFractionDigits: 4 });
+                      const ccySym = tr.currency === 'USD' ? '$' : (tr.currency === 'GBP' ? '£' : (tr.currency === 'CHF' ? 'CHF' : '€'));
+                      const priceStr = `${ccySym} ${Number(tr.price || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                      const amtStr = tr.amount > 0 ? ` (${formatEur(tr.amount)})` : '';
+                      const portTag = showPortName && tr.portfolioName ? ` [${tr.portfolioName}]` : '';
+                      return ` ${icon} ${tr.ticker}: ${qtyStr} @ ${priceStr}${amtStr}${portTag}`;
+                    });
+                  }
+                  if (ctx.datasetIndex > 0 && !ctx.dataset._isCashFlowOverlay && !ctx.dataset._isTradeOverlay && hasBenchmark && data.benchmark) {
                     if (isMetricVol) {
                       const bVol = bValues[idx] !== undefined ? bValues[idx] : (data.benchmark.annualizedVolatility || 0);
                       return ` ${data.benchmark.name}: ${Number(bVol).toFixed(2)}% vol. rolling`;
@@ -4670,7 +4847,7 @@
                     : ` Portafoglio (${scopeTag}): ${formatPct(itemPeriodPct)}`;
                 },
                 afterLabel: (ctx) => {
-                  if (ctx.dataset._isCashFlowOverlay || (ctx.datasetIndex > 0 && hasBenchmark)) return [];
+                  if (ctx.dataset._isCashFlowOverlay || ctx.dataset._isTradeOverlay || (ctx.datasetIndex > 0 && hasBenchmark)) return [];
                   const idx = ctx.dataIndex;
                   const item = series[idx];
                   if (!item) return [];

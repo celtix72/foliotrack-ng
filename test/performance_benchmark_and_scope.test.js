@@ -404,4 +404,60 @@ describe('Performance Chart Benchmark Index Comparison & Asset Scope Filtering',
     const js = fs.readFileSync(path.join(__dirname, '../public/dashboard.js'), 'utf8');
     assert.ok(js.includes("fallbackParams.append('scope', 'all')"), 'dashboard.js must fall back to scope=all when filtered scope yields empty series');
   });
+
+  test('GET /api/history/performance returns BUY/SELL tradeActivities and dashboard.js renders Rendimenti trade overlay & tooltips', async () => {
+    const today = new Date().toISOString().split('T')[0];
+    const sellDate = addDaysToDateStr(today, -3);
+    const sellRes = await fetch(`${baseUrl}/api/transactions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`
+      },
+      body: JSON.stringify({
+        portfolioId: investmentPortfolioId,
+        type: 'SELL',
+        assetTicker: 'AAPL',
+        date: `${sellDate} 14:30:00`,
+        quantity: 5,
+        price: 195.0,
+        commission: 2.5
+      })
+    });
+    assert.equal(sellRes.status, 201);
+
+    // 1. Single portfolio returns both AAPL + BTP-2030 BUY and AAPL SELL in tradeActivities & attached series points
+    const res = await fetch(`${baseUrl}/api/history/performance?range=1M&portfolioId=${investmentPortfolioId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.success, true);
+    assert.ok(Array.isArray(data.tradeActivities), 'Response must include tradeActivities array');
+    const aaplBuy = data.tradeActivities.find(t => t.type === 'BUY' && t.ticker === 'AAPL');
+    const btpBuy = data.tradeActivities.find(t => t.type === 'BUY' && t.ticker === 'BTP-2030');
+    const aaplSell = data.tradeActivities.find(t => t.type === 'SELL' && t.ticker === 'AAPL');
+    assert.ok(aaplBuy && aaplBuy.quantity === 20, `Must expose AAPL BUY trade activity (start=${data.startDate}, end=${data.endDate}, trades=${JSON.stringify(data.tradeActivities)})`);
+    assert.ok(btpBuy && btpBuy.quantity === 30, 'Must expose BTP-2030 BUY trade activity');
+    assert.ok(aaplSell && aaplSell.quantity === 5 && aaplSell.date === sellDate, 'Must expose AAPL SELL trade activity');
+
+    const sellPoint = data.series.find(s => s.date === sellDate);
+    assert.ok(sellPoint && Array.isArray(sellPoint.tradeActivities) && sellPoint.tradeActivities.some(t => t.id === aaplSell.id),
+      'Matching series date point must attach tradeActivities');
+
+    // 2. scope=equity_only filters tradeActivities to EQUITY assets only (includes AAPL, excludes BTP-2030 bond)
+    const eqRes = await fetch(`${baseUrl}/api/history/performance?range=1M&scope=equity_only&portfolioId=${investmentPortfolioId}`, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    });
+    assert.equal(eqRes.status, 200);
+    const eqData = await eqRes.json();
+    assert.ok(eqData.tradeActivities.some(t => t.ticker === 'AAPL'));
+    assert.ok(!eqData.tradeActivities.some(t => t.ticker === 'BTP-2030'), 'equity_only scope must exclude bond trades');
+
+    // 3. Frontend dashboard.js renders Rendimenti BUY/SELL overlay and tooltip details
+    const js = fs.readFileSync(path.join(__dirname, '../public/dashboard.js'), 'utf8');
+    assert.ok(js.includes('_isTradeOverlay: true'), 'dashboard.js must add _isTradeOverlay dataset on Rendimenti chart');
+    assert.ok(js.includes("id: 'perfTradeMarkers'"), 'dashboard.js must define perfTradeMarkers plugin');
+    assert.ok(js.includes('isMetricReturn') && js.includes('tradesByIdx'), 'dashboard.js must show BUY/SELL trades when viewing Rendimenti');
+  });
 });

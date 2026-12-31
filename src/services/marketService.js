@@ -891,7 +891,7 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
       continue;
     }
 
-    const earliestTxDateStr = txs[0].date ? txs[0].date.split('T')[0] : startDateStr;
+    const earliestTxDateStr = txs[0].date ? String(txs[0].date).slice(0, 10) : startDateStr;
     const effectiveStartStr = earliestTxDateStr > startDateStr ? earliestTxDateStr : startDateStr;
 
     const hasInitialDeposit = txs.some(t => t.type === 'DEPOSIT' && t.notes === 'Deposito iniziale');
@@ -903,7 +903,7 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
     let txIdx = 0;
 
     // Apply transactions prior to effectiveStartStr
-    while (txIdx < txs.length && (txs[txIdx].date.split('T')[0] < effectiveStartStr)) {
+    while (txIdx < txs.length && (String(txs[txIdx].date || '').slice(0, 10) < effectiveStartStr)) {
       const tx = txs[txIdx];
       applyTxToSimulation(tx, positions, (delta) => { currentCash += delta; }, (delta) => { netDeposits += delta; }, lastKnownPrices, (delta) => { equityNetDeposits += delta; }, assetMeta);
       txIdx++;
@@ -918,7 +918,7 @@ function reconstructPortfolioHistoryFromQuotes(portfolioId = null, daysBack = 18
         const dateStr = curDateStr;
 
         // Apply transactions up to current date
-        while (txIdx < txs.length && txs[txIdx].date.split('T')[0] <= dateStr) {
+        while (txIdx < txs.length && String(txs[txIdx].date || '').slice(0, 10) <= dateStr) {
           const tx = txs[txIdx];
           applyTxToSimulation(tx, positions, (delta) => { currentCash += delta; }, (delta) => { netDeposits += delta; }, lastKnownPrices, (delta) => { equityNetDeposits += delta; }, assetMeta);
           txIdx++;

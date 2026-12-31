@@ -627,8 +627,8 @@ router.get('/performance', async (req, res) => {
   const cashFlows = [];
   if (series.length > 0 && !isEquityOnly) {
     try {
-      const startSeriesDate = series[0].date;
-      const endSeriesDate = series[series.length - 1].date;
+      const startSeriesDate = String(series[0].date).slice(0, 10);
+      const endSeriesDate = String(series[series.length - 1].date).slice(0, 10);
       const flowRows = db.prepare(`
         SELECT t.id, t.portfolioId, p.name as portfolioName, UPPER(t.type) as type,
                substr(t.date, 1, 10) as txDate, t.amount, t.quantity, t.price, t.notes
@@ -676,6 +676,96 @@ router.get('/performance', async (req, res) => {
     }
   }
 
+  // Collect BUY and SELL trade activities within the series date window
+  const tradeActivities = [];
+  if (series.length > 0) {
+    try {
+      const startSeriesDate = String(series[0].date).slice(0, 10);
+      const endSeriesDate = String(series[series.length - 1].date).slice(0, 10);
+      const tradeRows = db.prepare(`
+        SELECT t.id, t.portfolioId, p.name as portfolioName, p.currency as portCurrency, UPPER(t.type) as type,
+               UPPER(TRIM(t.assetTicker)) as ticker, substr(t.date, 1, 10) as txDate,
+               t.quantity, t.price, t.commission, t.tax, t.exchangeRate, t.amount,
+               t.notes,
+               a.name as assetName, a.type as assetType, a.sector as assetSector, a.currency as assetCurrency
+        FROM transactions t
+        JOIN portfolios p ON t.portfolioId = p.id
+        LEFT JOIN assets a ON UPPER(t.assetTicker) = UPPER(a.ticker)
+        WHERE t.portfolioId ${portfolioScopeSql}
+          AND UPPER(t.type) IN ('BUY', 'SELL')
+          AND t.assetTicker IS NOT NULL
+          AND TRIM(t.assetTicker) != ''
+          AND substr(t.date, 1, 10) >= ?
+          AND substr(t.date, 1, 10) <= ?
+        ORDER BY substr(t.date, 1, 10) ASC, t.id ASC
+      `).all(...portfolioScopeParams, startSeriesDate, endSeriesDate);
+
+      const seriesIndexByDate = new Map();
+      series.forEach((s, idx) => seriesIndexByDate.set(s.date, idx));
+
+      for (const tr of tradeRows) {
+        const notesStr = String(tr.notes || '');
+        if (
+          notesStr.includes('[FP_REBATE_UNITS]') ||
+          notesStr.includes('[FP_FEE_UNITS]') ||
+          notesStr.includes('[FP_STORNO]') ||
+          notesStr.includes('[FP_SWITCH_IN]') ||
+          notesStr.includes('[FP_SWITCH_OUT]')
+        ) {
+          continue;
+        }
+        if (isEquityOnly) {
+          let isEq = false;
+          try {
+            isEq = resolveAssetTaxInfo({
+              ticker: tr.ticker,
+              name: tr.assetName || tr.ticker,
+              type: tr.assetType,
+              sector: tr.assetSector
+            }).taxCategory === 'EQUITY';
+          } catch {
+            isEq = String(tr.assetType || '').toUpperCase() === 'EQUITY';
+          }
+          if (!isEq) continue;
+        }
+
+        const qty = Number(tr.quantity) || 0.0;
+        const price = Number(tr.price) || 0.0;
+        if (qty <= 0) continue;
+        const amountEur = Math.abs(computeTransactionCashDelta(tr));
+        const tradeItem = {
+          id: tr.id,
+          date: tr.txDate,
+          type: tr.type,
+          ticker: tr.ticker,
+          assetName: tr.assetName || tr.ticker,
+          currency: String(tr.assetCurrency || tr.portCurrency || 'EUR').toUpperCase(),
+          quantity: Number(qty.toFixed(6)),
+          price: Number(price.toFixed(4)),
+          amount: Number(amountEur.toFixed(2)),
+          portfolioId: tr.portfolioId,
+          portfolioName: tr.portfolioName || '',
+          notes: notesStr
+        };
+        tradeActivities.push(tradeItem);
+
+        let targetIdx = seriesIndexByDate.get(tr.txDate);
+        if (targetIdx === undefined) {
+          targetIdx = series.findIndex(s => s.date >= tr.txDate);
+          if (targetIdx < 0) targetIdx = series.length - 1;
+        }
+        if (targetIdx >= 0 && series[targetIdx]) {
+          if (!Array.isArray(series[targetIdx].tradeActivities)) {
+            series[targetIdx].tradeActivities = [];
+          }
+          series[targetIdx].tradeActivities.push(tradeItem);
+        }
+      }
+    } catch (err) {
+      console.warn('[History TradeActivities Warning]', err.message);
+    }
+  }
+
   return res.json({
     success: true,
     range,
@@ -691,6 +781,7 @@ router.get('/performance', async (req, res) => {
     portfolioVolatility,
     series,
     cashFlows,
+    tradeActivities,
     benchmark: benchmarkData
   });
 });
