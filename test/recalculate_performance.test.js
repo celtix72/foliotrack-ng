@@ -235,5 +235,44 @@ describe('Historical Performance On-Demand Recalculation & Reconstruction Engine
       assert.equal(rows[i].date, expectedDate, `Unexpected gap between ${prevDate} and ${rows[i].date}`);
     }
   });
+
+  test('computePerformanceMetricsFromHistory handles flow-adjusted TWR, day-0 commissions, weekday volatility, and time-consistent Sharpe', () => {
+    // 1. Flow-adjusted TWR: small opening balance (1000) receives +50000 deposit and gains +2% => +2.00% (not +102%)
+    const flowRows = [
+      { date: '2024-01-01', totalValue: 990, cashValue: 990, assetValue: 0, netDeposits: 1000 }, // -10 day-0 fee
+      { date: '2024-01-02', totalValue: 52009.8, cashValue: 0, assetValue: 52009.8, netDeposits: 51000 } // +50000 flow, 50990 * 1.02 = 52009.8
+    ];
+    const flowMetrics = computePerformanceMetricsFromHistory(flowRows, [999], []);
+    assert.equal(flowMetrics.totalGain, 1009.8);
+    assert.equal(flowMetrics.periodGain.ALL, 1009.8, 'periodGain.ALL must equal totalGain including day-0 fee');
+    assert.ok(Math.abs(flowMetrics.twr.ALL - 0.98) < 0.05, `Expected combined TWR (~0.99 * 1.02 - 1 = +0.98%), got ${flowMetrics.twr.ALL}`);
+
+    // 2. Multi-year series with weekend flat padding: 2024-01-01 -> 2026-01-01 (+10%/yr on year 1, +2% on year 2)
+    // Ensures weekend flat days do not dilute volatility and Sharpe compares all-time CAGR vs all-time volatility
+    const multiRows = [];
+    let d = '2024-01-01';
+    let val = 10000;
+    let step = 0;
+    while (d <= '2026-01-01') {
+      const dow = new Date(`${d}T12:00:00Z`).getUTCDay();
+      if (dow !== 0 && dow !== 6 && d > '2024-01-01') {
+        const isYear1 = d <= '2025-01-01';
+        const dailyDrift = isYear1 ? 0.0005 : 0.00005;
+        const osc = (step % 2 === 0 ? 0.008 : -0.0075);
+        val = val * (1 + dailyDrift + osc);
+        step++;
+      }
+      multiRows.push({ date: d, totalValue: val, cashValue: val, assetValue: 0, netDeposits: 10000 });
+      d = addDaysToDateStr(d, 1);
+    }
+
+    const m = computePerformanceMetricsFromHistory(multiRows, [999], []);
+    // With ~+/-0.775% weekday swings (~0.775% * sqrt(252) ~ 12.3%), volatility must NOT drop ~17% from weekends
+    assert.ok(m.annualizedVolatility >= 11.5 && m.annualizedVolatility <= 13.5, `Expected ~12.3% weekday volatility, got ${m.annualizedVolatility}%`);
+    assert.ok(m.cagrAll > m.twr['1Y'], 'Multi-year cagrAll must reflect full 2Y compounding rather than 1Y dip alone');
+    const expectedSharpe = Number(((m.cagrAll - 2.5) / m.annualizedVolatility).toFixed(2));
+    assert.equal(m.sharpeRatio, expectedSharpe, 'Sharpe Ratio must compare full-span cagrAll against full-span volatility');
+    assert.ok(m.periodYears.ALL >= 1.99 && m.periodYears.ALL <= 2.01);
+  });
 });
 

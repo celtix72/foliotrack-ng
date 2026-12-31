@@ -3670,7 +3670,10 @@
     mwrr: (data) => {
       const m = data.performanceMetrics || {};
       const xirrVal = m.xirr !== undefined ? Number(m.xirr) : 0;
-      const roiVal = m.roi !== undefined ? Number(m.roi) : (Number(data.totals?.unrealizedPnlPercent) || 0);
+      const totVal = Number(data.totals?.totalValue) || 0;
+      const invCap = Number(data.totals?.investedCapital) || 0;
+      const fallbackRoi = invCap > 0 ? ((totVal - invCap) / invCap) * 100 : (Number(data.totals?.unrealizedPnlPercent) || 0);
+      const roiVal = m.roi !== undefined ? Number(m.roi) : fallbackRoi;
       const isPos = xirrVal >= 0;
       return `
         <div class="h-full flex flex-col justify-between">
@@ -3712,7 +3715,7 @@
           </div>
           <div class="my-1.5 flex items-baseline justify-between">
             <div class="text-2xl font-bold font-mono tabular-nums tracking-tight text-rose-600 dark:text-rose-400">
-              -${curDd.toFixed(2)}%
+              ${curDd > 0.005 ? `-${curDd.toFixed(2)}%` : '0.00%'}
             </div>
             <div class="text-[11px] font-mono text-gray-500">da ATH</div>
           </div>
@@ -3755,7 +3758,7 @@
             <div class="bg-gray-50 dark:bg-white/5 p-2 rounded-lg border border-gray-100 dark:border-white/5">
               <div class="text-[10px] uppercase font-mono text-gray-400 flex items-center justify-between">
                 <span>Sharpe</span>
-                ${renderTooltip("Indice di Sharpe: rapporto tra extra-rendimento (rispetto al tasso risk-free del 2,5%) e la volatilità. Più è alto (> 1,0), maggiore è il rendimento ottenuto per ciascuna unità di rischio.", "Indice di Sharpe")}
+                ${renderTooltip("Indice di Sharpe: rapporto tra extra-rendimento annuo composto (CAGR TWRR rispetto al tasso risk-free del 2,5%) e la volatilità annualizzata sullo stesso orizzonte. Più è alto (> 1,0), migliore è l'efficienza rendimento/rischio.", "Indice di Sharpe")}
               </div>
               <div class="text-sm sm:text-base font-bold font-mono tabular-nums ${sharpe >= 1 ? 'text-emerald-600 dark:text-emerald-400' : (sharpe < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-gray-900 dark:text-white')}">${sharpe >= 0 ? '+' : ''}${sharpe.toFixed(2)}</div>
             </div>
@@ -3834,13 +3837,26 @@
         const gVal = gainMap[p.key] !== undefined ? Number(gainMap[p.key]) : null;
         const hasData = tVal !== null;
         const isPos = (tVal || 0) >= 0;
+        const actualYears = (m.periodYears && m.periodYears[p.key] !== undefined)
+          ? Number(m.periodYears[p.key])
+          : p.years;
 
         let annStr = '-';
-        if (hasData && p.years && p.years >= 2.0 && tVal > -100) {
-          const ann = (Math.pow(1.0 + tVal / 100.0, 1.0 / p.years) - 1.0) * 100.0;
-          annStr = `${ann >= 0 ? '+' : ''}${ann.toFixed(1)}% a.`;
-        } else if (hasData && p.years === 1.0) {
-          annStr = `${tVal >= 0 ? '+' : ''}${tVal.toFixed(1)}% a.`;
+        if (hasData && tVal > -100) {
+          if (p.key === 'ALL' && actualYears && actualYears >= 1.0) {
+            const ann = (Math.pow(1.0 + tVal / 100.0, 1.0 / actualYears) - 1.0) * 100.0;
+            annStr = `${ann >= 0 ? '+' : ''}${ann.toFixed(1)}% a.`;
+          } else if (p.years && p.years >= 2.0) {
+            const effYears = (actualYears && actualYears > 0.25 && actualYears < p.years * 0.9) ? actualYears : p.years;
+            const ann = (Math.pow(1.0 + tVal / 100.0, 1.0 / effYears) - 1.0) * 100.0;
+            annStr = `${ann >= 0 ? '+' : ''}${ann.toFixed(1)}% a.`;
+          } else if (p.years === 1.0) {
+            if (actualYears && actualYears >= 0.95) {
+              annStr = `${tVal >= 0 ? '+' : ''}${tVal.toFixed(1)}% a.`;
+            } else if (!m.periodYears) {
+              annStr = `${tVal >= 0 ? '+' : ''}${tVal.toFixed(1)}% a.`;
+            }
+          }
         }
 
         let twrBadgeHtml = '<span class="text-[10px] font-mono text-gray-400 leading-none">--</span>';

@@ -327,6 +327,43 @@ router.get('/performance', async (req, res) => {
     ORDER BY date ASC
   `).all(...params);
 
+  // Collect optional baseline anchor row immediately preceding the requested window (so day-1 return & gain are exact)
+  let priorBaselineRow = null;
+  if (isCustomRange || range.toUpperCase() !== 'ALL') {
+    const windowStartBound = isCustomRange ? customStart : null;
+    if (windowStartBound) {
+      priorBaselineRow = db.prepare(`
+        SELECT date,
+               SUM(${isEquityOnly ? 'equityValue' : 'totalValue'}) as totalValue,
+               SUM(${isEquityOnly ? '0' : 'cashValue'}) as cashValue,
+               SUM(${isEquityOnly ? 'equityValue' : 'assetValue'}) as assetValue,
+               SUM(${isEquityOnly ? 'equityNetDeposits' : 'netDeposits'}) as netDeposits
+        FROM portfolio_history
+        WHERE date < ?
+          AND ${isEquityOnly ? '(equityValue > 0 OR ABS(equityNetDeposits) > 0.001)' : '(totalValue > 0 OR ABS(netDeposits) > 0.001 OR cashValue != 0 OR assetValue > 0)'}
+          AND portfolioId ${portfolioScopeSql}
+        GROUP BY date
+        ORDER BY date DESC
+        LIMIT 1
+      `).get(windowStartBound, ...portfolioScopeParams) || null;
+    } else {
+      priorBaselineRow = db.prepare(`
+        SELECT date,
+               SUM(${isEquityOnly ? 'equityValue' : 'totalValue'}) as totalValue,
+               SUM(${isEquityOnly ? '0' : 'cashValue'}) as cashValue,
+               SUM(${isEquityOnly ? 'equityValue' : 'assetValue'}) as assetValue,
+               SUM(${isEquityOnly ? 'equityNetDeposits' : 'netDeposits'}) as netDeposits
+        FROM portfolio_history
+        WHERE date < date('now', '-' || ? || ' days')
+          AND ${isEquityOnly ? '(equityValue > 0 OR ABS(equityNetDeposits) > 0.001)' : '(totalValue > 0 OR ABS(netDeposits) > 0.001 OR cashValue != 0 OR assetValue > 0)'}
+          AND portfolioId ${portfolioScopeSql}
+        GROUP BY date
+        ORDER BY date DESC
+        LIMIT 1
+      `).get(daysBack, ...portfolioScopeParams) || null;
+    }
+  }
+
   // Compute peak, return %, and drawdown
   let peak = 0.0;
   let maxDrawdown = 0.0;
@@ -354,16 +391,26 @@ router.get('/performance', async (req, res) => {
     const gain = totalVal - netDeps;
     const returnPct = netDeps > 0 ? (gain / netDeps) * 100.0 : 0.0;
 
-    // Time-weighted return relative to the start of this requested period
+    // Time-weighted return relative to the start of this requested period (with flow-adjusted base)
     let periodReturnPct = 0.0;
     if (i === 0) {
-      cumFactor = 1.0;
-      periodReturnPct = 0.0;
+      if (priorBaselineRow) {
+        const prevVal = Number(priorBaselineRow.totalValue) || 0.0;
+        const flow = netDeps - (Number(priorBaselineRow.netDeposits) || 0.0);
+        const rDay = computeDailyFlowAdjustedReturn(prevVal, totalVal, flow);
+        cumFactor = 1.0 + rDay;
+      } else if (netDeps > 0 && Math.abs(totalVal - netDeps) > 1e-6) {
+        // Inception day-0 commission or market variation relative to initial capital
+        cumFactor = totalVal / netDeps;
+      } else {
+        cumFactor = 1.0;
+      }
+      periodReturnPct = Number(((cumFactor - 1.0) * 100.0).toFixed(2));
     } else {
       const prev = rows[i - 1];
       const prevVal = Number(prev.totalValue) || 0.0;
       const flow = netDeps - (Number(prev.netDeposits) || 0.0);
-      const rDay = prevVal > 0 ? (totalVal - flow - prevVal) / prevVal : 0.0;
+      const rDay = computeDailyFlowAdjustedReturn(prevVal, totalVal, flow);
       cumFactor *= (1.0 + rDay);
       periodReturnPct = Number(((cumFactor - 1.0) * 100.0).toFixed(2));
     }
@@ -388,45 +435,27 @@ router.get('/performance', async (req, res) => {
   if (series.length > 0) {
     const first = series[0];
     const last = series[series.length - 1];
-    periodGain = (last.totalValue - first.totalValue) - (last.netDeposits - first.netDeposits);
+    if (priorBaselineRow) {
+      periodGain = (last.totalValue - (Number(priorBaselineRow.totalValue) || 0.0)) -
+                   (last.netDeposits - (Number(priorBaselineRow.netDeposits) || 0.0));
+    } else {
+      periodGain = last.totalValue - last.netDeposits;
+    }
     periodReturnPercent = Number(((cumFactor - 1.0) * 100.0).toFixed(2));
   }
 
-  // Calculate portfolio annualized volatility & rolling volatility series for the period
-  const pDailyReturns = [];
-  for (let i = 1; i < series.length; i++) {
-    const prev = series[i - 1];
-    const curr = series[i];
-    const prevVal = Number(prev.totalValue) || 0.0;
-    const currVal = Number(curr.totalValue) || 0.0;
-    const flow = (Number(curr.netDeposits) || 0.0) - (Number(prev.netDeposits) || 0.0);
-    const rDay = prevVal > 0 ? (currVal - flow - prevVal) / prevVal : 0.0;
-    pDailyReturns.push({ date: curr.date, r: rDay });
-  }
-
-  let portfolioVolatility = 0.0;
-  if (pDailyReturns.length >= 2) {
-    const pMean = pDailyReturns.reduce((sum, d) => sum + d.r, 0) / pDailyReturns.length;
-    const pVar = pDailyReturns.reduce((sum, d) => sum + Math.pow(d.r - pMean, 2), 0) / (pDailyReturns.length - 1);
-    portfolioVolatility = Number((Math.sqrt(Math.max(0, pVar)) * Math.sqrt(252) * 100.0).toFixed(2));
-  }
-
-  // Populate rolling 20-day annualized volatility on each series item
+  // Calculate portfolio annualized volatility & rolling volatility series (excluding zero-move market weekends when applicable)
   const ROLLING_WINDOW = 20;
+  const volResult = computeSeriesVolatilityAndRolling(series, ROLLING_WINDOW);
+  const portfolioVolatility = volResult.annualizedVolatility;
+  const pDailyReturns = volResult.dailyReturns;
+  const isWeekdayFiltered = volResult.isWeekdayFiltered;
+  const pPeriodsPerYear = volResult.periodsPerYear;
+
   for (let i = 0; i < series.length; i++) {
-    if (i === 0) {
-      series[i].rollingVolatility = portfolioVolatility;
-      continue;
-    }
-    const startIdx = Math.max(0, i - ROLLING_WINDOW);
-    const windowSlice = pDailyReturns.slice(startIdx, i).map(d => d.r);
-    if (windowSlice.length >= 2) {
-      const wMean = windowSlice.reduce((a, b) => a + b, 0) / windowSlice.length;
-      const wVar = windowSlice.reduce((s, r) => s + Math.pow(r - wMean, 2), 0) / (windowSlice.length - 1);
-      series[i].rollingVolatility = Number((Math.sqrt(Math.max(0, wVar)) * Math.sqrt(252) * 100.0).toFixed(2));
-    } else {
-      series[i].rollingVolatility = portfolioVolatility;
-    }
+    series[i].rollingVolatility = volResult.rollingByIndex[i] !== undefined
+      ? volResult.rollingByIndex[i]
+      : portfolioVolatility;
   }
 
   // Benchmark index comparison processing
@@ -483,55 +512,63 @@ router.get('/performance', async (req, res) => {
             });
           }
 
-          // Benchmark daily returns and annualized volatility
+          // Benchmark daily returns and annualized volatility (aligned with active trading calendar)
+          const bActiveRows = isWeekdayFiltered
+            ? bSeries.filter((row, idx) => idx === 0 || !isWeekendIsoDate(row.date))
+            : bSeries;
           const bDailyReturns = [];
-          for (let i = 1; i < bSeries.length; i++) {
-            const prevClose = Number(bSeries[i - 1].close) || 0.0;
-            const currClose = Number(bSeries[i].close) || 0.0;
+          const bReturnByDate = new Map();
+          for (let i = 1; i < bActiveRows.length; i++) {
+            const prevClose = Number(bActiveRows[i - 1].close) || 0.0;
+            const currClose = Number(bActiveRows[i].close) || 0.0;
             const rB = prevClose > 0 ? (currClose - prevClose) / prevClose : 0.0;
-            bDailyReturns.push({ date: bSeries[i].date, r: rB });
+            bDailyReturns.push({ date: bActiveRows[i].date, r: rB });
+            bReturnByDate.set(bActiveRows[i].date, rB);
           }
 
           let benchmarkVolatility = 0.0;
           if (bDailyReturns.length >= 2) {
             const bMean = bDailyReturns.reduce((s, d) => s + d.r, 0) / bDailyReturns.length;
             const bVar = bDailyReturns.reduce((s, d) => s + Math.pow(d.r - bMean, 2), 0) / (bDailyReturns.length - 1);
-            benchmarkVolatility = Number((Math.sqrt(Math.max(0, bVar)) * Math.sqrt(252) * 100.0).toFixed(2));
+            benchmarkVolatility = Number((Math.sqrt(Math.max(0, bVar)) * Math.sqrt(pPeriodsPerYear) * 100.0).toFixed(2));
           }
 
-          // Rolling 20-day volatility for benchmark series
+          // Rolling 20-day volatility for benchmark series across active dates
+          const bActiveReturnsSoFar = [];
+          let lastRollingB = benchmarkVolatility;
           for (let i = 0; i < bSeries.length; i++) {
-            if (i === 0) {
-              bSeries[i].rollingVolatility = benchmarkVolatility;
-              continue;
+            if (bReturnByDate.has(bSeries[i].date)) {
+              bActiveReturnsSoFar.push(bReturnByDate.get(bSeries[i].date));
+              if (bActiveReturnsSoFar.length >= 2) {
+                const winSliceB = bActiveReturnsSoFar.slice(-ROLLING_WINDOW);
+                const wMeanB = winSliceB.reduce((a, b) => a + b, 0) / winSliceB.length;
+                const wVarB = winSliceB.reduce((s, r) => s + Math.pow(r - wMeanB, 2), 0) / (winSliceB.length - 1);
+                lastRollingB = Number((Math.sqrt(Math.max(0, wVarB)) * Math.sqrt(pPeriodsPerYear) * 100.0).toFixed(2));
+              }
             }
-            const startIdx = Math.max(0, i - ROLLING_WINDOW);
-            const windowSliceB = bDailyReturns.slice(startIdx, i).map(d => d.r);
-            if (windowSliceB.length >= 2) {
-              const wMeanB = windowSliceB.reduce((a, b) => a + b, 0) / windowSliceB.length;
-              const wVarB = windowSliceB.reduce((s, r) => s + Math.pow(r - wMeanB, 2), 0) / (windowSliceB.length - 1);
-              bSeries[i].rollingVolatility = Number((Math.sqrt(Math.max(0, wVarB)) * Math.sqrt(252) * 100.0).toFixed(2));
-            } else {
-              bSeries[i].rollingVolatility = benchmarkVolatility;
-            }
+            bSeries[i].rollingVolatility = lastRollingB;
           }
 
-          // Calculate Beta and Correlation between Portfolio and Benchmark
+          // Calculate Beta and Correlation on aligned active trading dates
           let beta = 1.0;
           let correlation = 1.0;
-          const minLen = Math.min(pDailyReturns.length, bDailyReturns.length);
-          if (minLen >= 5 && benchmarkVolatility > 0 && portfolioVolatility > 0) {
-            const pR = pDailyReturns.slice(0, minLen).map(d => d.r);
-            const bR = bDailyReturns.slice(0, minLen).map(d => d.r);
-            const pM = pR.reduce((a, b) => a + b, 0) / minLen;
-            const bM = bR.reduce((a, b) => a + b, 0) / minLen;
+          const alignedPairs = [];
+          for (const pr of pDailyReturns) {
+            if (bReturnByDate.has(pr.date)) {
+              alignedPairs.push([pr.r, bReturnByDate.get(pr.date)]);
+            }
+          }
+          if (alignedPairs.length >= 5 && benchmarkVolatility > 0 && portfolioVolatility > 0) {
+            const minLen = alignedPairs.length;
+            const pM = alignedPairs.reduce((a, pair) => a + pair[0], 0) / minLen;
+            const bM = alignedPairs.reduce((a, pair) => a + pair[1], 0) / minLen;
 
             let cov = 0.0;
             let bVarTotal = 0.0;
             let pVarTotal = 0.0;
-            for (let k = 0; k < minLen; k++) {
-              const pDiff = pR[k] - pM;
-              const bDiff = bR[k] - bM;
+            for (const [prVal, brVal] of alignedPairs) {
+              const pDiff = prVal - pM;
+              const bDiff = brVal - bM;
               cov += pDiff * bDiff;
               bVarTotal += bDiff * bDiff;
               pVarTotal += pDiff * pDiff;
@@ -796,6 +833,118 @@ router.post('/snapshot', (req, res) => {
   }
 });
 
+function isWeekendIsoDate(dateStr) {
+  if (!dateStr || typeof dateStr !== 'string') return false;
+  const d = new Date(`${dateStr.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return false;
+  const dow = d.getUTCDay();
+  return dow === 0 || dow === 6;
+}
+
+/**
+ * Computes single-step portfolio return adjusting for timing of external cash flows:
+ * - Deposits/inflows (flow >= 0) enter the base before close (Modified Dietz SOD): base = prevVal + flow.
+ * - Withdrawals/outflows (flow < 0) leave against opening capital: base = prevVal.
+ */
+function computeDailyFlowAdjustedReturn(prevVal, currVal, flow) {
+  const gain = currVal - flow - prevVal;
+  const base = flow >= 0 ? (prevVal + flow) : prevVal;
+  if (base > 1e-6) {
+    return gain / base;
+  }
+  return 0.0;
+}
+
+/**
+ * Computes annualized volatility & 20-day rolling volatility across daily history points.
+ * Automatically filters out non-trading weekend days (Sat/Sun) when markets are closed on weekends
+ * so zero-return weekend padding does not dilute volatility by ~sqrt(252/365), while preserving
+ * 365-day annualization for 24/7 crypto-active histories.
+ */
+function computeSeriesVolatilityAndRolling(rows, rollingWindow = 20) {
+  if (!Array.isArray(rows) || rows.length < 2) {
+    return {
+      dailyReturns: [],
+      annualizedVolatility: 0.0,
+      periodsPerYear: 252,
+      isWeekdayFiltered: false,
+      rollingByIndex: {}
+    };
+  }
+
+  let weekendTotal = 0;
+  let weekendActive = 0;
+  for (let i = 1; i < rows.length; i++) {
+    if (isWeekendIsoDate(rows[i].date)) {
+      weekendTotal++;
+      const prevVal = Number(rows[i - 1].totalValue) || 0.0;
+      const currVal = Number(rows[i].totalValue) || 0.0;
+      const flow = (Number(rows[i].netDeposits) || 0.0) - (Number(rows[i - 1].netDeposits) || 0.0);
+      const r = computeDailyFlowAdjustedReturn(prevVal, currVal, flow);
+      if (Math.abs(r) > 1e-6) weekendActive++;
+    }
+  }
+
+  // Only keep weekend days if > 15% of weekend days actually trade (e.g. 24/7 crypto) or short <= 7d series
+  const hasActiveWeekends = weekendTotal > 0 && (weekendActive / weekendTotal) > 0.15;
+  const isWeekdayFiltered = rows.length > 7 && !hasActiveWeekends;
+  const periodsPerYear = hasActiveWeekends ? 365 : 252;
+
+  const activeItems = [];
+  for (let idx = 0; idx < rows.length; idx++) {
+    const r = rows[idx];
+    if (!isWeekdayFiltered || idx === 0 || !isWeekendIsoDate(r.date)) {
+      activeItems.push({ idx, row: r });
+    }
+  }
+
+  const dailyReturns = [];
+  const returnByRowIdx = new Map();
+  for (let i = 1; i < activeItems.length; i++) {
+    const prev = activeItems[i - 1].row;
+    const curr = activeItems[i].row;
+    const prevVal = Number(prev.totalValue) || 0.0;
+    const currVal = Number(curr.totalValue) || 0.0;
+    const flow = (Number(curr.netDeposits) || 0.0) - (Number(prev.netDeposits) || 0.0);
+    if (prevVal > 0 || (flow > 0 && currVal > 0)) {
+      const r = computeDailyFlowAdjustedReturn(prevVal, currVal, flow);
+      dailyReturns.push({ date: curr.date, r });
+      returnByRowIdx.set(activeItems[i].idx, r);
+    }
+  }
+
+  let annualizedVolatility = 0.0;
+  if (dailyReturns.length >= 2) {
+    const mean = dailyReturns.reduce((a, d) => a + d.r, 0) / dailyReturns.length;
+    const variance = dailyReturns.reduce((sum, d) => sum + Math.pow(d.r - mean, 2), 0) / (dailyReturns.length - 1);
+    annualizedVolatility = Number((Math.sqrt(Math.max(0, variance)) * Math.sqrt(periodsPerYear) * 100.0).toFixed(2));
+  }
+
+  const rollingByIndex = {};
+  const activeSlice = [];
+  let lastRolling = annualizedVolatility;
+  for (let i = 0; i < rows.length; i++) {
+    if (returnByRowIdx.has(i)) {
+      activeSlice.push(returnByRowIdx.get(i));
+      if (activeSlice.length >= 2) {
+        const win = activeSlice.slice(-rollingWindow);
+        const wMean = win.reduce((a, b) => a + b, 0) / win.length;
+        const wVar = win.reduce((s, x) => s + Math.pow(x - wMean, 2), 0) / (win.length - 1);
+        lastRolling = Number((Math.sqrt(Math.max(0, wVar)) * Math.sqrt(periodsPerYear) * 100.0).toFixed(2));
+      }
+    }
+    rollingByIndex[i] = lastRolling;
+  }
+
+  return {
+    dailyReturns,
+    annualizedVolatility,
+    periodsPerYear,
+    isWeekdayFiltered,
+    rollingByIndex
+  };
+}
+
 /**
  * Computes comprehensive quantitative performance indicators from daily history rows.
  *
@@ -809,8 +958,11 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
     return {
       twr: { '1M': 0, '3M': 0, '6M': 0, '1Y': 0, '3Y': 0, '5Y': 0, 'ALL': 0 },
       periodGain: { '1M': 0, '3M': 0, '6M': 0, '1Y': 0, '3Y': 0, '5Y': 0, 'ALL': 0 },
+      periodYears: { '1M': 0, '3M': 0, '6M': 0, '1Y': 0, '3Y': 0, '5Y': 0, 'ALL': 0 },
       xirr: 0,
       roi: 0,
+      cagrAll: 0,
+      historySpanYears: 0,
       totalValue: 0,
       investedCapital: 0,
       totalGain: 0,
@@ -852,28 +1004,11 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
 
   const currentDrawdown = peak > 0 ? ((peak - latestValue) / peak) * 100.0 : 0.0;
 
-  // Daily returns for annualized volatility
-  const dailyReturns = [];
-  for (let i = 1; i < historyRows.length; i++) {
-    const prev = historyRows[i - 1];
-    const curr = historyRows[i];
-    const prevVal = Number(prev.totalValue) || 0.0;
-    const currVal = Number(curr.totalValue) || 0.0;
-    const flow = (Number(curr.netDeposits) || 0.0) - (Number(prev.netDeposits) || 0.0);
-    if (prevVal > 0) {
-      const r = (currVal - flow - prevVal) / prevVal;
-      dailyReturns.push(r);
-    }
-  }
+  // Daily returns & annualized volatility (trading days when weekend markets are closed)
+  const volInfo = computeSeriesVolatilityAndRolling(historyRows, 20);
+  const annualizedVolatility = volInfo.dailyReturns.length > 5 ? volInfo.annualizedVolatility : 0.0;
 
-  let annualizedVolatility = 0.0;
-  if (dailyReturns.length > 5) {
-    const mean = dailyReturns.reduce((a, b) => a + b, 0) / dailyReturns.length;
-    const variance = dailyReturns.reduce((sum, r) => sum + Math.pow(r - mean, 2), 0) / (dailyReturns.length - 1);
-    annualizedVolatility = Math.sqrt(variance) * Math.sqrt(252) * 100.0;
-  }
-
-  // Multi-period TWR and Period Gains
+  // Multi-period TWR and Period Gains (anchored on the prior close before cutOff when available)
   const timeframes = [
     { key: '1M', days: 30 },
     { key: '3M', days: 90 },
@@ -886,37 +1021,69 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
 
   const twr = {};
   const periodGain = {};
-  const now = new Date();
+  const periodYears = {};
+  const MS_PER_YEAR = 365.25 * 24 * 60 * 60 * 1000;
+  const nowRef = new Date(`${latest.date}T12:00:00Z`);
 
   for (const tf of timeframes) {
-    const cutOff = new Date(now.getTime() - tf.days * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    const subRows = historyRows.filter(r => r.date >= cutOff);
+    let startIdx = 0;
+    let anchorHadPrior = false;
 
+    if (tf.key !== 'ALL') {
+      const cutOff = new Date(nowRef.getTime() - tf.days * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+      const idxInRange = historyRows.findIndex(r => r.date >= cutOff);
+      if (idxInRange === -1) {
+        twr[tf.key] = 0.0;
+        periodGain[tf.key] = 0.0;
+        periodYears[tf.key] = 0.0;
+        continue;
+      }
+      if (idxInRange > 0) {
+        startIdx = idxInRange - 1;
+        anchorHadPrior = true;
+      } else {
+        startIdx = 0;
+        anchorHadPrior = false;
+      }
+    }
+
+    const subRows = historyRows.slice(startIdx);
     if (subRows.length < 2) {
       twr[tf.key] = 0.0;
       periodGain[tf.key] = 0.0;
+      periodYears[tf.key] = 0.0;
       continue;
     }
 
     let cum = 1.0;
+    const first = subRows[0];
+    const firstVal = Number(first.totalValue) || 0.0;
+    const firstDeps = Number(first.netDeposits) || 0.0;
+    if (!anchorHadPrior && firstDeps > 0 && Math.abs(firstVal - firstDeps) > 1e-6) {
+      cum *= (firstVal / firstDeps);
+    }
+
     for (let i = 1; i < subRows.length; i++) {
       const prev = subRows[i - 1];
       const curr = subRows[i];
       const prevVal = Number(prev.totalValue) || 0.0;
       const currVal = Number(curr.totalValue) || 0.0;
       const flow = (Number(curr.netDeposits) || 0.0) - (Number(prev.netDeposits) || 0.0);
-      if (prevVal > 0) {
-        const rDay = (currVal - flow - prevVal) / prevVal;
-        cum *= (1.0 + rDay);
-      }
+      const rDay = computeDailyFlowAdjustedReturn(prevVal, currVal, flow);
+      cum *= (1.0 + rDay);
     }
     twr[tf.key] = Number(((cum - 1.0) * 100.0).toFixed(2));
 
-    const first = subRows[0];
     const last = subRows[subRows.length - 1];
-    const gainVal = (Number(last.totalValue) || 0) - (Number(first.totalValue) || 0) -
-                    ((Number(last.netDeposits) || 0) - (Number(first.netDeposits) || 0));
+    const lastVal = Number(last.totalValue) || 0.0;
+    const lastDeps = Number(last.netDeposits) || 0.0;
+    const gainVal = anchorHadPrior
+      ? ((lastVal - firstVal) - (lastDeps - firstDeps))
+      : (lastVal - lastDeps);
     periodGain[tf.key] = Number(gainVal.toFixed(2));
+
+    const elapsedYears = Math.max(0, (new Date(`${last.date}T12:00:00Z`) - new Date(`${first.date}T12:00:00Z`)) / MS_PER_YEAR);
+    periodYears[tf.key] = Number(elapsedYears.toFixed(3));
   }
 
   // Calculate XIRR with Newton-Raphson from external cash flows
@@ -927,7 +1094,7 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
       SELECT type, amount, quantity, price, date, notes, portfolioId
       FROM transactions
       WHERE portfolioId IN (${placeholders})
-        AND UPPER(type) IN ('DEPOSIT', 'WITHDRAWAL', 'TRANSFER', 'TAX')
+        AND UPPER(type) IN ('DEPOSIT', 'WITHDRAWAL', 'TRANSFER')
       ORDER BY date ASC, id ASC
     `).all(...portfolioIds);
 
@@ -935,7 +1102,7 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
 
     const hasInitialDepositByPort = {};
     for (const t of txs) {
-      if (t.type === 'DEPOSIT' && t.notes === 'Deposito iniziale') {
+      if (String(t.type || '').toUpperCase() === 'DEPOSIT' && t.notes === 'Deposito iniziale') {
         hasInitialDepositByPort[t.portfolioId] = true;
       }
     }
@@ -945,7 +1112,8 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
       if (hasInitialDepositByPort[p.id]) continue;
       const initC = Number(p.initialCash) || 0.0;
       if (initC > 0) {
-        const sDate = p.startDate || (txs.length > 0 ? txs[0].date : new Date().toISOString().split('T')[0]);
+        const portFirstTx = txs.find(t => t.portfolioId === p.id);
+        const sDate = p.startDate || (portFirstTx ? portFirstTx.date : (txs.length > 0 ? txs[0].date : historyRows[0].date));
         cashFlows.push({ date: sDate, amount: -initC });
       }
     }
@@ -970,7 +1138,7 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
       }
     }
 
-    // Terminal value as of today
+    // Terminal value as of latest history date
     if (latestValue > 0) {
       cashFlows.push({ date: latest.date, amount: latestValue });
     }
@@ -983,17 +1151,36 @@ function computePerformanceMetricsFromHistory(historyRows, portfolioIds, portfol
     console.warn('[History Metrics] XIRR calculation warning:', err.message);
   }
 
-  // Sharpe Ratio (assume 2.5% EUR risk-free rate)
-  const annualizedReturn = twr['1Y'] || roi;
-  const sharpeRatio = annualizedVolatility > 0
-    ? Number(((annualizedReturn - 2.5) / annualizedVolatility).toFixed(2))
-    : 0.0;
+  // Time-consistent Sharpe Ratio (assume 2.5% EUR annual risk-free rate)
+  // Compares CAGR over full observed span against annualizedVolatility over the exact same span.
+  const historySpanDays = Math.max(0, (new Date(`${latest.date}T12:00:00Z`) - new Date(`${historyRows[0].date}T12:00:00Z`)) / (24 * 60 * 60 * 1000));
+  const historySpanYears = historySpanDays / 365.25;
+  const twrAllPct = Number(twr['ALL']) || 0.0;
+  let cagrAll = twrAllPct;
+  if (historySpanYears >= 1.0 && twrAllPct > -100.0) {
+    cagrAll = (Math.pow(1.0 + twrAllPct / 100.0, 1.0 / historySpanYears) - 1.0) * 100.0;
+  }
+
+  let sharpeRatio = 0.0;
+  if (annualizedVolatility > 0 && historySpanDays > 0) {
+    if (historySpanYears >= 1.0) {
+      sharpeRatio = Number(((cagrAll - 2.5) / annualizedVolatility).toFixed(2));
+    } else {
+      // Exact finite-horizon Sharpe for histories shorter than 1 year: (R_period - Rf_period) / Vol_period
+      const rfPeriod = 2.5 * historySpanYears;
+      const volPeriod = annualizedVolatility * Math.sqrt(historySpanYears);
+      sharpeRatio = volPeriod > 0 ? Number(((twrAllPct - rfPeriod) / volPeriod).toFixed(2)) : 0.0;
+    }
+  }
 
   return {
     twr,
     periodGain,
+    periodYears,
     xirr,
     roi: Number(roi.toFixed(2)),
+    cagrAll: Number(cagrAll.toFixed(2)),
+    historySpanYears: Number(historySpanYears.toFixed(3)),
     totalValue: Number(latestValue.toFixed(2)),
     investedCapital: Number(latestNetDeposits.toFixed(2)),
     totalGain: Number(totalGain.toFixed(2)),
