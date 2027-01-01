@@ -237,7 +237,7 @@
 
                 <!-- Operations Legend & Summary -->
                 <div id="drawerTxSummaryBar" class="mt-1.5 pt-1.5 border-t border-gray-100 dark:border-white/5 flex items-center justify-between gap-1 text-[10px] font-mono">
-                  <div class="flex items-center space-x-2 sm:space-x-3">
+                  <div class="flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-1">
                     <span class="inline-flex items-center space-x-1">
                       <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block shadow-2xs"></span>
                       <span class="font-semibold text-emerald-700 dark:text-emerald-300 text-[9px] sm:text-[10px]">BUY</span>
@@ -250,6 +250,7 @@
                       <span class="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block shadow-2xs"></span>
                       <span class="font-semibold text-amber-700 dark:text-amber-300 text-[9px] sm:text-[10px]">DIV</span>
                     </span>
+                    <span id="drawerAiFvLegend" class="hidden inline-flex items-center px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/30 font-bold text-[9px]" title="Linee tratteggiate Fair Value Bear / Base / Bull e data esecuzione Analisi IA">🤖 FV IA</span>
                     <span class="inline-flex items-center space-x-1">
                       <span class="w-1.5 h-1.5 rounded-2xs bg-gray-400/60 dark:bg-gray-500/60 inline-block"></span>
                       <span class="font-semibold text-gray-500 dark:text-gray-400 text-[9px] sm:text-[10px]">Vol</span>
@@ -618,6 +619,25 @@
       const strokeColor = isPositive ? '#10b981' : '#f43f5e';
       const fillColor = isPositive ? 'rgba(16, 185, 129, 0.08)' : 'rgba(244, 63, 94, 0.08)';
 
+      const aiFvOverlay = (typeof window.FolioTrackAiFairValues !== 'undefined')
+        ? window.FolioTrackAiFairValues.buildOverlay({
+            points,
+            aiFairValue: chartData?.aiFairValue || null,
+            currency,
+            txMapByPointIndex,
+            isDark
+          })
+        : { active: false, dataset: null, linesPlugin: null, pillPlugin: null, scaleBounds: null };
+
+      const drawerAiLegendEl = document.getElementById('drawerAiFvLegend');
+      if (drawerAiLegendEl) {
+        if (aiFvOverlay.active) {
+          drawerAiLegendEl.classList.remove('hidden');
+        } else {
+          drawerAiLegendEl.classList.add('hidden');
+        }
+      }
+
       // Volume series & coloring (emerald on up days, rose on down days)
       const volumes = points.map(p => Number(p.volume) || 0);
       const hasVolumes = volumes.some(v => v > 0);
@@ -703,9 +723,13 @@
         }
       };
 
+      const drawerPlugins = [transactionLabelsPlugin];
+      if (aiFvOverlay.active && aiFvOverlay.linesPlugin) drawerPlugins.push(aiFvOverlay.linesPlugin);
+      if (aiFvOverlay.active && aiFvOverlay.pillPlugin) drawerPlugins.push(aiFvOverlay.pillPlugin);
+
       chartInstance = new Chart(canvas, {
         type: 'line',
-        plugins: [transactionLabelsPlugin],
+        plugins: drawerPlugins,
         data: {
           labels,
           datasets: [
@@ -738,7 +762,9 @@
               pointStyle: txStyles,
               order: 1
             },
-            // Dataset 2: Volume bars along time axis
+            // Dataset 2+: AI Fair Value execution marker (when date falls in visible range)
+            ...(aiFvOverlay.active && aiFvOverlay.dataset ? [aiFvOverlay.dataset] : []),
+            // Volume bars along time axis
             ...(hasVolumes ? [{
               type: 'bar',
               label: 'Volume',
@@ -779,7 +805,9 @@
                 },
                 label: (ctx) => {
                   const idx = ctx.dataIndex;
-                  if (ctx.datasetIndex === 0) {
+                  if (ctx.dataset._isAiAnalysisMarker && aiFvOverlay.active) {
+                    return aiFvOverlay.formatTooltipLines();
+                  } else if (ctx.datasetIndex === 0) {
                     return ` Prezzo: ${fmtCurrency(ctx.raw, currency)}`;
                   } else if (ctx.dataset.label === 'Volume') {
                     const vStr = fmtVolume(ctx.raw);
@@ -802,6 +830,9 @@
                   return null;
                 },
                 afterLabel: (ctx) => {
+                  if (ctx.dataset._isAiAnalysisMarker && aiFvOverlay.active) {
+                    return aiFvOverlay.getAfterLabelLines();
+                  }
                   if (ctx.datasetIndex === 1) {
                     const txList = txMapByPointIndex[ctx.dataIndex];
                     if (txList && txList[0] && txList[0].notes) {
@@ -824,6 +855,10 @@
             },
             y: {
               position: 'left',
+              ...(aiFvOverlay.scaleBounds ? {
+                suggestedMin: aiFvOverlay.scaleBounds.suggestedMin,
+                suggestedMax: aiFvOverlay.scaleBounds.suggestedMax
+              } : {}),
               grid: { color: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' },
               ticks: {
                 font: { family: 'JetBrains Mono', size: 10 },

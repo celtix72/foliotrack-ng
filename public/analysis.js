@@ -1574,6 +1574,7 @@
               <span class="inline-flex items-center"><span class="w-2 h-2 rounded-full bg-emerald-500 mr-1 shrink-0" aria-hidden="true"></span>BUY</span>
               <span class="inline-flex items-center"><span class="w-2 h-2 rounded-full bg-rose-500 mr-1 shrink-0" aria-hidden="true"></span>SELL</span>
               <span class="inline-flex items-center"><span class="w-2 h-2 rounded-full bg-amber-500 mr-1 shrink-0" aria-hidden="true"></span>DIV</span>
+              <span id="modalAiFvLegend" class="hidden inline-flex items-center px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/30 font-bold" title="Linee tratteggiate Fair Value Bear / Base / Bull e data esecuzione Analisi IA">🤖 FV IA (Bear/Base/Bull)</span>
               <span class="inline-flex items-center"><span class="w-2 h-2 rounded-xs bg-gray-400/60 dark:bg-gray-500/60 mr-1 shrink-0" aria-hidden="true"></span>Volumi</span>
             </div>
           </div>
@@ -2279,6 +2280,25 @@
       const strokeColor = isPositive ? '#10b981' : '#f43f5e';
       const fillColor = isPositive ? 'rgba(16, 185, 129, 0.08)' : 'rgba(244, 63, 94, 0.08)';
 
+      const aiFvOverlay = (typeof window.FolioTrackAiFairValues !== 'undefined')
+        ? window.FolioTrackAiFairValues.buildOverlay({
+            points,
+            aiFairValue: chartData?.aiFairValue || null,
+            currency,
+            txMapByPointIndex,
+            isDark
+          })
+        : { active: false, dataset: null, linesPlugin: null, pillPlugin: null, scaleBounds: null };
+
+      const aiLegendEl = document.getElementById('modalAiFvLegend');
+      if (aiLegendEl) {
+        if (aiFvOverlay.active) {
+          aiLegendEl.classList.remove('hidden');
+        } else {
+          aiLegendEl.classList.add('hidden');
+        }
+      }
+
       // Volume series & dynamic coloring (emerald on up days, rose on down days)
       const volumes = points.map(p => Number(p.volume) || 0);
       const hasVolumes = volumes.some(v => v > 0);
@@ -2364,9 +2384,13 @@
         }
       };
 
+      const modalPlugins = [modalTxLabelsPlugin];
+      if (aiFvOverlay.active && aiFvOverlay.linesPlugin) modalPlugins.push(aiFvOverlay.linesPlugin);
+      if (aiFvOverlay.active && aiFvOverlay.pillPlugin) modalPlugins.push(aiFvOverlay.pillPlugin);
+
       activePriceChart = new Chart(canvas, {
         type: 'line',
-        plugins: [modalTxLabelsPlugin],
+        plugins: modalPlugins,
         data: {
           labels,
           datasets: [
@@ -2399,7 +2423,9 @@
               pointStyle: txStyles,
               order: 1
             },
-            // Dataset 2: Volume bars along time axis
+            // Dataset 2+: AI Fair Value execution marker (when date falls in visible range)
+            ...(aiFvOverlay.active && aiFvOverlay.dataset ? [aiFvOverlay.dataset] : []),
+            // Volume bars along time axis
             ...(hasVolumes ? [{
               type: 'bar',
               label: 'Volume',
@@ -2442,7 +2468,9 @@
                 },
                 label: (ctx) => {
                   const idx = ctx.dataIndex;
-                  if (ctx.datasetIndex === 0) {
+                  if (ctx.dataset._isAiAnalysisMarker && aiFvOverlay.active) {
+                    return aiFvOverlay.formatTooltipLines();
+                  } else if (ctx.datasetIndex === 0) {
                     return ` Prezzo: ${fmtPrice(ctx.raw, currency)}`;
                   } else if (ctx.dataset.label === 'Volume') {
                     const vStr = fmtVolume(ctx.raw);
@@ -2465,6 +2493,9 @@
                   return null;
                 },
                 afterLabel: (ctx) => {
+                  if (ctx.dataset._isAiAnalysisMarker && aiFvOverlay.active) {
+                    return aiFvOverlay.getAfterLabelLines();
+                  }
                   if (ctx.datasetIndex === 1) {
                     const txList = txMapByPointIndex[ctx.dataIndex];
                     if (txList && txList[0] && txList[0].notes) {
@@ -2483,6 +2514,10 @@
             },
             y: {
               position: 'left',
+              ...(aiFvOverlay.scaleBounds ? {
+                suggestedMin: aiFvOverlay.scaleBounds.suggestedMin,
+                suggestedMax: aiFvOverlay.scaleBounds.suggestedMax
+              } : {}),
               grid: { color: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' },
               ticks: {
                 font: { family: 'JetBrains Mono', size: 10 },

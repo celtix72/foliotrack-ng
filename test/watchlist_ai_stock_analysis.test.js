@@ -2482,4 +2482,172 @@ Ottimi margini.
       db.prepare('DELETE FROM portfolios WHERE id = ?').run(portId);
     }
   });
+
+  test('Asset chart exposes 3 Fair Value levels as horizontal dashed lines and AI execution date point + pillow', async () => {
+    const db = getDb();
+    const {
+      parseNumericFairValue,
+      extractLatestStockAiFairValues
+    } = require('../src/utils/watchlistAiPrompt');
+    const aiFvHelper = require('../public/chart_ai_fair_values');
+
+    // 1. parseNumericFairValue handles IT/EN numbers, currencies, and ranges
+    assert.deepEqual(parseNumericFairValue('$ 185,40'), { value: 185.4, currency: 'USD' });
+    assert.deepEqual(parseNumericFairValue('€ 1.250,50'), { value: 1250.5, currency: 'EUR' });
+    assert.deepEqual(parseNumericFairValue('$1,250.50'), { value: 1250.5, currency: 'USD' });
+    assert.deepEqual(parseNumericFairValue('€ 140 - € 160'), { value: 150, currency: 'EUR' });
+    assert.equal(parseNumericFairValue('N/D'), null);
+
+    // 2. Seed chart asset + historical quotes + WATCHLIST_STOCK_ANALYSIS with 3 Fair Values
+    const today = new Date().toISOString().split('T')[0];
+    const execDt = new Date(Date.now() - 4 * 86400000).toISOString().split('T')[0];
+    db.prepare(`
+      INSERT OR REPLACE INTO assets (ticker, name, type, currentPrice, previousClose, quoteDate, currency)
+      VALUES ('FVCHART', 'Fair Value Chart Corp', 'EQUITY', 142.0, 140.0, ?, 'USD')
+    `).run(today);
+    const insQ = db.prepare(`
+      INSERT OR REPLACE INTO asset_quotes (ticker, date, close, volume, source)
+      VALUES (?, ?, ?, 1000, 'YAHOO')
+    `);
+    for (let i = 10; i >= 0; i--) {
+      const dt = new Date(Date.now() - i * 86400000).toISOString().split('T')[0];
+      insQ.run('FVCHART', dt, 130 + (10 - i));
+    }
+
+    const mdWith3Fv = `
+#### 3. Valutazione & Matrice di Sensibilità
+| Scenario | Ipotesi | Multiplo | Fair Value | Scarto vs $ 142,00 |
+| :--- | :--- | :--- | :--- | :--- |
+| Bear Case | Rallentamento | 14x | $ 120,00 | -15,5% |
+| Base Case | Steady | 18x | $ 165,50 | +16,5% |
+| Bull Case | Espansione | 22x | $ 210,00 | +47,9% |
+
+#### 5. Verdetto Finale
+- **Rating Operativo:** **BUY** — Multipli interessanti rispetto alla crescita.
+    `.trim();
+
+    const mdIncomplete2Fv = `
+| Scenario | Fair Value | Scarto |
+| Bear Case | $ 100,00 | -10% |
+| Base Case | $ 120,00 | +5% |
+    `.trim();
+
+    const rIncomplete = db.prepare(`
+      INSERT INTO ai_reports (user_id, portfolio_name, report_type, report_title, ticker, equity_category, verdict, model, provider, prompt_version, prompt, content, created_at)
+      VALUES (1, 'FVCHART', 'WATCHLIST_STOCK_ANALYSIS', 'Analisi FVCHART', 'FVCHART', 'GROWTH', 'HOLD', 'test-model', 'openrouter', 'Growth_v2', 'Prompt test', ?, datetime('now'))
+    `).run(mdIncomplete2Fv);
+    const rComplete = db.prepare(`
+      INSERT INTO ai_reports (user_id, portfolio_name, report_type, report_title, ticker, equity_category, verdict, verdict_summary, model, provider, prompt_version, prompt, content, created_at)
+      VALUES (1, 'FVCHART', 'WATCHLIST_STOCK_ANALYSIS', 'Analisi FVCHART', 'FVCHART', 'GROWTH', 'BUY', 'Margine di sicurezza attraente.', 'anthropic/claude-sonnet', 'openrouter', 'Growth_v2', 'Prompt test', ?, ?)
+    `).run(mdWith3Fv, `${execDt} 11:30:00`);
+
+    try {
+      // Incomplete newer row is skipped; falls back to complete 3-FV row
+      const extracted = extractLatestStockAiFairValues(db, 'FVCHART', 1, 'USD');
+      assert.ok(extracted);
+      assert.equal(extracted.reportId, rComplete.lastInsertRowid);
+      assert.equal(extracted.executionDate, execDt);
+      assert.equal(extracted.verdict, 'BUY');
+      assert.equal(extracted.promptVersion, 'Growth_v2');
+      assert.equal(extracted.bear.value, 120);
+      assert.equal(extracted.base.value, 165.5);
+      assert.equal(extracted.bull.value, 210);
+
+      // Unauthenticated chart response must NOT expose private AI analysis
+      const anonRes = await fetch(`${baseUrl}/api/market/chart/FVCHART?range=1M`);
+      assert.equal(anonRes.status, 200);
+      const anonJson = await anonRes.json();
+      assert.equal(anonJson.aiFairValue, null);
+
+      // Authenticated chart response includes aiFairValue with Bear/Base/Bull and executionDate
+      const authChartRes = await fetch(`${baseUrl}/api/market/chart/FVCHART?range=1M`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      assert.equal(authChartRes.status, 200);
+      const authChartJson = await authChartRes.json();
+      assert.ok(authChartJson.aiFairValue, 'Authenticated chart response must attach aiFairValue');
+      assert.equal(authChartJson.aiFairValue.bear.value, 120);
+      assert.equal(authChartJson.aiFairValue.base.value, 165.5);
+      assert.equal(authChartJson.aiFairValue.bull.value, 210);
+      assert.equal(authChartJson.aiFairValue.executionDate, execDt);
+
+      // Frontend helper builds dashed horizontal lines, scaleBounds, execution diamond point & pillow cleanly
+      const overlay = aiFvHelper.buildOverlay({
+        points: authChartJson.points,
+        aiFairValue: authChartJson.aiFairValue,
+        currency: 'USD',
+        txMapByPointIndex: { [authChartJson.points.findIndex(p => p.date === execDt)]: [{ type: 'BUY', quantity: 5 }] },
+        isDark: false
+      });
+      assert.equal(overlay.active, true);
+      assert.ok(overlay.matchIndex >= 0, 'Execution date must match visible chart point index');
+      assert.equal(overlay.dataset._isAiAnalysisMarker, true);
+      assert.equal(overlay.dataset.pointStyle, 'rectRot');
+      assert.ok(overlay.scaleBounds.suggestedMin < 120 && overlay.scaleBounds.suggestedMax > 210);
+
+      // Simulate Chart.js drawing callbacks for linesPlugin and pillPlugin without errors
+      const drawnCalls = [];
+      const mockCtx = {
+        save: () => {},
+        restore: () => {},
+        beginPath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        stroke: () => { drawnCalls.push('stroke'); },
+        fill: () => { drawnCalls.push('fill'); },
+        rect: () => {},
+        roundRect: () => {},
+        setLineDash: () => {},
+        measureText: (txt) => ({ width: String(txt || '').length * 5.5 }),
+        fillText: (txt) => { drawnCalls.push(`text:${txt}`); }
+      };
+      const mockChart = {
+        ctx: mockCtx,
+        chartArea: { left: 40, right: 620, top: 20, bottom: 260, width: 580, height: 240 },
+        scales: {
+          y: {
+            getPixelForValue: (v) => 260 - ((v - 100) / 140) * 240
+          }
+        },
+        data: { datasets: [{}, {}, overlay.dataset] },
+        getDatasetMeta: () => ({
+          data: authChartJson.points.map((_, idx) => (idx === overlay.matchIndex ? { x: 420, y: 180 } : { x: 0, y: 0 }))
+        })
+      };
+      overlay.linesPlugin.beforeDatasetsDraw(mockChart);
+      overlay.pillPlugin.afterDatasetsDraw(mockChart);
+      assert.ok(drawnCalls.some(c => c.startsWith('text:FV Bull:')));
+      assert.ok(drawnCalls.some(c => c.startsWith('text:FV Base:')));
+      assert.ok(drawnCalls.some(c => c.startsWith('text:FV Bear:')));
+      assert.ok(drawnCalls.some(c => c.includes('BUY') && c.includes('Growth_v2')));
+      assert.ok(drawnCalls.some(c => c.includes('Bear') && c.includes('Base') && c.includes('Bull')));
+
+      const ttLines = overlay.formatTooltipLines();
+      assert.ok(ttLines.some(l => l.includes('Analisi IA') && l.includes(execDt)));
+      assert.ok(ttLines.some(l => l.includes('FV Base')));
+      assert.ok(overlay.getAfterLabelLines()[0].includes('Multipli interessanti'));
+
+      // Verify both chart controllers and all 8 views reference FolioTrackAiFairValues / chart_ai_fair_values.js
+      for (const fileRel of [
+        '../public/analysis.js',
+        '../public/asset_drawer.js',
+        '../private_views/analysis.html',
+        '../private_views/analysis_mobile.html',
+        '../private_views/dashboard.html',
+        '../private_views/dashboard_mobile.html',
+        '../private_views/performance.html',
+        '../private_views/performance_mobile.html',
+        '../private_views/portfolio_detail.html',
+        '../private_views/portfolio_detail_mobile.html'
+      ]) {
+        const content = fs.readFileSync(path.join(__dirname, fileRel), 'utf8');
+        assert.ok(
+          content.includes('FolioTrackAiFairValues') || content.includes('/chart_ai_fair_values.js'),
+          `Missing AI Fair Value chart integration in ${fileRel}`
+        );
+      }
+    } finally {
+      db.prepare('DELETE FROM ai_reports WHERE id IN (?, ?)').run(rIncomplete.lastInsertRowid, rComplete.lastInsertRowid);
+    }
+  });
 });

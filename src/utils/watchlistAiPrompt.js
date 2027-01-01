@@ -3003,6 +3003,162 @@ function extractInputSnapshotFromPromptText(promptText, reportRow = null) {
   };
 }
 
+/**
+ * Parses a formatted Fair Value cell (e.g. "$ 185,40", "€ 1.250,50", "$1,250.50", "€ 40 - € 45")
+ * into a finite positive numeric price and detected currency code.
+ *
+ * @param {string} rawStr
+ * @returns {{ value: number, currency: string|null }|null}
+ */
+function parseNumericFairValue(rawStr) {
+  const s = String(rawStr || '').trim();
+  if (!s || /^n\/d$/i.test(s) || s === '-') return null;
+
+  let currency = null;
+  if (/€|\bEUR\b/i.test(s)) currency = 'EUR';
+  else if (/\$|\bUSD\b/i.test(s)) currency = 'USD';
+  else if (/£|\bGBP\b/i.test(s)) currency = 'GBP';
+  else if (/\bCHF\b/i.test(s)) currency = 'CHF';
+  else if (/\bJPY\b|¥/i.test(s)) currency = 'JPY';
+
+  const parseToken = (tok) => {
+    const cleaned = String(tok || '').replace(/[^\d.,]/g, '');
+    if (!cleaned || !/\d/.test(cleaned)) return null;
+    const hasComma = cleaned.includes(',');
+    const hasDot = cleaned.includes('.');
+    let normalized = cleaned;
+    if (hasComma && hasDot) {
+      if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
+        normalized = cleaned.replace(/\./g, '').replace(',', '.');
+      } else {
+        normalized = cleaned.replace(/,/g, '');
+      }
+    } else if (hasComma) {
+      if (/^\d{1,3}(,\d{3})+$/.test(cleaned)) {
+        normalized = cleaned.replace(/,/g, '');
+      } else {
+        normalized = cleaned.replace(',', '.');
+      }
+    } else if (hasDot) {
+      if (/^\d{1,3}(\.\d{3}){2,}$/.test(cleaned)) {
+        normalized = cleaned.replace(/\./g, '');
+      }
+    }
+    const num = Number(normalized);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  };
+
+  // Support explicit value ranges like "$ 140 - $ 160" -> midpoint 150
+  const rangeMatch = s.match(/([\d.,]+)\s*(?:[-–—]|to|\/)\s*[^\d\n]*?([\d.,]+)/i);
+  if (rangeMatch) {
+    const n1 = parseToken(rangeMatch[1]);
+    const n2 = parseToken(rangeMatch[2]);
+    if (n1 && n2) {
+      return { value: Number(((n1 + n2) / 2).toFixed(4)), currency };
+    }
+  }
+
+  const singleMatch = s.match(/\d[\d.,]*/);
+  if (!singleMatch) return null;
+  const val = parseToken(singleMatch[0]);
+  return val ? { value: val, currency } : null;
+}
+
+/**
+ * Retrieves the latest executed WATCHLIST_STOCK_ANALYSIS report for `ticker`
+ * (scoped to `userId` when provided) that contains all 3 Fair Value scenarios (Bear, Base, Bull).
+ *
+ * @param {object} dbInstance
+ * @param {string} ticker
+ * @param {number|null} userId
+ * @param {string} [assetCurrency='EUR']
+ * @returns {object|null}
+ */
+function extractLatestStockAiFairValues(dbInstance, ticker, userId, assetCurrency = 'EUR') {
+  if (!dbInstance || !ticker || !userId) return null;
+  const cleanTicker = String(ticker).trim().toUpperCase();
+  if (!cleanTicker) return null;
+
+  try {
+    const rows = dbInstance.prepare(`
+      SELECT id, ticker, verdict, verdict_summary, model, provider, prompt_version, equity_category, content, metadata, created_at
+      FROM ai_reports
+      WHERE user_id = ?
+        AND report_type = 'WATCHLIST_STOCK_ANALYSIS'
+        AND UPPER(TRIM(ticker)) = ?
+        AND content IS NOT NULL
+      ORDER BY created_at DESC, id DESC
+      LIMIT 10
+    `).all(userId, cleanTicker);
+
+    for (const row of rows) {
+      const matrix = extractStockSensitivityMatrix(row.content);
+      if (!matrix || !Array.isArray(matrix.rows) || matrix.rows.length < 3) continue;
+
+      const bearRow = matrix.rows.find(r => r.key === 'BEAR');
+      const baseRow = matrix.rows.find(r => r.key === 'BASE');
+      const bullRow = matrix.rows.find(r => r.key === 'BULL');
+      if (!bearRow || !baseRow || !bullRow) continue;
+
+      const bearParsed = parseNumericFairValue(bearRow.fairValue);
+      const baseParsed = parseNumericFairValue(baseRow.fairValue);
+      const bullParsed = parseNumericFairValue(bullRow.fairValue);
+      if (!bearParsed || !baseParsed || !bullParsed) continue;
+
+      let parsedMeta = null;
+      if (row.metadata) {
+        try { parsedMeta = JSON.parse(row.metadata); } catch {}
+      }
+      const explicit = extractExplicitSection5Verdict(row.content);
+      const cleanVerdict = normalizeStockRating(explicit?.verdict || row.verdict) || String(row.verdict || '').trim().toUpperCase() || '-';
+      const promptVersion = row.prompt_version
+        || parsedMeta?.promptVersion
+        || (row.equity_category ? formatPromptVersionTag(row.equity_category, 1) : null);
+
+      const executionDate = row.created_at ? String(row.created_at).slice(0, 10) : null;
+      const detectedCurrency = baseParsed.currency || bearParsed.currency || bullParsed.currency || String(assetCurrency || 'EUR').toUpperCase();
+
+      return {
+        reportId: row.id,
+        ticker: cleanTicker,
+        executionDate,
+        createdAt: row.created_at || null,
+        verdict: cleanVerdict,
+        verdictSummary: explicit?.verdictSummary || row.verdict_summary || '',
+        model: row.model || '',
+        provider: row.provider || '',
+        promptVersion,
+        equityCategory: row.equity_category || null,
+        currency: detectedCurrency,
+        bear: {
+          value: bearParsed.value,
+          formatted: bearRow.fairValue,
+          delta: bearRow.delta || '-',
+          multiple: bearRow.multiple || '-',
+          assumptions: bearRow.assumptions || ''
+        },
+        base: {
+          value: baseParsed.value,
+          formatted: baseRow.fairValue,
+          delta: baseRow.delta || '-',
+          multiple: baseRow.multiple || '-',
+          assumptions: baseRow.assumptions || ''
+        },
+        bull: {
+          value: bullParsed.value,
+          formatted: bullRow.fairValue,
+          delta: bullRow.delta || '-',
+          multiple: bullRow.multiple || '-',
+          assumptions: bullRow.assumptions || ''
+        }
+      };
+    }
+  } catch (err) {
+    console.warn('[AI Fair Value Extract Warning]', err.message);
+  }
+  return null;
+}
+
 module.exports = {
   STYLE_CONFIG,
   STOCK_RATINGS,
@@ -3016,6 +3172,8 @@ module.exports = {
   extractExplicitSection5Verdict,
   extractStockAnalysisVerdict,
   extractStockSensitivityMatrix,
+  parseNumericFairValue,
+  extractLatestStockAiFairValues,
   formatPositionContext,
   resolveUserPositionForTicker,
   getWatchlistEquitiesList,

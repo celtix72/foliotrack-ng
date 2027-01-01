@@ -8,6 +8,8 @@ const { requireAuth, optionalAuth } = require('../middlewares/authMiddleware');
 const { getQuotesSchedulerStatus, setQuoteSyncFrequencyMinutes } = require('../services/schedulerService');
 const { recalculateAndReconstructHistoricalPerformance } = require('./history');
 const { marketEvents, broadcastMarketUpdate } = require('../services/marketEvents');
+const { extractLatestStockAiFairValues } = require('../utils/watchlistAiPrompt');
+const { getCurrencyRate } = require('../utils/finance');
 
 const router = express.Router();
 
@@ -543,9 +545,11 @@ router.get('/chart/:ticker', optionalAuth, async (req, res) => {
     // Ensure latest quote from assets table (updated today) is included as the final point,
     // OR reconcile stale assets.currentPrice when verified historical bars are strictly newer.
     let syncedAssetMeta = null;
+    let assetCurrency = 'EUR';
     try {
       const cleanTicker = ticker.toUpperCase();
       const asset = db.prepare('SELECT currentPrice, previousClose, changePercent, quoteDate, currency FROM assets WHERE ticker = ?').get(cleanTicker);
+      if (asset && asset.currency) assetCurrency = String(asset.currency).toUpperCase();
       if (asset && points && points.length > 0) {
         const lastPt = points[points.length - 1];
         const todayStr = new Date().toISOString().split('T')[0];
@@ -593,12 +597,32 @@ router.get('/chart/:ticker', optionalAuth, async (req, res) => {
       }
     } catch { }
 
+    let aiFairValue = null;
+    if (req.user && req.user.id) {
+      aiFairValue = extractLatestStockAiFairValues(db, ticker.toUpperCase(), req.user.id, assetCurrency);
+      if (aiFairValue && aiFairValue.currency && assetCurrency && aiFairValue.currency !== assetCurrency) {
+        try {
+          const rateRows = db.prepare('SELECT pair, rate FROM currency_rates').all();
+          const ratesMap = {};
+          for (const rr of rateRows) ratesMap[rr.pair] = Number(rr.rate);
+          const fx = getCurrencyRate(aiFairValue.currency, assetCurrency, ratesMap);
+          if (fx > 0 && fx !== 1) {
+            aiFairValue.bear.value = Number((aiFairValue.bear.value * fx).toFixed(4));
+            aiFairValue.base.value = Number((aiFairValue.base.value * fx).toFixed(4));
+            aiFairValue.bull.value = Number((aiFairValue.bull.value * fx).toFixed(4));
+            aiFairValue.currency = assetCurrency;
+          }
+        } catch {}
+      }
+    }
+
     return res.json({
       success: true,
       ticker: ticker.toUpperCase(),
       period,
       count: (points || []).length,
       ...(syncedAssetMeta || {}),
+      aiFairValue,
       points: points || [],
       data: points || []
     });
