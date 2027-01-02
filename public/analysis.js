@@ -2450,6 +2450,10 @@
           plugins: {
             legend: { display: false },
             tooltip: {
+              filter: (item) => {
+                if (aiFvOverlay.active && aiFvOverlay.isPointerOverAiTarget()) return false;
+                return !item.dataset?._isAiAnalysisMarker;
+              },
               backgroundColor: isDark ? 'rgba(20, 20, 22, 0.95)' : 'rgba(255, 255, 255, 0.95)',
               titleColor: isDark ? '#ffffff' : '#111827',
               bodyColor: isDark ? '#d1d5db' : '#374151',
@@ -2468,8 +2472,8 @@
                 },
                 label: (ctx) => {
                   const idx = ctx.dataIndex;
-                  if (ctx.dataset._isAiAnalysisMarker && aiFvOverlay.active) {
-                    return aiFvOverlay.formatTooltipLines();
+                  if (ctx.dataset._isAiAnalysisMarker) {
+                    return null;
                   } else if (ctx.datasetIndex === 0) {
                     return ` Prezzo: ${fmtPrice(ctx.raw, currency)}`;
                   } else if (ctx.dataset.label === 'Volume') {
@@ -2493,9 +2497,6 @@
                   return null;
                 },
                 afterLabel: (ctx) => {
-                  if (ctx.dataset._isAiAnalysisMarker && aiFvOverlay.active) {
-                    return aiFvOverlay.getAfterLabelLines();
-                  }
                   if (ctx.datasetIndex === 1) {
                     const txList = txMapByPointIndex[ctx.dataIndex];
                     if (txList && txList[0] && txList[0].notes) {

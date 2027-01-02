@@ -2597,35 +2597,65 @@ Ottimi margini.
         fill: () => { drawnCalls.push('fill'); },
         rect: () => {},
         roundRect: () => {},
+        arc: () => {},
         setLineDash: () => {},
         measureText: (txt) => ({ width: String(txt || '').length * 5.5 }),
         fillText: (txt) => { drawnCalls.push(`text:${txt}`); }
       };
+      const canvasListeners = {};
+      const mockCanvas = {
+        style: {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 280 }),
+        addEventListener: (ev, fn) => { canvasListeners[ev] = fn; },
+        removeEventListener: (ev) => { delete canvasListeners[ev]; }
+      };
       const mockChart = {
         ctx: mockCtx,
+        canvas: mockCanvas,
         chartArea: { left: 40, right: 620, top: 20, bottom: 260, width: 580, height: 240 },
         scales: {
           y: {
             getPixelForValue: (v) => 260 - ((v - 100) / 140) * 240
           }
         },
+        tooltip: { setActiveElements: () => {} },
+        update: () => {},
         data: { datasets: [{}, {}, overlay.dataset] },
         getDatasetMeta: () => ({
           data: authChartJson.points.map((_, idx) => (idx === overlay.matchIndex ? { x: 420, y: 180 } : { x: 0, y: 0 }))
         })
       };
       overlay.linesPlugin.beforeDatasetsDraw(mockChart);
+      overlay.pillPlugin.afterInit(mockChart);
       overlay.pillPlugin.afterDatasetsDraw(mockChart);
       assert.ok(drawnCalls.some(c => c.startsWith('text:FV Bull:')));
       assert.ok(drawnCalls.some(c => c.startsWith('text:FV Base:')));
       assert.ok(drawnCalls.some(c => c.startsWith('text:FV Bear:')));
-      assert.ok(drawnCalls.some(c => c.includes('BUY') && c.includes('Growth_v2')));
-      assert.ok(drawnCalls.some(c => c.includes('Bear') && c.includes('Base') && c.includes('Bull')));
+      // On-chart pill shows ONLY the overall verdict (e.g. "IA · BUY"), keeping full details strictly in the hover tooltip
+      const pillTexts = drawnCalls.filter(c => c.startsWith('text:') && !c.startsWith('text:FV '));
+      assert.deepEqual(pillTexts, ['text:IA · BUY']);
 
-      const ttLines = overlay.formatTooltipLines();
-      assert.ok(ttLines.some(l => l.includes('Analisi IA') && l.includes(execDt)));
-      assert.ok(ttLines.some(l => l.includes('FV Base')));
-      assert.ok(overlay.getAfterLabelLines()[0].includes('Multipli interessanti'));
+      // Verify hitbox + hover tooltip activation on mouseover and dismissal on mouseleave
+      assert.ok(mockChart._aiFvHitbox, 'AI verdict pill must register hover hitbox');
+      assert.equal(overlay.isPointerOverAiTarget(), false);
+      canvasListeners.mousemove({
+        clientX: mockChart._aiFvHitbox.x + 5,
+        clientY: mockChart._aiFvHitbox.y + 5
+      });
+      assert.equal(overlay.isPointerOverAiTarget(), true);
+      assert.equal(mockCanvas.style.cursor, 'pointer');
+      canvasListeners.mouseleave();
+      assert.equal(overlay.isPointerOverAiTarget(), false);
+
+      // Distinct AI Analysis floating card HTML includes full Bear/Base/Bull breakdown, prompt version, model, and summary
+      const cardHtml = overlay.renderFloatingTooltipHtml();
+      assert.ok(cardHtml.includes('Analisi IA · Fair Value'));
+      assert.ok(cardHtml.includes('linear-gradient(135deg,#4c1d95 0%,#6d28d9 100%)'));
+      assert.ok(cardHtml.includes('Growth_v2'));
+      assert.ok(cardHtml.includes('anthropic/claude-sonnet'));
+      assert.ok(cardHtml.includes('BEAR') && cardHtml.includes('BASE') && cardHtml.includes('BULL'));
+      assert.ok(cardHtml.includes('$ 165,50'));
+      assert.ok(cardHtml.includes('Multipli interessanti'));
 
       // Verify both chart controllers and all 8 views reference FolioTrackAiFairValues / chart_ai_fair_values.js
       for (const fileRel of [

@@ -1,8 +1,21 @@
 /**
- * Shared helper for displaying AI Fair Value horizontal dashed lines (Bear / Base / Bull)
- * and the AI analysis execution date marker & informational pill along individual asset price charts.
+ * Shared helper for displaying AI Fair Value horizontal dashed lines (Bear / Base / Bull),
+ * a compact verdict-only capsule on the AI execution date, and a distinctly styled floating
+ * AI Analysis hover card (completely distinct from standard BUY/SELL/DIV transaction tooltips).
  */
 (function (global) {
+  const TOOLTIP_ELEMENT_ID = 'ft-ai-chart-tooltip';
+
+  function escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
   function resolveCurrencySymbol(currency) {
     const c = String(currency || 'EUR').toUpperCase();
     if (c === 'USD') return '$';
@@ -20,6 +33,29 @@
     return `${sym} ${num.toLocaleString('it-IT', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
   }
 
+  function getVerdictTheme(verdict) {
+    const v = String(verdict || '').toUpperCase().trim();
+    if (v === 'STRONG BUY') {
+      return { dot: '#10b981', badgeBg: '#059669', badgeText: '#ffffff', label: 'STRONG BUY' };
+    }
+    if (v === 'BUY') {
+      return { dot: '#34d399', badgeBg: '#10b981', badgeText: '#ffffff', label: 'BUY' };
+    }
+    if (v === 'ACCUMULATE') {
+      return { dot: '#fbbf24', badgeBg: '#d97706', badgeText: '#ffffff', label: 'ACCUMULATE' };
+    }
+    if (v === 'HOLD') {
+      return { dot: '#38bdf8', badgeBg: '#0284c7', badgeText: '#ffffff', label: 'HOLD' };
+    }
+    if (v === 'WATCHLIST') {
+      return { dot: '#94a3b8', badgeBg: '#475569', badgeText: '#ffffff', label: 'WATCHLIST' };
+    }
+    if (v === 'SELL') {
+      return { dot: '#fb7185', badgeBg: '#e11d48', badgeText: '#ffffff', label: 'SELL' };
+    }
+    return { dot: '#c4b5fd', badgeBg: '#6d28d9', badgeText: '#ffffff', label: v || 'IA' };
+  }
+
   function matchExecutionDateIndex(points, executionDate) {
     if (!Array.isArray(points) || points.length === 0 || !executionDate) return -1;
     const cleanExec = String(executionDate).slice(0, 10);
@@ -31,7 +67,6 @@
     const targetTime = new Date(`${cleanExec}T12:00:00Z`).getTime();
     if (Number.isNaN(targetTime)) return -1;
 
-    // Allow snapping within +/- 5 days (handles weekends, holidays, or today's bar)
     const minTime = new Date(`${minDate}T12:00:00Z`).getTime();
     const maxTime = new Date(`${maxDate}T12:00:00Z`).getTime();
     const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
@@ -51,6 +86,156 @@
       }
     }
     return bestDist <= FIVE_DAYS_MS ? bestIdx : -1;
+  }
+
+  function getOrCreateFloatingTooltip() {
+    if (typeof document === 'undefined' || !document.body) return null;
+    let el = document.getElementById(TOOLTIP_ELEMENT_ID);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = TOOLTIP_ELEMENT_ID;
+      el.setAttribute('role', 'tooltip');
+      el.style.cssText = [
+        'position:fixed',
+        'z-index:9999',
+        'pointer-events:none',
+        'display:none',
+        'min-width:250px',
+        'max-width:320px',
+        'border-radius:12px',
+        'overflow:hidden',
+        'box-shadow:0 18px 40px -10px rgba(76, 29, 149, 0.45), 0 4px 12px rgba(0,0,0,0.2)',
+        'font-family:Inter,system-ui,-apple-system,sans-serif',
+        'transition:opacity 0.12s ease'
+      ].join(';');
+      document.body.appendChild(el);
+    }
+    return el;
+  }
+
+  function hideFloatingTooltip() {
+    if (typeof document === 'undefined') return;
+    const el = document.getElementById(TOOLTIP_ELEMENT_ID);
+    if (el) {
+      el.style.display = 'none';
+      el.innerHTML = '';
+    }
+  }
+
+  function renderFloatingTooltipHtml(aiFairValue, effCurrency, isDark) {
+    const vTheme = getVerdictTheme(aiFairValue.verdict);
+    const execDate = aiFairValue.executionDate
+      ? `${aiFairValue.executionDate.slice(8, 10)}/${aiFairValue.executionDate.slice(5, 7)}/${aiFairValue.executionDate.slice(0, 4)}`
+      : '-';
+    const promptVer = aiFairValue.promptVersion
+      ? `<span style="padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.18);color:#ede9fe;font-size:9px;font-weight:700;font-family:'JetBrains Mono',monospace;">${escapeHtml(aiFairValue.promptVersion)}</span>`
+      : '';
+
+    const cardBg = isDark ? '#181424' : '#ffffff';
+    const cardBorder = isDark ? 'rgba(139, 92, 246, 0.45)' : 'rgba(109, 40, 217, 0.28)';
+    const textMain = isDark ? '#f3f4f6' : '#111827';
+    const textMuted = isDark ? '#a1a1aa' : '#6b7280';
+    const boxBg = isDark ? 'rgba(255,255,255,0.04)' : '#f8fafc';
+    const boxBorder = isDark ? 'rgba(255,255,255,0.08)' : '#e2e8f0';
+
+    const fvCards = [
+      {
+        title: 'BEAR',
+        accent: '#f97316',
+        val: aiFairValue.bear?.formatted || formatShortPrice(aiFairValue.bear?.value, effCurrency),
+        delta: aiFairValue.bear?.delta && aiFairValue.bear.delta !== '-' ? aiFairValue.bear.delta : '',
+        mult: aiFairValue.bear?.multiple && aiFairValue.bear.multiple !== '-' ? aiFairValue.bear.multiple : ''
+      },
+      {
+        title: 'BASE',
+        accent: '#0ea5e9',
+        val: aiFairValue.base?.formatted || formatShortPrice(aiFairValue.base?.value, effCurrency),
+        delta: aiFairValue.base?.delta && aiFairValue.base.delta !== '-' ? aiFairValue.base.delta : '',
+        mult: aiFairValue.base?.multiple && aiFairValue.base.multiple !== '-' ? aiFairValue.base.multiple : ''
+      },
+      {
+        title: 'BULL',
+        accent: '#10b981',
+        val: aiFairValue.bull?.formatted || formatShortPrice(aiFairValue.bull?.value, effCurrency),
+        delta: aiFairValue.bull?.delta && aiFairValue.bull.delta !== '-' ? aiFairValue.bull.delta : '',
+        mult: aiFairValue.bull?.multiple && aiFairValue.bull.multiple !== '-' ? aiFairValue.bull.multiple : ''
+      }
+    ].map((c) => `
+      <div style="background:${boxBg};border:1px solid ${boxBorder};border-top:2.5px solid ${c.accent};border-radius:8px;padding:5px 6px;min-width:0;text-align:center;">
+        <div style="font-size:8.5px;font-weight:800;letter-spacing:0.06em;color:${c.accent};font-family:'JetBrains Mono',monospace;">${c.title}</div>
+        <div style="font-size:11px;font-weight:800;color:${textMain};font-family:'JetBrains Mono',monospace;margin-top:2px;white-space:nowrap;">${escapeHtml(c.val)}</div>
+        ${c.delta ? `<div style="font-size:9px;font-weight:700;color:${textMuted};font-family:'JetBrains Mono',monospace;margin-top:1px;">${escapeHtml(c.delta)}</div>` : ''}
+        ${c.mult ? `<div style="font-size:8px;color:${textMuted};font-family:'JetBrains Mono',monospace;">${escapeHtml(c.mult)}</div>` : ''}
+      </div>
+    `).join('');
+
+    const summaryText = aiFairValue.verdictSummary ? String(aiFairValue.verdictSummary).trim() : '';
+    const shortSummary = summaryText.length > 140 ? `${summaryText.slice(0, 137)}...` : summaryText;
+    const modelStr = aiFairValue.model ? String(aiFairValue.model).trim() : '';
+
+    return `
+      <div style="background:${cardBg};border:1.5px solid ${cardBorder};border-radius:12px;overflow:hidden;">
+        <div style="background:linear-gradient(135deg,#4c1d95 0%,#6d28d9 100%);padding:7px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+            <span style="font-size:12px;line-height:1;">🤖</span>
+            <div style="min-width:0;">
+              <div style="font-size:9.5px;font-weight:800;letter-spacing:0.06em;color:#ffffff;font-family:'JetBrains Mono',monospace;text-transform:uppercase;">Analisi IA · Fair Value</div>
+              <div style="font-size:9px;color:#ddd6fe;font-family:'JetBrains Mono',monospace;">Eseguita il ${escapeHtml(execDate)}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+            ${promptVer}
+            <span style="padding:2px 7px;border-radius:999px;background:${vTheme.badgeBg};color:${vTheme.badgeText};font-size:9.5px;font-weight:800;letter-spacing:0.04em;font-family:'JetBrains Mono',monospace;border:1px solid rgba(255,255,255,0.35);">${escapeHtml(vTheme.label)}</span>
+          </div>
+        </div>
+        <div style="padding:8px 10px;display:flex;flex-direction:column;gap:7px;">
+          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;">
+            ${fvCards}
+          </div>
+          ${shortSummary ? `
+            <div style="font-size:10.5px;line-height:1.35;color:${textMain};padding:5px 7px;border-radius:7px;background:${boxBg};border-left:2.5px solid #7c3aed;">
+              ${escapeHtml(shortSummary)}
+            </div>
+          ` : ''}
+          ${modelStr ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;font-size:9px;color:${textMuted};font-family:'JetBrains Mono',monospace;padding-top:2px;border-top:1px solid ${boxBorder};">
+              <span>Modello: ${escapeHtml(modelStr)}</span>
+              <span>3 Scenari FV</span>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  function showFloatingTooltipAt(canvas, hitbox, aiFairValue, effCurrency, isDark) {
+    const el = getOrCreateFloatingTooltip();
+    if (!el || !canvas || !hitbox) return;
+
+    el.innerHTML = renderFloatingTooltipHtml(aiFairValue, effCurrency, isDark);
+    el.style.display = 'block';
+
+    const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
+    const anchorClientX = rect.left + hitbox.x + hitbox.w / 2;
+    const anchorTopClientY = rect.top + hitbox.y;
+    const anchorBottomClientY = rect.top + hitbox.y + hitbox.h;
+
+    const tipRect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 280, height: 150 };
+    const tipW = tipRect.width || 280;
+    const tipH = tipRect.height || 150;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+
+    let left = anchorClientX - tipW / 2;
+    left = Math.max(8, Math.min(vw - tipW - 8, left));
+
+    let top = anchorTopClientY - tipH - 10;
+    if (top < 8) {
+      top = Math.min(vh - tipH - 8, anchorBottomClientY + 10);
+    }
+
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
   }
 
   function buildOverlay(options = {}) {
@@ -74,6 +259,7 @@
     );
 
     if (!hasThreeFairValues || !Array.isArray(points) || points.length === 0) {
+      hideFloatingTooltip();
       return {
         active: false,
         matchIndex: -1,
@@ -81,15 +267,15 @@
         linesPlugin: null,
         pillPlugin: null,
         scaleBounds: null,
-        formatTooltipLines: () => null,
-        getAfterLabelLines: () => []
+        isPointerOverAiTarget: () => false
       };
     }
 
     const effCurrency = aiFairValue.currency || currency || 'EUR';
     const matchIndex = matchExecutionDateIndex(points, aiFairValue.executionDate);
+    const vTheme = getVerdictTheme(aiFairValue.verdict);
 
-    // Compute suggested Y bounds so all 3 dashed FV lines remain cleanly visible on the chart
+    // Expand Y bounds cleanly so all 3 dashed Fair Value lines remain visible on the chart
     const validPrices = points.map((p) => Number(p?.close)).filter((v) => Number.isFinite(v) && v > 0);
     const minPrice = validPrices.length > 0 ? Math.min(...validPrices) : bearVal;
     const maxPrice = validPrices.length > 0 ? Math.max(...validPrices) : bullVal;
@@ -111,27 +297,24 @@
       { key: 'BEAR', label: 'FV Bear', value: bearVal, color: '#f97316', bg: isDark ? 'rgba(124, 45, 18, 0.92)' : 'rgba(255, 247, 237, 0.96)', text: isDark ? '#fdba74' : '#c2410c' }
     ];
 
-    // Scatter/Point overlay anchored on price curve at the AI analysis execution date
     const markerData = points.map((_, idx) => {
       if (idx !== matchIndex) return null;
       let y = Number(points[idx]?.close);
-      if (!Number.isFinite(y) || y <= 0) {
-        y = baseVal;
-      }
+      if (!Number.isFinite(y) || y <= 0) y = baseVal;
       return y;
     });
 
     const dataset = matchIndex >= 0
       ? {
           _isAiAnalysisMarker: true,
-          label: 'Analisi IA (Fair Value)',
+          label: 'Analisi IA',
           data: markerData,
           borderColor: 'transparent',
           borderWidth: 0,
           showLine: false,
           pointRadius: markerData.map((v) => (v !== null ? 7 : 0)),
           pointHoverRadius: 10,
-          pointBackgroundColor: '#7c3aed',
+          pointBackgroundColor: '#6d28d9',
           pointBorderColor: '#ffffff',
           pointBorderWidth: 2,
           pointStyle: 'rectRot',
@@ -139,7 +322,6 @@
         }
       : null;
 
-    // 1. Horizontal dashed lines plugin (drawn before datasets so price & markers stay crisp on top)
     const linesPlugin = {
       id: 'aiFairValueHorizontalLines',
       beforeDatasetsDraw(chart) {
@@ -165,9 +347,87 @@
       }
     };
 
-    // 2. Right-edge FV tags + AI execution date pill (drawn after datasets so labels stay sharp)
+    let activePointerOverAi = false;
+
+    const isInsideAiHitbox = (chart, mx, my) => {
+      const hb = chart?._aiFvHitbox;
+      if (!hb) return false;
+      const inPill = mx >= hb.x - 5 && mx <= hb.x + hb.w + 5 && my >= hb.y - 5 && my <= hb.y + hb.h + 5;
+      const dx = mx - hb.pointX;
+      const dy = my - hb.pointY;
+      const nearPoint = (dx * dx + dy * dy) <= 16 * 16;
+      return inPill || nearPoint;
+    };
+
     const pillPlugin = {
       id: 'aiFairValuePillPlugin',
+      afterInit(chart) {
+        const canvas = chart.canvas;
+        if (!canvas || typeof canvas.addEventListener !== 'function') return;
+
+        const onMouseMove = (evt) => {
+          const rect = canvas.getBoundingClientRect();
+          const mx = evt.clientX - rect.left;
+          const my = evt.clientY - rect.top;
+          const hit = isInsideAiHitbox(chart, mx, my);
+
+          if (hit) {
+            if (!activePointerOverAi) {
+              activePointerOverAi = true;
+              canvas.style.cursor = 'pointer';
+              if (chart.tooltip && typeof chart.tooltip.setActiveElements === 'function') {
+                chart.tooltip.setActiveElements([], { x: mx, y: my });
+                chart.update('none');
+              }
+            }
+            showFloatingTooltipAt(canvas, chart._aiFvHitbox, aiFairValue, effCurrency, isDark);
+          } else if (activePointerOverAi) {
+            activePointerOverAi = false;
+            canvas.style.cursor = '';
+            hideFloatingTooltip();
+          }
+        };
+
+        const onMouseLeave = () => {
+          if (activePointerOverAi) {
+            activePointerOverAi = false;
+            canvas.style.cursor = '';
+            hideFloatingTooltip();
+          }
+        };
+
+        const onClick = (evt) => {
+          const rect = canvas.getBoundingClientRect();
+          const mx = evt.clientX - rect.left;
+          const my = evt.clientY - rect.top;
+          if (isInsideAiHitbox(chart, mx, my)) {
+            activePointerOverAi = true;
+            showFloatingTooltipAt(canvas, chart._aiFvHitbox, aiFairValue, effCurrency, isDark);
+          } else if (activePointerOverAi) {
+            activePointerOverAi = false;
+            hideFloatingTooltip();
+          }
+        };
+
+        canvas.addEventListener('mousemove', onMouseMove);
+        canvas.addEventListener('mouseleave', onMouseLeave);
+        canvas.addEventListener('click', onClick);
+        chart._aiFvCleanup = () => {
+          canvas.removeEventListener('mousemove', onMouseMove);
+          canvas.removeEventListener('mouseleave', onMouseLeave);
+          canvas.removeEventListener('click', onClick);
+          activePointerOverAi = false;
+          canvas.style.cursor = '';
+          hideFloatingTooltip();
+        };
+      },
+      beforeDestroy(chart) {
+        if (typeof chart._aiFvCleanup === 'function') {
+          chart._aiFvCleanup();
+          delete chart._aiFvCleanup;
+        }
+        delete chart._aiFvHitbox;
+      },
       afterDatasetsDraw(chart) {
         const yScale = chart.scales?.y;
         const area = chart.chartArea;
@@ -176,7 +436,7 @@
 
         ctx.save();
 
-        // A) Draw compact FV price tags on right edge of each dashed horizontal line (with anti-collision)
+        // A) Draw compact FV price tags on right edge of each dashed horizontal line
         const tagPositions = fvLevels
           .map((lvl) => ({
             ...lvl,
@@ -220,7 +480,7 @@
           lastTagBottom = boxY + tagH;
         });
 
-        // B) Draw AI analysis execution point pillow at matchIndex
+        // B) Draw compact verdict-only capsule on the AI execution date (details appear only on hover)
         if (matchIndex >= 0) {
           const dsIndex = chart.data.datasets.findIndex((d) => d._isAiAnalysisMarker);
           const meta = dsIndex >= 0 ? chart.getDatasetMeta(dsIndex) : null;
@@ -230,25 +490,15 @@
             : null;
 
           if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-            const verdict = String(aiFairValue.verdict || 'IA').toUpperCase();
-            const verTag = aiFairValue.promptVersion ? ` · ${aiFairValue.promptVersion}` : '';
-            const shortDate = aiFairValue.executionDate
-              ? `${aiFairValue.executionDate.slice(8, 10)}/${aiFairValue.executionDate.slice(5, 7)}/${aiFairValue.executionDate.slice(2, 4)}`
-              : '';
-            const line1 = `🤖 ${verdict}${verTag}${shortDate ? ` (${shortDate})` : ''}`;
-            const line2 = `Bear ${formatShortPrice(bearVal, effCurrency)} | Base ${formatShortPrice(baseVal, effCurrency)} | Bull ${formatShortPrice(bullVal, effCurrency)}`;
-
-            ctx.font = 'bold 9px "JetBrains Mono", monospace';
-            const w1 = ctx.measureText(line1).width;
-            ctx.font = '600 8.5px "JetBrains Mono", monospace';
-            const w2 = ctx.measureText(line2).width;
-
+            const labelText = `IA · ${vTheme.label}`;
+            ctx.font = 'bold 9.5px "JetBrains Mono", monospace';
+            const textW = ctx.measureText(labelText).width;
+            const dotRadius = 3;
+            const dotGap = 5;
             const padX = 7;
-            const padY = 4;
-            const pillW = Math.min(area.width - 12, Math.max(w1, w2) + padX * 2);
-            const pillH = 29;
+            const pillW = Math.min(area.width - 12, padX * 2 + dotRadius * 2 + dotGap + textW);
+            const pillH = 18;
 
-            // Avoid colliding with BUY/SELL pill on the same day if present
             const hasTxOnSameDay = Boolean(txMapByPointIndex && txMapByPointIndex[matchIndex]?.length);
             const txOnSameDay = hasTxOnSameDay ? (txMapByPointIndex[matchIndex].find((x) => x.type === 'BUY' || x.type === 'SELL') || txMapByPointIndex[matchIndex][0]) : null;
             const txPlacedBelow = Boolean(txOnSameDay && String(txOnSameDay.type || '').toUpperCase() === 'SELL');
@@ -262,11 +512,10 @@
 
             const rawPillX = pos.x - pillW / 2;
             const pillX = Math.max(area.left + 4, Math.min(area.right - pillW - 4, rawPillX));
-            const offsetDist = hasTxOnSameDay ? 18 : 16;
+            const offsetDist = hasTxOnSameDay ? 18 : 15;
             const rawPillY = placeBelow ? pos.y + offsetDist : pos.y - offsetDist - pillH;
             const pillY = Math.max(area.top + 3, Math.min(area.bottom - pillH - 3, rawPillY));
 
-            // Leader line from diamond point to pillow
             const anchorY = placeBelow ? pillY : (pillY + pillH);
             const anchorX = Math.max(pillX + 6, Math.min(pillX + pillW - 6, pos.x));
             ctx.beginPath();
@@ -278,54 +527,52 @@
             ctx.stroke();
             ctx.setLineDash([]);
 
-            // Pillow card background
-            ctx.fillStyle = isDark ? 'rgba(76, 29, 149, 0.94)' : 'rgba(109, 40, 217, 0.94)';
-            ctx.strokeStyle = '#ffffff';
-            ctx.lineWidth = 1.3;
+            // Stadium capsule with violet background & bright border (distinct from rectangular BUY/SELL pills)
+            ctx.fillStyle = isDark ? '#3b0764' : '#4c1d95';
+            ctx.strokeStyle = '#c4b5fd';
+            ctx.lineWidth = 1.25;
             ctx.beginPath();
             if (typeof ctx.roundRect === 'function') {
-              ctx.roundRect(pillX, pillY, pillW, pillH, 6);
+              ctx.roundRect(pillX, pillY, pillW, pillH, pillH / 2);
             } else {
               ctx.rect(pillX, pillY, pillW, pillH);
             }
             ctx.fill();
             ctx.stroke();
 
+            // Colored verdict dot
+            const dotX = pillX + padX + dotRadius;
+            const dotY = pillY + pillH / 2;
+            ctx.fillStyle = vTheme.dot;
+            ctx.beginPath();
+            if (typeof ctx.arc === 'function') {
+              ctx.arc(dotX, dotY, dotRadius, 0, Math.PI * 2);
+            } else {
+              ctx.rect(dotX - dotRadius, dotY - dotRadius, dotRadius * 2, dotRadius * 2);
+            }
+            ctx.fill();
+
+            // Verdict text only
+            ctx.fillStyle = '#ffffff';
             ctx.textAlign = 'left';
             ctx.textBaseline = 'middle';
-            ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 9px "JetBrains Mono", monospace';
-            ctx.fillText(line1, pillX + padX, pillY + padY + 5);
+            ctx.fillText(labelText, dotX + dotRadius + dotGap, dotY);
 
-            ctx.fillStyle = '#ede9fe';
-            ctx.font = '600 8.5px "JetBrains Mono", monospace';
-            ctx.fillText(line2, pillX + padX, pillY + padY + 17);
+            chart._aiFvHitbox = {
+              x: pillX,
+              y: pillY,
+              w: pillW,
+              h: pillH,
+              pointX: pos.x,
+              pointY: pos.y
+            };
           }
+        } else {
+          delete chart._aiFvHitbox;
         }
 
         ctx.restore();
       }
-    };
-
-    const formatTooltipLines = () => {
-      const modelTag = aiFairValue.model ? ` · ${aiFairValue.model}` : '';
-      const verTag = aiFairValue.promptVersion ? ` [${aiFairValue.promptVersion}]` : '';
-      const bearDelta = aiFairValue.bear.delta && aiFairValue.bear.delta !== '-' ? ` (${aiFairValue.bear.delta})` : '';
-      const baseDelta = aiFairValue.base.delta && aiFairValue.base.delta !== '-' ? ` (${aiFairValue.base.delta})` : '';
-      const bullDelta = aiFairValue.bull.delta && aiFairValue.bull.delta !== '-' ? ` (${aiFairValue.bull.delta})` : '';
-      return [
-        ` 🤖 Analisi IA (${aiFairValue.executionDate || '-'})${modelTag}`,
-        ` Verdetto: ${aiFairValue.verdict || '-'}${verTag}`,
-        ` FV Bear: ${aiFairValue.bear.formatted || formatShortPrice(bearVal, effCurrency)}${bearDelta}`,
-        ` FV Base: ${aiFairValue.base.formatted || formatShortPrice(baseVal, effCurrency)}${baseDelta}`,
-        ` FV Bull: ${aiFairValue.bull.formatted || formatShortPrice(bullVal, effCurrency)}${bullDelta}`
-      ];
-    };
-
-    const getAfterLabelLines = () => {
-      if (!aiFairValue.verdictSummary) return [];
-      const sum = String(aiFairValue.verdictSummary).trim();
-      return sum ? [` Sintesi IA: ${sum.length > 110 ? `${sum.slice(0, 107)}...` : sum}`] : [];
     };
 
     return {
@@ -336,15 +583,18 @@
       linesPlugin,
       pillPlugin,
       scaleBounds,
-      formatTooltipLines,
-      getAfterLabelLines
+      isPointerOverAiTarget: () => activePointerOverAi,
+      renderFloatingTooltipHtml: () => renderFloatingTooltipHtml(aiFairValue, effCurrency, isDark),
+      hideFloatingTooltip
     };
   }
 
   const exported = {
     buildOverlay,
     matchExecutionDateIndex,
-    formatShortPrice
+    formatShortPrice,
+    renderFloatingTooltipHtml,
+    hideFloatingTooltip
   };
 
   if (typeof module !== 'undefined' && module.exports) {
